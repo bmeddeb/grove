@@ -3,12 +3,14 @@
 // surface, keymap, and undo/redo. Mounts into a DOM element when provided, or runs
 // headlessly (EditorState only) for tests and automation.
 import { EditorState, Transaction } from "prosemirror-state";
+import { Slice } from "prosemirror-model";
 import { EditorView } from "prosemirror-view";
 import { history, undo, redo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { baseKeymap } from "prosemirror-commands";
 import { groveSchema } from "./schema.js";
 import { toPM, fromPM } from "./convert.js";
+import { sanitizeHTML, plainTextNodes } from "./paste.js";
 import { apply, contentHash, normalize, type Command, type Envelope } from "./document.js";
 
 export interface GroveEditorOptions {
@@ -64,6 +66,36 @@ export class GroveEditor {
     return this.env;
   }
 
+  // selectionBlockTarget maps the current selection to its block's full code-point
+  // range, for block-level toolbar actions.
+  selectionBlockTarget(): { nodeId: string; from: number; to: number } | null {
+    const { $from } = this.state.selection;
+    for (let d = $from.depth; d > 0; d--) {
+      const node = $from.node(d);
+      if (node.type.name === "paragraph" || node.type.name === "heading") {
+        return {
+          nodeId: node.attrs.id,
+          from: 0,
+          to: Array.from(node.textContent).length,
+        };
+      }
+    }
+    return null;
+  }
+
+  // insertNodes inserts Grove inline/block nodes at the current selection.
+  insertNodes(nodes: Envelope["content"][]): void {
+    const pm = toPM({ schema: "grove.document", schemaVersion: 1, content: { type: "doc", content: nodes } });
+    const tr = this.state.tr.replaceSelection(new Slice(pm.content, 0, 0));
+    this.dispatch(tr);
+  }
+
+  // paste sanitizes clipboard HTML/plain text into Grove nodes and inserts them.
+  paste(html: string | null, text: string | null): void {
+    const nodes = html ? sanitizeHTML(html) : plainTextNodes(text ?? "");
+    if (nodes.length) this.insertNodes(nodes);
+  }
+
   hash(): string {
     return contentHash(this.env);
   }
@@ -78,6 +110,20 @@ export class GroveEditor {
 
   destroy(): void {
     this.view?.destroy();
+  }
+
+  // reset replaces the document and clears undo history (conflict refetch-and-reset).
+  reset(env: Envelope): void {
+    this.env = env;
+    this.state = EditorState.create({
+      schema: groveSchema,
+      doc: toPM(env),
+      plugins: [
+        history(),
+        keymap({ ...baseKeymap, "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
+      ],
+    });
+    this.view?.updateState(this.state);
   }
 }
 

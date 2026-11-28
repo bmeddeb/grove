@@ -3,21 +3,28 @@
   "version": "0.1.0",
   "description": "Headless TypeScript implementation of the Grove document contract, conformance-tested against the shared corpus.",
   "type": "module",
-  "main": "dist/document.js",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/corpus.test.js dist/pm.test.js"
+    "test": "npm run build && node --test dist/corpus.test.js dist/pm.test.js dist/surface.test.js dist/session.test.js dist/react.test.js"
   },
   "devDependencies": {
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "typescript": "^5.6.0"
   },
   "dependencies": {
+    "jsdom": "^31.0.1",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.2",
     "prosemirror-keymap": "^1.2.3",
     "prosemirror-model": "^1.25.13",
     "prosemirror-state": "^1.4.4",
-    "prosemirror-view": "^1.44.0"
+    "prosemirror-view": "^1.44.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

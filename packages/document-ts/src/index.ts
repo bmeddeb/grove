@@ -1,0 +1,11 @@
+// Public surface of @grove/document-ts.
+export * from "./document.js";
+export * from "./schema.js";
+export * from "./convert.js";
+export * from "./editor.js";
+export * from "./plugins.js";
+export * from "./toolbar.js";
+export * from "./paste.js";
+export * from "./styles.js";
+export * from "./session.js";
+export { GroveEditorView, type GroveEditorViewProps } from "./react.js";
