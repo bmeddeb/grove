@@ -20,6 +20,19 @@ const (
 	TypeText      = "text"
 )
 
+// Supported list node types. A list contains listItem nodes; a listItem contains
+// block nodes (and may contain nested lists).
+const (
+	TypeBulletList   = "bulletList"
+	TypeOrderedList  = "orderedList"
+	TypeListItem     = "listItem"
+)
+
+// IsList reports whether a node type is a list container.
+func IsList(t string) bool {
+	return t == TypeBulletList || t == TypeOrderedList
+}
+
 // Supported mark types.
 const (
 	MarkBold   = "bold"
@@ -131,17 +144,76 @@ func (n *Node) TextRunes() []rune {
 	return out
 }
 
-// FindBlock returns the block node with the given stable ID, or nil.
+// FindBlock returns the block node with the given stable ID, or nil. It searches
+// top-level blocks and recurses into lists and list items.
 func (e *Envelope) FindBlock(id string) *Node {
+	parent, idx := e.locateBlock(id)
+	if parent == nil {
+		return nil
+	}
+	return parent.Content[idx]
+}
+
+// locateBlock returns the container node (doc or listItem) whose Content holds
+// the block with the given ID, and the block's index within it.
+func (e *Envelope) locateBlock(id string) (*Node, int) {
+	if e == nil || e.Content == nil {
+		return nil, -1
+	}
+	var walk func(parent *Node) (*Node, int)
+	walk = func(parent *Node) (*Node, int) {
+		for i, child := range parent.Content {
+			if child.IsBlock() && child.ID() == id {
+				return parent, i
+			}
+			if IsList(child.Type) {
+				for _, li := range child.Content {
+					if li.Type == TypeListItem {
+						if p, idx := walk(li); p != nil {
+							return p, idx
+						}
+					}
+				}
+			}
+		}
+		return nil, -1
+	}
+	return walk(e.Content)
+}
+
+// blockLoc describes a block's position and its enclosing list context, used by
+// list-aware structural commands.
+type blockLoc struct {
+	parent     *Node // container holding the block (doc or listItem)
+	idx        int   // block index within parent.Content
+	list       *Node // enclosing list, or nil for a top-level block
+	listParent *Node // container holding the list
+	listIdx    int   // list index within listParent.Content
+}
+
+func (e *Envelope) locateForList(id string) *blockLoc {
 	if e == nil || e.Content == nil {
 		return nil
 	}
-	for _, block := range e.Content.Content {
-		if block.IsBlock() && block.ID() == id {
-			return block
+	var walk func(parent, list, listParent *Node, listIdx int) *blockLoc
+	walk = func(parent, list, listParent *Node, listIdx int) *blockLoc {
+		for i, child := range parent.Content {
+			if child.IsBlock() && child.ID() == id {
+				return &blockLoc{parent: parent, idx: i, list: list, listParent: listParent, listIdx: listIdx}
+			}
+			if IsList(child.Type) {
+				for _, li := range child.Content {
+					if li.Type == TypeListItem {
+						if loc := walk(li, child, parent, i); loc != nil {
+							return loc
+						}
+					}
+				}
+			}
 		}
+		return nil
 	}
-	return nil
+	return walk(e.Content, nil, nil, -1)
 }
 
 // Clone returns a deep copy of the envelope so commands never mutate their input.

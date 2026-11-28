@@ -1898,6 +1898,809 @@
       "expect": {
         "error": "invalid_command"
       }
+    },
+    {
+      "name": "toggleList wrap bullet",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Item"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.toggleList",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "listType": "bulletList"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p1"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Item"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "007f919145d5ef06afecfed6ac88a019bb737a1c7140643fc11a6a59a8089115"
+      }
+    },
+    {
+      "name": "toggleList wrap ordered",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Item"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.toggleList",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "listType": "orderedList"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "orderedList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p1"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Item"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "03befedc450b5ef263f091a469d07f167a0ce14294fe404417d5f96ca87217dc"
+      }
+    },
+    {
+      "name": "toggleList unwrap bullet",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "id": "p1"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Item"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.toggleList",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "listType": "bulletList"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Item"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "50d018f5141fb79ee35ab5166a40af4f3cd53f720d2db231421d60a9ef25ca98"
+      }
+    },
+    {
+      "name": "toggleList change bullet to ordered",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "id": "p1"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Item"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.toggleList",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "listType": "orderedList"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "orderedList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p1"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Item"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "03befedc450b5ef263f091a469d07f167a0ce14294fe404417d5f96ca87217dc"
+      }
+    },
+    {
+      "name": "insert into nested list block",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "id": "p1"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Item"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 4,
+          "to": 4
+        },
+        "text": "!"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p1"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Item!"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "addde74bf52da833e63069fa2fdc01fb07af20d66e6739c5bbe719993e2f47c4"
+      }
+    },
+    {
+      "name": "format nested list block",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "id": "p1"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Item"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 4
+        },
+        "mark": "bold",
+        "action": "add"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p1"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Item",
+                            "marks": [
+                              {
+                                "type": "bold"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "6f004332fa44c10948a143194a7b7cf645cbe7096b9f18509a18d7c50bccac46"
+      }
+    },
+    {
+      "name": "split block inside listItem",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "id": "p1"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Hello"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.splitBlock",
+        "target": {
+          "nodeId": "p1",
+          "from": 2,
+          "to": 2
+        },
+        "newId": "p2"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p1"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "He"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p2"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "llo"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "160f6c81f70b6f1259c24a40763566875283f050552ffa4ac65aac3c8438253b"
+      }
+    },
+    {
+      "name": "merge blocks inside listItem",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "id": "p1"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "He"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "id": "p2"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "llo"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.mergeWithPrevious",
+        "target": {
+          "nodeId": "p2",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p1"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Hello"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "27a1f96495e41041c9a2b539622e17215d8df348db271cc978a61c0b42cf5e73"
+      }
+    },
+    {
+      "name": "read nested lists",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "id": "p1"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Outer"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "orderedList",
+                      "content": [
+                        {
+                          "type": "listItem",
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "id": "p2"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "Inner"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "id": "p1"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Outer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "orderedList",
+                        "content": [
+                          {
+                            "type": "listItem",
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "id": "p2"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "Inner"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "5e35fbc2ec232a73a37da6bfc72128bb5a1260250608ea8b692c3a616cc9f55f"
+      }
+    },
+    {
+      "name": "error toggleList invalid type",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Item"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.toggleList",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "listType": "todoList"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error list child must be listItem",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "bad"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "unknown_node"
+      }
     }
   ]
 }

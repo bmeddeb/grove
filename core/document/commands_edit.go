@@ -107,10 +107,11 @@ func setBlockType(e *Envelope, cmd Command) error {
 }
 
 func splitBlock(e *Envelope, cmd Command) error {
-	block := e.FindBlock(cmd.Target.NodeID)
-	if block == nil {
+	loc := e.locateForList(cmd.Target.NodeID)
+	if loc == nil {
 		return errf(CodeNodeNotFound, "no block with id %q", cmd.Target.NodeID)
 	}
+	block := loc.parent.Content[loc.idx]
 	if cmd.NewID == "" {
 		return errf(CodeInvalidCommand, "splitBlock requires newId")
 	}
@@ -131,25 +132,42 @@ func splitBlock(e *Envelope, cmd Command) error {
 	right.Content = segmentsToNodes(sliceSegments(segs, from, total))
 	block.Content = segmentsToNodes(sliceSegments(segs, 0, from))
 
-	idx := blockIndex(e, cmd.Target.NodeID)
-	content := e.Content.Content
-	e.Content.Content = append(content[:idx+1], append([]*Node{right}, content[idx+1:]...)...)
+	content := loc.parent.Content
+	loc.parent.Content = append(content[:loc.idx+1], append([]*Node{right}, content[loc.idx+1:]...)...)
 	return nil
 }
 
 func mergeWithPrevious(e *Envelope, cmd Command) error {
-	idx := blockIndex(e, cmd.Target.NodeID)
-	if idx < 0 {
+	loc := e.locateForList(cmd.Target.NodeID)
+	if loc == nil {
 		return errf(CodeNodeNotFound, "no block with id %q", cmd.Target.NodeID)
 	}
-	if idx == 0 {
+	if loc.idx == 0 {
 		return errf(CodeInvalidCommand, "no previous block to merge into")
 	}
-	content := e.Content.Content
-	prev, cur := content[idx-1], content[idx]
+	content := loc.parent.Content
+	prev, cur := content[loc.idx-1], content[loc.idx]
 	prev.Content = append(prev.Content, cur.Content...)
-	e.Content.Content = append(content[:idx], content[idx+1:]...)
+	loc.parent.Content = append(content[:loc.idx], content[loc.idx+1:]...)
+
+	// Clean up an emptied listItem (and its list) so the schema stays valid.
+	if loc.parent.Type == TypeListItem && len(loc.parent.Content) == 0 && loc.list != nil {
+		removeChild(loc.list, loc.parent)
+		if len(loc.list.Content) == 0 && loc.listParent != nil {
+			removeChild(loc.listParent, loc.list)
+		}
+	}
 	return nil
+}
+
+func removeChild(parent, child *Node) {
+	var out []*Node
+	for _, c := range parent.Content {
+		if c != child {
+			out = append(out, c)
+		}
+	}
+	parent.Content = out
 }
 
 func newBlockLike(src *Node, id string) *Node {
@@ -158,15 +176,6 @@ func newBlockLike(src *Node, id string) *Node {
 		n.Attrs["level"] = src.Level()
 	}
 	return n
-}
-
-func blockIndex(e *Envelope, id string) int {
-	for i, b := range e.Content.Content {
-		if b.IsBlock() && b.ID() == id {
-			return i
-		}
-	}
-	return -1
 }
 
 func segmentsToNodes(segs []segment) []*Node {

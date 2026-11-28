@@ -13,9 +13,19 @@ func Normalize(e *Envelope) {
 	if e == nil || e.Content == nil {
 		return
 	}
-	for _, block := range e.Content.Content {
-		if block.IsBlock() {
-			block.Content = normalizeInline(block.Content)
+	normalizeContainer(e.Content)
+}
+
+func normalizeContainer(n *Node) {
+	for _, child := range n.Content {
+		if child.IsBlock() {
+			child.Content = normalizeInline(child.Content)
+		} else if IsList(child.Type) {
+			for _, li := range child.Content {
+				if li.Type == TypeListItem {
+					normalizeContainer(li)
+				}
+			}
 		}
 	}
 }

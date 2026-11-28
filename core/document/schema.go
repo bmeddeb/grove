@@ -2,7 +2,8 @@ package document
 
 // Validate checks that the envelope conforms to the Grove document schema:
 // schema identifiers, supported node and mark types, stable block IDs, heading
-// levels, and link hrefs. It returns a typed Error on the first violation.
+// levels, link hrefs, and list structure. It returns a typed Error on the first
+// violation.
 func Validate(e *Envelope) error {
 	if e == nil {
 		return errf(CodeInvalidSchema, "nil envelope")
@@ -16,23 +17,33 @@ func Validate(e *Envelope) error {
 	if e.Content == nil || e.Content.Type != TypeDoc {
 		return errf(CodeInvalidSchema, "content must be a doc node")
 	}
-	for _, block := range e.Content.Content {
-		if err := validateBlock(block); err != nil {
-			return err
+	return validateContainer(e.Content)
+}
+
+// validateContainer validates the children of a doc or listItem node: blocks and
+// lists are allowed.
+func validateContainer(n *Node) error {
+	for _, child := range n.Content {
+		if child == nil {
+			return errf(CodeUnknownNode, "nil child node")
+		}
+		switch {
+		case child.IsBlock():
+			if err := validateBlock(child); err != nil {
+				return err
+			}
+		case IsList(child.Type):
+			if err := validateList(child); err != nil {
+				return err
+			}
+		default:
+			return errf(CodeUnknownNode, "unsupported node type %q in container", child.Type)
 		}
 	}
 	return nil
 }
 
 func validateBlock(n *Node) error {
-	if n == nil {
-		return errf(CodeUnknownNode, "nil block node")
-	}
-	switch n.Type {
-	case TypeParagraph, TypeHeading:
-	default:
-		return errf(CodeUnknownNode, "unsupported block type %q", n.Type)
-	}
 	if n.ID() == "" {
 		return errf(CodeInvalidSchema, "block %q missing stable id", n.Type)
 	}
@@ -44,6 +55,37 @@ func validateBlock(n *Node) error {
 	}
 	for _, child := range n.Content {
 		if err := validateInline(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateList(n *Node) error {
+	if len(n.Content) == 0 {
+		return errf(CodeInvalidSchema, "%s must contain at least one listItem", n.Type)
+	}
+	if n.Type == TypeOrderedList && n.Attrs != nil {
+		if start, ok := n.Attrs["start"]; ok {
+			switch v := start.(type) {
+			case int:
+				if v < 0 {
+					return errf(CodeInvalidSchema, "orderedList start must be >= 0")
+				}
+			case float64:
+				if v < 0 || v != float64(int(v)) {
+					return errf(CodeInvalidSchema, "orderedList start must be a non-negative integer")
+				}
+			default:
+				return errf(CodeInvalidSchema, "orderedList start must be an integer")
+			}
+		}
+	}
+	for _, li := range n.Content {
+		if li == nil || li.Type != TypeListItem {
+			return errf(CodeUnknownNode, "%s children must be listItem", n.Type)
+		}
+		if err := validateContainer(li); err != nil {
 			return err
 		}
 	}

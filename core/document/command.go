@@ -11,6 +11,7 @@ const (
 	CmdSetBlockType     = "document.setBlockType"
 	CmdSplitBlock       = "document.splitBlock"
 	CmdMergeWithPrevious = "document.mergeWithPrevious"
+	CmdToggleList       = "document.toggleList"
 )
 
 // Format actions for document.formatRange.
@@ -42,6 +43,7 @@ type Command struct {
 	BlockType string `json:"blockType,omitempty"` // setBlockType: paragraph|heading
 	Level     int    `json:"level,omitempty"`     // setBlockType heading level
 	NewID     string `json:"newId,omitempty"`     // splitBlock: stable ID of the new block
+	ListType  string `json:"listType,omitempty"`  // toggleList: bulletList|orderedList
 }
 
 // Apply validates the base envelope, executes the command on a copy, normalizes
@@ -81,6 +83,10 @@ func Apply(e *Envelope, cmd Command) (*Envelope, error) {
 		}
 	case CmdMergeWithPrevious:
 		if err := mergeWithPrevious(out, cmd); err != nil {
+			return nil, err
+		}
+	case CmdToggleList:
+		if err := toggleList(out, cmd); err != nil {
 			return nil, err
 		}
 	default:
