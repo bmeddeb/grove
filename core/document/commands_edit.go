@@ -1,0 +1,213 @@
+package document
+
+// editMarks implements formatRange, setLink, and removeLink over a non-empty
+// code-point range. The range is split out, its marks transformed, and the block
+// reassembled; normalization then merges adjacent equal marks.
+func editMarks(e *Envelope, cmd Command) error {
+	block := e.FindBlock(cmd.Target.NodeID)
+	if block == nil {
+		return errf(CodeNodeNotFound, "no block with id %q", cmd.Target.NodeID)
+	}
+	segs := blockSegments(block)
+	total := 0
+	for _, s := range segs {
+		total += len(s.runes)
+	}
+	from, to := cmd.Target.From, cmd.Target.To
+	if from < 0 || to > total || from >= to {
+		return errf(CodeInvalidOffset, "format range [%d,%d) must be non-empty and within %d code points", from, to, total)
+	}
+
+	mid := sliceSegments(segs, from, to)
+	transform, err := markTransform(cmd, mid)
+	if err != nil {
+		return err
+	}
+	for i := range mid {
+		mid[i].marks = transform(mid[i].marks)
+	}
+
+	var result []segment
+	result = append(result, sliceSegments(segs, 0, from)...)
+	result = append(result, mid...)
+	result = append(result, sliceSegments(segs, to, total)...)
+	block.Content = segmentsToNodes(result)
+	return nil
+}
+
+// markTransform returns the mark mutation for a range command, resolving toggle
+// against the current range content.
+func markTransform(cmd Command, mid []segment) (func([]Mark) []Mark, error) {
+	switch cmd.Type {
+	case CmdFormatRange:
+		switch cmd.Mark {
+		case MarkBold, MarkItalic, MarkCode:
+		default:
+			return nil, errf(CodeInvalidCommand, "formatRange mark must be bold, italic, or code; got %q", cmd.Mark)
+		}
+		action := cmd.Action
+		switch action {
+		case FormatAdd, FormatRemove:
+		case FormatToggle:
+			all := true
+			for _, s := range mid {
+				if !hasMarkType(s.marks, cmd.Mark) {
+					all = false
+					break
+				}
+			}
+			if all {
+				action = FormatRemove
+			} else {
+				action = FormatAdd
+			}
+		default:
+			return nil, errf(CodeInvalidCommand, "formatRange action must be add, remove, or toggle; got %q", cmd.Action)
+		}
+		if action == FormatAdd {
+			return func(m []Mark) []Mark { return addMarkType(m, cmd.Mark) }, nil
+		}
+		return func(m []Mark) []Mark { return removeMarkType(m, cmd.Mark) }, nil
+
+	case CmdSetLink:
+		if cmd.Href == "" {
+			return nil, errf(CodeInvalidCommand, "setLink requires a non-empty href")
+		}
+		href := cmd.Href
+		return func(m []Mark) []Mark {
+			m = removeMarkType(m, MarkLink)
+			return addMark(m, Mark{Type: MarkLink, Attrs: map[string]any{"href": href}})
+		}, nil
+
+	case CmdRemoveLink:
+		return func(m []Mark) []Mark { return removeMarkType(m, MarkLink) }, nil
+	}
+	return nil, errf(CodeInvalidCommand, "not a mark command: %q", cmd.Type)
+}
+
+func setBlockType(e *Envelope, cmd Command) error {
+	block := e.FindBlock(cmd.Target.NodeID)
+	if block == nil {
+		return errf(CodeNodeNotFound, "no block with id %q", cmd.Target.NodeID)
+	}
+	switch cmd.BlockType {
+	case TypeParagraph:
+		block.Type = TypeParagraph
+		delete(block.Attrs, "level")
+	case TypeHeading:
+		if cmd.Level < 1 || cmd.Level > 6 {
+			return errf(CodeInvalidCommand, "heading level must be 1-6, got %d", cmd.Level)
+		}
+		block.Type = TypeHeading
+		block.Attrs["level"] = cmd.Level
+	default:
+		return errf(CodeInvalidCommand, "blockType must be paragraph or heading; got %q", cmd.BlockType)
+	}
+	return nil
+}
+
+func splitBlock(e *Envelope, cmd Command) error {
+	block := e.FindBlock(cmd.Target.NodeID)
+	if block == nil {
+		return errf(CodeNodeNotFound, "no block with id %q", cmd.Target.NodeID)
+	}
+	if cmd.NewID == "" {
+		return errf(CodeInvalidCommand, "splitBlock requires newId")
+	}
+	if e.FindBlock(cmd.NewID) != nil {
+		return errf(CodeInvalidCommand, "newId %q already exists", cmd.NewID)
+	}
+	segs := blockSegments(block)
+	total := 0
+	for _, s := range segs {
+		total += len(s.runes)
+	}
+	from := cmd.Target.From
+	if from < 0 || from > total {
+		return errf(CodeInvalidOffset, "split offset %d out of bounds for %d code points", from, total)
+	}
+
+	right := newBlockLike(block, cmd.NewID)
+	right.Content = segmentsToNodes(sliceSegments(segs, from, total))
+	block.Content = segmentsToNodes(sliceSegments(segs, 0, from))
+
+	idx := blockIndex(e, cmd.Target.NodeID)
+	content := e.Content.Content
+	e.Content.Content = append(content[:idx+1], append([]*Node{right}, content[idx+1:]...)...)
+	return nil
+}
+
+func mergeWithPrevious(e *Envelope, cmd Command) error {
+	idx := blockIndex(e, cmd.Target.NodeID)
+	if idx < 0 {
+		return errf(CodeNodeNotFound, "no block with id %q", cmd.Target.NodeID)
+	}
+	if idx == 0 {
+		return errf(CodeInvalidCommand, "no previous block to merge into")
+	}
+	content := e.Content.Content
+	prev, cur := content[idx-1], content[idx]
+	prev.Content = append(prev.Content, cur.Content...)
+	e.Content.Content = append(content[:idx], content[idx+1:]...)
+	return nil
+}
+
+func newBlockLike(src *Node, id string) *Node {
+	n := &Node{Type: src.Type, Attrs: map[string]any{"id": id}, Content: []*Node{}}
+	if src.Type == TypeHeading {
+		n.Attrs["level"] = src.Level()
+	}
+	return n
+}
+
+func blockIndex(e *Envelope, id string) int {
+	for i, b := range e.Content.Content {
+		if b.IsBlock() && b.ID() == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func segmentsToNodes(segs []segment) []*Node {
+	nodes := make([]*Node, 0, len(segs))
+	for _, s := range segs {
+		nodes = append(nodes, NewText(string(s.runes), s.marks...))
+	}
+	return nodes
+}
+
+func hasMarkType(marks []Mark, t string) bool {
+	for _, m := range marks {
+		if m.Type == t {
+			return true
+		}
+	}
+	return false
+}
+
+func addMarkType(marks []Mark, t string) []Mark {
+	if hasMarkType(marks, t) {
+		return marks
+	}
+	return append(marks, Mark{Type: t})
+}
+
+func addMark(marks []Mark, m Mark) []Mark {
+	for _, existing := range marks {
+		if existing.Type == m.Type && marksEqual([]Mark{existing}, []Mark{m}) {
+			return marks
+		}
+	}
+	return append(marks, m)
+}
+
+func removeMarkType(marks []Mark, t string) []Mark {
+	var out []Mark
+	for _, m := range marks {
+		if m.Type != t {
+			out = append(out, m)
+		}
+	}
+	return out
+}

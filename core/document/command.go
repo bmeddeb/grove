@@ -2,9 +2,22 @@ package document
 
 // Command types understood by the Go core.
 const (
-	CmdRead        = "document.read"
-	CmdInsertText  = "document.insertText"
-	CmdReplaceText = "document.replaceText"
+	CmdRead             = "document.read"
+	CmdInsertText       = "document.insertText"
+	CmdReplaceText      = "document.replaceText"
+	CmdFormatRange      = "document.formatRange"
+	CmdSetLink          = "document.setLink"
+	CmdRemoveLink       = "document.removeLink"
+	CmdSetBlockType     = "document.setBlockType"
+	CmdSplitBlock       = "document.splitBlock"
+	CmdMergeWithPrevious = "document.mergeWithPrevious"
+)
+
+// Format actions for document.formatRange.
+const (
+	FormatAdd    = "add"
+	FormatRemove = "remove"
+	FormatToggle = "toggle"
 )
 
 // Target addresses a code-point range within a block's text. Offsets are Unicode
@@ -17,11 +30,18 @@ type Target struct {
 }
 
 // Command is an intent-only Grove command. The service executes it against a base
-// snapshot; clients never submit resulting snapshots.
+// snapshot; clients never submit resulting snapshots. Optional fields carry the
+// parameters of specific command types and are omitted otherwise.
 type Command struct {
-	Type   string `json:"type"`
-	Target Target `json:"target"`
-	Text   string `json:"text"`
+	Type      string `json:"type"`
+	Target    Target `json:"target"`
+	Text      string `json:"text,omitempty"`
+	Mark      string `json:"mark,omitempty"`      // formatRange: bold|italic|code
+	Action    string `json:"action,omitempty"`    // formatRange: add|remove|toggle
+	Href      string `json:"href,omitempty"`      // setLink
+	BlockType string `json:"blockType,omitempty"` // setBlockType: paragraph|heading
+	Level     int    `json:"level,omitempty"`     // setBlockType heading level
+	NewID     string `json:"newId,omitempty"`     // splitBlock: stable ID of the new block
 }
 
 // Apply validates the base envelope, executes the command on a copy, normalizes
@@ -45,6 +65,22 @@ func Apply(e *Envelope, cmd Command) (*Envelope, error) {
 		}
 	case CmdReplaceText:
 		if err := editText(out, cmd); err != nil {
+			return nil, err
+		}
+	case CmdFormatRange, CmdSetLink, CmdRemoveLink:
+		if err := editMarks(out, cmd); err != nil {
+			return nil, err
+		}
+	case CmdSetBlockType:
+		if err := setBlockType(out, cmd); err != nil {
+			return nil, err
+		}
+	case CmdSplitBlock:
+		if err := splitBlock(out, cmd); err != nil {
+			return nil, err
+		}
+	case CmdMergeWithPrevious:
+		if err := mergeWithPrevious(out, cmd); err != nil {
 			return nil, err
 		}
 	default:

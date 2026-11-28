@@ -613,8 +613,7 @@
           "nodeId": "p1",
           "from": 0,
           "to": 0
-        },
-        "text": ""
+        }
       },
       "expect": {
         "snapshot": {
@@ -684,8 +683,7 @@
           "nodeId": "p1",
           "from": 0,
           "to": 0
-        },
-        "text": ""
+        }
       },
       "expect": {
         "snapshot": {
@@ -879,6 +877,1023 @@
           "to": 1
         },
         "text": "X"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "formatRange add bold",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        },
+        "mark": "bold",
+        "action": "add"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "7c318d3a761b416b5650ed80a1bcd576425d5c574576b5dd24d6fd1dfa6549f2"
+      }
+    },
+    {
+      "name": "formatRange toggle bold on",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        },
+        "mark": "bold",
+        "action": "toggle"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "7c318d3a761b416b5650ed80a1bcd576425d5c574576b5dd24d6fd1dfa6549f2"
+      }
+    },
+    {
+      "name": "formatRange toggle bold off",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        },
+        "mark": "bold",
+        "action": "toggle"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "e20dca874a28b63d31b9dbba88a53f4379fb1ccb4c137f0f902624a0e8fc7504"
+      }
+    },
+    {
+      "name": "formatRange partial bold",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 2
+        },
+        "mark": "bold",
+        "action": "add"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "He",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "text",
+                    "text": "llo"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "8e20b2caa7d9dee79839964b4385627871d95d58369d284a9dbb259cd770d8bc"
+      }
+    },
+    {
+      "name": "formatRange remove italic",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello",
+                  "marks": [
+                    {
+                      "type": "italic"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        },
+        "mark": "italic",
+        "action": "remove"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "e20dca874a28b63d31b9dbba88a53f4379fb1ccb4c137f0f902624a0e8fc7504"
+      }
+    },
+    {
+      "name": "setLink adds href",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setLink",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        },
+        "href": "https://example.com"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello",
+                    "marks": [
+                      {
+                        "type": "link",
+                        "attrs": {
+                          "href": "https://example.com"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "50ecf3da324f16783de40901ebffe97d4426b78278b093c702467a17ff526389"
+      }
+    },
+    {
+      "name": "removeLink",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://example.com"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.removeLink",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "e20dca874a28b63d31b9dbba88a53f4379fb1ccb4c137f0f902624a0e8fc7504"
+      }
+    },
+    {
+      "name": "setLink replaces existing href",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://a.example"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setLink",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        },
+        "href": "https://b.example"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello",
+                    "marks": [
+                      {
+                        "type": "link",
+                        "attrs": {
+                          "href": "https://b.example"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "f9de498a4c0cc737aa0c35ea8909e022b8e2b2af894bd1aaa12b2b02c3a0f06f"
+      }
+    },
+    {
+      "name": "setBlockType to heading",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Title"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setBlockType",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "blockType": "heading",
+        "level": 2
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "heading",
+                "attrs": {
+                  "id": "p1",
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Title"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "ef26dee47594c5035ff204ade9248d3c4340f7f03547278c5c780bc9a84b598b"
+      }
+    },
+    {
+      "name": "setBlockType to paragraph",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "heading",
+              "attrs": {
+                "id": "h1",
+                "level": 2
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Title"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setBlockType",
+        "target": {
+          "nodeId": "h1",
+          "from": 0,
+          "to": 0
+        },
+        "blockType": "paragraph"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "h1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Title"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "dd22b9eaec6547f6a2c47053eccdbc0c573f2b0a3d72309b1068488425fe268f"
+      }
+    },
+    {
+      "name": "splitBlock in middle",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.splitBlock",
+        "target": {
+          "nodeId": "p1",
+          "from": 2,
+          "to": 2
+        },
+        "newId": "p2"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "He"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p2"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "llo"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "eb086855035d34eea65180979f41ee36656028062e1edafdab38c06a5bbbdcc3"
+      }
+    },
+    {
+      "name": "splitBlock at zero",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.splitBlock",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "p2"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                }
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p2"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "77b06b88dd6cd80bf6028027bb9598178ca486e68b19592b72fd3da3150d8912"
+      }
+    },
+    {
+      "name": "mergeWithPrevious",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "He"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p2"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "llo"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.mergeWithPrevious",
+        "target": {
+          "nodeId": "p2",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "e20dca874a28b63d31b9dbba88a53f4379fb1ccb4c137f0f902624a0e8fc7504"
+      }
+    },
+    {
+      "name": "error formatRange empty range",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "mark": "bold",
+        "action": "add"
+      },
+      "expect": {
+        "error": "invalid_offset"
+      }
+    },
+    {
+      "name": "error setLink missing href",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setLink",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        }
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error splitBlock missing newId",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.splitBlock",
+        "target": {
+          "nodeId": "p1",
+          "from": 2,
+          "to": 2
+        }
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error merge first block",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.mergeWithPrevious",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error formatRange unknown mark",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        },
+        "mark": "underline",
+        "action": "add"
       },
       "expect": {
         "error": "invalid_command"
