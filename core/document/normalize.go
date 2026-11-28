@@ -1,0 +1,80 @@
+package document
+
+import (
+	"reflect"
+	"sort"
+)
+
+// Normalize puts the envelope into deterministic canonical form: NFC text,
+// marks sorted by type, empty text nodes removed, and adjacent text nodes with
+// identical marks merged. Block IDs and structure are preserved. Normalization
+// is idempotent and is applied before hashing and after every command.
+func Normalize(e *Envelope) {
+	if e == nil || e.Content == nil {
+		return
+	}
+	for _, block := range e.Content.Content {
+		if block.IsBlock() {
+			block.Content = normalizeInline(block.Content)
+		}
+	}
+}
+
+func normalizeInline(nodes []*Node) []*Node {
+	var out []*Node
+	for _, n := range nodes {
+		if n == nil || n.Type != TypeText {
+			continue
+		}
+		n.Text = NormalizeString(n.Text)
+		n.Marks = sortMarks(n.Marks)
+		if n.Text == "" {
+			continue
+		}
+		if len(out) > 0 {
+			last := out[len(out)-1]
+			if marksEqual(last.Marks, n.Marks) {
+				last.Text += n.Text
+				continue
+			}
+		}
+		out = append(out, n)
+	}
+	if out == nil {
+		out = []*Node{}
+	}
+	return out
+}
+
+func sortMarks(marks []Mark) []Mark {
+	if len(marks) == 0 {
+		return nil
+	}
+	out := make([]Mark, len(marks))
+	copy(out, marks)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Type != out[j].Type {
+			return out[i].Type < out[j].Type
+		}
+		return markAttrLess(out[i], out[j])
+	})
+	return out
+}
+
+func markAttrLess(a, b Mark) bool {
+	ah, _ := a.Attrs["href"].(string)
+	bh, _ := b.Attrs["href"].(string)
+	return ah < bh
+}
+
+func marksEqual(a, b []Mark) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Type != b[i].Type || !reflect.DeepEqual(a[i].Attrs, b[i].Attrs) {
+			return false
+		}
+	}
+	return true
+}

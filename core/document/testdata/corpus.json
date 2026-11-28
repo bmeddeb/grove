@@ -1,0 +1,888 @@
+{
+  "cases": [
+    {
+      "name": "insert into empty paragraph",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "text": "Hello"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "e20dca874a28b63d31b9dbba88a53f4379fb1ccb4c137f0f902624a0e8fc7504"
+      }
+    },
+    {
+      "name": "append text",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 5,
+          "to": 5
+        },
+        "text": " world"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello world"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "88d1c19d291c30bf8584cda25292a145c67e95cc585219109750a45c72264c1c"
+      }
+    },
+    {
+      "name": "insert in middle",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 2,
+          "to": 2
+        },
+        "text": "XX"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "HeXXllo"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "b2015afd4b9a9b1fc6c94680abee0633d4e138915d482f1b8d2d6ab497ad0145"
+      }
+    },
+    {
+      "name": "replace whole text",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.replaceText",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 5
+        },
+        "text": "Welcome"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Welcome"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "f4a21481e9ac411c1db6d0ea2c1b0a59bd7f393b37d485bec1034f66bc881bb5"
+      }
+    },
+    {
+      "name": "replace middle range",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.replaceText",
+        "target": {
+          "nodeId": "p1",
+          "from": 1,
+          "to": 4
+        },
+        "text": "i"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hio"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "da3808d806b306c161958fa2bc1f6ce88da350ec730ecbb73a6c68c491f09e82"
+      }
+    },
+    {
+      "name": "insert at emoji code-point offset",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a😀b"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 2,
+          "to": 2
+        },
+        "text": "X"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a😀Xb"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "0ed9f5d43ad209542c09bb9f119d577d0743e79f76dcf39ce21b9a2e7b20043b"
+      }
+    },
+    {
+      "name": "replace emoji code point",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a😀b"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.replaceText",
+        "target": {
+          "nodeId": "p1",
+          "from": 1,
+          "to": 2
+        },
+        "text": "Y"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "aYb"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "969ae20a311be0b5d1be63f0892085434d561667f1b3e887c181317035612c3a"
+      }
+    },
+    {
+      "name": "inherit bold from left",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 5,
+          "to": 5
+        },
+        "text": "!"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello!",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "65613919fd0bb809644d078a078d5dc0a1e272e1bb5e6916054951a15080ae43"
+      }
+    },
+    {
+      "name": "inherit marks at offset zero from right",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "text": "!"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "!Hello",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "f432cf82a7d457ae734503779ac929aa6333017692d858bc2c25db532d44aa95"
+      }
+    },
+    {
+      "name": "plain insert stays plain",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 5,
+          "to": 5
+        },
+        "text": "!"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello!"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "bfb7265838986000226e7a5129b7727dd59462fc912b94e6728229f8d90fd052"
+      }
+    },
+    {
+      "name": "NFC normalization of decomposed text",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "café"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "text": ""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "café"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "6ce4b913970ba790da9cbb8979e2839690ab74402e963891486f14dce118a563"
+      }
+    },
+    {
+      "name": "merge adjacent equal marks",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "He",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "llo",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "text": ""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Hello",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "7c318d3a761b416b5650ed80a1bcd576425d5c574576b5dd24d6fd1dfa6549f2"
+      }
+    },
+    {
+      "name": "insert into heading",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "heading",
+              "attrs": {
+                "id": "h1",
+                "level": 2
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Title"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "h1",
+          "from": 5,
+          "to": 5
+        },
+        "text": "!"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "heading",
+                "attrs": {
+                  "id": "h1",
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Title!"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "0c528edf1fb6b874106ba024432d3f65355b3ea07b717f6f1a9e5ad51841bbed"
+      }
+    },
+    {
+      "name": "error offset out of bounds",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 99,
+          "to": 99
+        },
+        "text": "X"
+      },
+      "expect": {
+        "error": "invalid_offset"
+      }
+    },
+    {
+      "name": "error node not found",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "nope",
+          "from": 0,
+          "to": 0
+        },
+        "text": "X"
+      },
+      "expect": {
+        "error": "node_not_found"
+      }
+    },
+    {
+      "name": "error insert requires from equals to",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 1
+        },
+        "text": "X"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    }
+  ]
+}
