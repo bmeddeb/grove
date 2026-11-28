@@ -12,6 +12,7 @@ import (
 
 	"github.com/bmeddeb/grove/core/auth"
 	"github.com/bmeddeb/grove/core/document"
+	"github.com/bmeddeb/grove/core/importexport"
 )
 
 func statusFor(code string) int {
@@ -283,6 +284,64 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, map[string]any{"status": "applied", "revision": res.Revision, "hash": res.Hash})
+	})
+
+	mux.HandleFunc("GET /v1/documents/{id}/export", func(w http.ResponseWriter, r *http.Request) {
+		_, env, _, err := s.Get(r.PathValue("id"), s.principal(r))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		switch r.URL.Query().Get("format") {
+		case "text":
+			writeJSON(w, map[string]string{"format": "text", "content": importexport.ExportText(env)})
+		case "docx":
+			data, err := importexport.ExportDOCX(env)
+			if err != nil {
+				writeErr(w, wrap(err))
+				return
+			}
+			writeJSON(w, map[string]string{"format": "docx", "dataBase64": base64.StdEncoding.EncodeToString(data)})
+		default:
+			writeJSON(w, map[string]string{"format": "html", "content": importexport.ExportHTML(env)})
+		}
+	})
+
+	mux.HandleFunc("POST /v1/import", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TenantID   string `json:"tenantId"`
+			Title      string `json:"title"`
+			Format     string `json:"format"`
+			Data       string `json:"data"`
+			DataBase64 string `json:"dataBase64"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, &Error{Code: "invalid_command", Message: "bad request body"})
+			return
+		}
+		var env *document.Envelope
+		var err error
+		if req.Format == "docx" {
+			raw, decErr := base64.StdEncoding.DecodeString(req.DataBase64)
+			if decErr != nil {
+				writeErr(w, &Error{Code: "invalid_command", Message: "bad base64"})
+				return
+			}
+			env, err = importexport.ImportDOCX(raw)
+		} else {
+			env, err = importexport.ImportHTML(req.Data)
+		}
+		if err != nil {
+			writeErr(w, &Error{Code: "invalid_schema", Message: err.Error()})
+			return
+		}
+		doc, err := s.CreateDocument(req.TenantID, s.principal(r), "document", req.Title, nil, env)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, doc)
 	})
 
 	mux.HandleFunc("GET /v1/openapi.json", func(w http.ResponseWriter, r *http.Request) {
