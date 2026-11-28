@@ -110,6 +110,12 @@ CREATE TABLE IF NOT EXISTS document_operation (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS op_idempotency ON document_operation (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS document_permission (document_id TEXT, principal_id TEXT, role TEXT, granted_by TEXT, PRIMARY KEY (document_id, principal_id));
+CREATE TABLE IF NOT EXISTS external_identity (id TEXT PRIMARY KEY, principal_id TEXT, issuer TEXT, subject TEXT, created_at TIMESTAMP, UNIQUE (issuer, subject));
+CREATE TABLE IF NOT EXISTS asset (id TEXT PRIMARY KEY, tenant_id TEXT, storage_key TEXT, media_type TEXT, size_bytes INT, content_hash TEXT, created_at TIMESTAMP, UNIQUE (id, tenant_id));
+CREATE TABLE IF NOT EXISTS asset_reference (id TEXT PRIMARY KEY, tenant_id TEXT, document_id TEXT, asset_id TEXT, node_id TEXT, usage TEXT,
+  FOREIGN KEY (document_id, tenant_id) REFERENCES document (id, tenant_id),
+  FOREIGN KEY (asset_id, tenant_id) REFERENCES asset (id, tenant_id));
+CREATE UNIQUE INDEX IF NOT EXISTS asset_ref_node ON asset_reference (document_id, asset_id, node_id) WHERE node_id IS NOT NULL;
 `)
 	return err
 }

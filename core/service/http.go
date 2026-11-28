@@ -4,10 +4,13 @@
 package service
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"github.com/bmeddeb/grove/core/auth"
 	"github.com/bmeddeb/grove/core/document"
 )
 
@@ -41,7 +44,15 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func principal(r *http.Request) string { return r.Header.Get("X-Grove-Principal") }
+func (s *Service) principal(r *http.Request) string {
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") && s.Tokens != nil {
+		if pid, err := s.Tokens.Verify(strings.TrimPrefix(h, "Bearer ")); err == nil {
+			return pid
+		}
+		return ""
+	}
+	return r.Header.Get("X-Grove-Principal")
+}
 
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -61,7 +72,7 @@ func (s *Service) Handler() http.Handler {
 		if req.Envelope == nil {
 			req.Envelope = document.NewEnvelope()
 		}
-		doc, err := s.CreateDocument(req.TenantID, principal(r), req.Kind, req.Title, req.Metadata, req.Envelope)
+		doc, err := s.CreateDocument(req.TenantID, s.principal(r), req.Kind, req.Title, req.Metadata, req.Envelope)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -71,7 +82,7 @@ func (s *Service) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("GET /v1/documents/{id}", func(w http.ResponseWriter, r *http.Request) {
-		doc, env, rev, err := s.Get(r.PathValue("id"), principal(r))
+		doc, env, rev, err := s.Get(r.PathValue("id"), s.principal(r))
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -89,7 +100,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, &Error{Code: "invalid_command", Message: "bad request body"})
 			return
 		}
-		if err := s.Patch(r.PathValue("id"), principal(r), req.Title, req.Metadata, req.Status); err != nil {
+		if err := s.Patch(r.PathValue("id"), s.principal(r), req.Title, req.Metadata, req.Status); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -97,7 +108,7 @@ func (s *Service) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("DELETE /v1/documents/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.Delete(r.PathValue("id"), principal(r)); err != nil {
+		if err := s.Delete(r.PathValue("id"), s.principal(r)); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -114,7 +125,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, &Error{Code: "invalid_command", Message: "bad request body"})
 			return
 		}
-		res, err := s.Submit(r.PathValue("id"), principal(r), req.BaseRevision, req.IdempotencyKey, req.Command)
+		res, err := s.Submit(r.PathValue("id"), s.principal(r), req.BaseRevision, req.IdempotencyKey, req.Command)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -125,7 +136,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/documents/{id}/versions", func(w http.ResponseWriter, r *http.Request) {
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		limit := queryLimit(r)
-		v, err := s.Versions(r.PathValue("id"), principal(r), after, limit)
+		v, err := s.Versions(r.PathValue("id"), s.principal(r), after, limit)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -135,12 +146,79 @@ func (s *Service) Handler() http.Handler {
 
 	mux.HandleFunc("GET /v1/documents/{id}/operations", func(w http.ResponseWriter, r *http.Request) {
 		limit := queryLimit(r)
-		o, err := s.Operations(r.PathValue("id"), principal(r), r.URL.Query().Get("after"), limit)
+		o, err := s.Operations(r.PathValue("id"), s.principal(r), r.URL.Query().Get("after"), limit)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
 		writeJSON(w, map[string]any{"operations": o})
+	})
+
+	mux.HandleFunc("POST /v1/auth/exchange", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Issuer, Subject string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, &Error{Code: "invalid_command", Message: "bad request body"})
+			return
+		}
+		if s.Tokens == nil {
+			writeErr(w, &Error{Code: "internal", Message: "token service not configured"})
+			return
+		}
+		adapter := &auth.Adapter{Store: s.Store, Tokens: s.Tokens}
+		token, err := adapter.Exchange(req.Issuer, req.Subject)
+		if err != nil {
+			writeErr(w, &Error{Code: "unknown_identity", Message: "no principal for issuer/subject"})
+			return
+		}
+		writeJSON(w, map[string]string{"token": token})
+	})
+
+	mux.HandleFunc("POST /v1/assets", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TenantID   string `json:"tenantId"`
+			MediaType  string `json:"mediaType"`
+			DataBase64 string `json:"dataBase64"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, &Error{Code: "invalid_command", Message: "bad request body"})
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(req.DataBase64)
+		if err != nil {
+			writeErr(w, &Error{Code: "invalid_command", Message: "bad base64 data"})
+			return
+		}
+		a, err := s.UploadAsset(req.TenantID, s.principal(r), req.MediaType, data)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, a)
+	})
+
+	mux.HandleFunc("POST /v1/documents/{id}/assets/{assetId}/reference", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ NodeID, Usage string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := s.ReferenceAsset(r.PathValue("id"), s.principal(r), r.PathValue("assetId"), req.NodeID, req.Usage); err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]string{"status": "ok"})
+	})
+
+	mux.HandleFunc("DELETE /v1/assets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.DeleteAsset(r.PathValue("id"), s.principal(r)); err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("GET /v1/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(openapiSpec))
 	})
 
 	return mux

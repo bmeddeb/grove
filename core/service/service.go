@@ -4,6 +4,10 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+
+	"github.com/bmeddeb/grove/core/auth"
 	"github.com/bmeddeb/grove/core/document"
 	"github.com/bmeddeb/grove/core/store"
 )
@@ -24,6 +28,8 @@ func wrap(err error) error {
 		return &Error{Code: "not_found", Message: "document not found"}
 	case store.ErrConflict:
 		return &Error{Code: "conflict", Message: "base revision does not match head"}
+	case store.ErrReferenced:
+		return &Error{Code: "asset_referenced", Message: "asset is pinned by a reference"}
 	}
 	if de, ok := err.(*document.Error); ok {
 		return &Error{Code: de.Code, Message: de.Message}
@@ -32,7 +38,9 @@ func wrap(err error) error {
 }
 
 type Service struct {
-	Store *store.Store
+	Store   *store.Store
+	Tokens  *auth.TokenService
+	Objects ObjectStore
 }
 
 func New(s *store.Store) *Service { return &Service{Store: s} }
@@ -145,4 +153,62 @@ func (s *Service) Operations(docID, principal string, afterID string, limit int)
 	}
 	o, err := s.Store.ListOperations(docID, afterID, limit)
 	return o, wrap(err)
+}
+
+// ---- assets ----
+
+func (s *Service) UploadAsset(tenantID, principal, mediaType string, data []byte) (*store.Asset, error) {
+	role, err := s.Store.MembershipRole(tenantID, principal)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	if role == "" {
+		return nil, &Error{Code: "permission_denied", Message: "not a tenant member"}
+	}
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	key := store.NewID()
+	if s.Objects != nil {
+		if err := s.Objects.Put(key, data); err != nil {
+			return nil, wrap(err)
+		}
+	}
+	a, err := s.Store.CreateAsset(tenantID, key, mediaType, int64(len(data)), hash)
+	return a, wrap(err)
+}
+
+func (s *Service) ReferenceAsset(docID, principal, assetID, nodeID, usage string) error {
+	doc, err := s.authorize(docID, principal, true)
+	if err != nil {
+		return err
+	}
+	asset, err := s.Store.GetAsset(assetID)
+	if err != nil {
+		return wrap(err)
+	}
+	if asset.TenantID != doc.TenantID {
+		return &Error{Code: "permission_denied", Message: "asset in different tenant"}
+	}
+	return wrap(s.Store.AddAssetReference(doc.TenantID, docID, assetID, nodeID, usage))
+}
+
+func (s *Service) DeleteAsset(assetID, principal string) error {
+	asset, err := s.Store.GetAsset(assetID)
+	if err != nil {
+		return wrap(err)
+	}
+	role, err := s.Store.MembershipRole(asset.TenantID, principal)
+	if err != nil {
+		return wrap(err)
+	}
+	if !canWrite(role) {
+		return &Error{Code: "permission_denied", Message: "lacks access"}
+	}
+	if err := s.Store.DeleteAsset(assetID); err != nil {
+		return wrap(err)
+	}
+	if s.Objects != nil {
+		_ = s.Objects.Delete(asset.StorageKey)
+	}
+	return nil
 }
