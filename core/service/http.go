@@ -22,6 +22,8 @@ func statusFor(code string) int {
 		return http.StatusConflict
 	case "permission_denied":
 		return http.StatusForbidden
+	case "rate_limited":
+		return http.StatusTooManyRequests
 	case "internal":
 		return http.StatusInternalServerError
 	default:
@@ -214,6 +216,73 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("GET /v1/agent/tools", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"tools": AgentTools()})
+	})
+
+	mux.HandleFunc("POST /v1/agent/apply", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DocumentID     string           `json:"documentId"`
+			BaseRevision   int64            `json:"baseRevision"`
+			IdempotencyKey string           `json:"idempotencyKey"`
+			Command        document.Command `json:"command"`
+			ToolsetVersion string           `json:"toolsetVersion"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, &Error{Code: "invalid_command", Message: "bad request body"})
+			return
+		}
+		res, err := s.AgentApply(req.DocumentID, s.principal(r), req.BaseRevision, req.IdempotencyKey, req.Command, req.ToolsetVersion)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"revision": res.Revision, "hash": res.Hash, "snapshot": res.Snapshot, "replayed": res.Replayed, "runId": res.RunID})
+	})
+
+	mux.HandleFunc("GET /v1/agent/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		run, err := s.Store.GetAgentRun(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, wrap(err))
+			return
+		}
+		writeJSON(w, run)
+	})
+
+	mux.HandleFunc("POST /v1/agent/proposals", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DocumentID   string           `json:"documentId"`
+			BaseRevision int64            `json:"baseRevision"`
+			Command      document.Command `json:"command"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, &Error{Code: "invalid_command", Message: "bad request body"})
+			return
+		}
+		id, err := s.CreateProposal(req.DocumentID, s.principal(r), req.BaseRevision, req.Command)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]string{"proposalId": id})
+	})
+
+	mux.HandleFunc("POST /v1/agent/proposals/{id}/review", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Approve bool }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		res, err := s.ReviewProposal(r.PathValue("id"), s.principal(r), req.Approve)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if res == nil {
+			writeJSON(w, map[string]string{"status": "rejected"})
+			return
+		}
+		writeJSON(w, map[string]any{"status": "applied", "revision": res.Revision, "hash": res.Hash})
 	})
 
 	mux.HandleFunc("GET /v1/openapi.json", func(w http.ResponseWriter, r *http.Request) {

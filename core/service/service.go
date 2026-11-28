@@ -41,9 +41,12 @@ type Service struct {
 	Store   *store.Store
 	Tokens  *auth.TokenService
 	Objects ObjectStore
+	Limiter *RateLimiter
 }
 
-func New(s *store.Store) *Service { return &Service{Store: s} }
+func New(s *store.Store) *Service {
+	return &Service{Store: s, Limiter: NewRateLimiter(20, 40)}
+}
 
 const (
 	roleOwner     = "owner"
