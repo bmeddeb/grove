@@ -6,10 +6,18 @@
   "main": "dist/document.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/corpus.test.js"
+    "test": "npm run build && node --test dist/corpus.test.js dist/pm.test.js"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "prosemirror-commands": "^1.7.2",
+    "prosemirror-history": "^1.5.2",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.25.13",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.44.0"
   }
 }
