@@ -175,11 +175,7 @@ type commandWrite struct {
 // writeCommand saves the snapshot, operation, and updated head. Its caller
 // commits these together with any records specific to its submission path.
 func (s *Store) writeCommand(tx *storeTx, w commandWrite) (*SubmitResult, string, error) {
-	snapshot, err := document.CanonicalJSON(w.snapshot)
-	if err != nil {
-		return nil, "", err
-	}
-	hash, err := document.ContentHash(w.snapshot)
+	snapshot, hash, err := document.EncodeSnapshot(w.snapshot)
 	if err != nil {
 		return nil, "", err
 	}
@@ -223,11 +219,11 @@ func loadRevision(tx *storeTx, docID string, revision int64) (string, *document.
 		Scan(&id, &snapshot); err != nil {
 		return "", nil, err
 	}
-	var env document.Envelope
-	if err := json.Unmarshal([]byte(snapshot), &env); err != nil {
+	env, err := document.DecodeSnapshot([]byte(snapshot))
+	if err != nil {
 		return "", nil, err
 	}
-	return id, &env, nil
+	return id, env, nil
 }
 
 func rebaseCommand(tx *storeTx, docID string, baseRevision, head int64, cmd document.Command) (document.Command, error) {
@@ -256,19 +252,19 @@ func rebaseCommand(tx *storeTx, docID string, baseRevision, head int64, cmd docu
 		if next != revision+1 {
 			return cmd, collaboration.ErrConflict
 		}
-		var after document.Envelope
-		if err := json.Unmarshal([]byte(snapshot), &after); err != nil {
+		after, err := document.DecodeSnapshot([]byte(snapshot))
+		if err != nil {
 			return cmd, err
 		}
 		var committed document.Command
 		if err := json.Unmarshal([]byte(payload), &committed); err != nil {
 			return cmd, err
 		}
-		cmd, err = collaboration.Rebase(cmd, []collaboration.Transition{{Before: before, After: &after, Command: committed}})
+		cmd, err = collaboration.Rebase(cmd, []collaboration.Transition{{Before: before, After: after, Command: committed}})
 		if err != nil {
 			return cmd, err
 		}
-		before, revision = &after, next
+		before, revision = after, next
 	}
 	if err := rows.Err(); err != nil {
 		return cmd, err
@@ -324,12 +320,14 @@ func replayCommand(tx *storeTx, docID, key string) (*SubmitResult, error) {
 
 func replayVersion(row *sql.Row) (*SubmitResult, error) {
 	var snapshot string
-	res := SubmitResult{Snapshot: &document.Envelope{}, Replayed: true}
+	res := SubmitResult{Replayed: true}
 	if err := row.Scan(&res.Revision, &res.Hash, &snapshot); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal([]byte(snapshot), res.Snapshot); err != nil {
+	env, err := document.DecodeSnapshot([]byte(snapshot))
+	if err != nil {
 		return nil, err
 	}
+	res.Snapshot = env
 	return &res, nil
 }

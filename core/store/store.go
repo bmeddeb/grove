@@ -226,14 +226,7 @@ func (s *Store) ImportDocument(tenantID, creator, title string, env *document.En
 }
 
 func (s *Store) createDocument(tenantID, creator, kind, title string, metadata map[string]any, env *document.Envelope, source string) (*Document, error) {
-	if err := document.Validate(env); err != nil {
-		return nil, err
-	}
-	snap, err := document.CanonicalJSON(env)
-	if err != nil {
-		return nil, err
-	}
-	hash, err := document.ContentHash(env)
+	snap, hash, err := document.EncodeSnapshot(env)
 	if err != nil {
 		return nil, err
 	}
@@ -313,11 +306,11 @@ func (s *Store) SyncHead(id string, after int64) (*document.Envelope, int64, err
 	if !snap.Valid {
 		return nil, rev, nil
 	}
-	var env document.Envelope
-	if err := json.Unmarshal([]byte(snap.String), &env); err != nil {
+	env, err := document.DecodeSnapshot([]byte(snap.String))
+	if err != nil {
 		return nil, 0, err
 	}
-	return &env, rev, nil
+	return env, rev, nil
 }
 
 func (s *Store) PatchDocument(id, title string, metadata map[string]any, status string) error {

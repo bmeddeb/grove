@@ -57,11 +57,12 @@ are tracked separately in GROVE-8.
   and records its author, source, and `content_hash`. PostgreSQL stores the
   snapshot as JSONB. Revision 1 starts a new document. An accepted edit stores
   another immutable revision, and clients submit intent commands against the
-  base revision. The hash is computed over the normalized snapshot using
-  SHA-256 and RFC 8785 canonical JSON.
-- Keep historical snapshots in their original format. A future schema version
-  needs its own schema, fixtures, and a registered reader upcaster before it
-  can be used with older snapshots. The upcaster implementation is tracked in
-  GROVE-5.
+  base revision. New revisions store normalized snapshots and record the SHA-256
+  hash of their RFC 8785 canonical JSON. PostgreSQL can reformat JSONB on read.
+- Historical version reads retain the original snapshot and its recorded hash.
+  Command execution and other materialized reads decode through the registered
+  chain of version-specific upcasters. Version 1 is the first published schema,
+  so the production chain has no upgrade steps yet. Each future schema version
+  must supply and test the upgrade from its predecessor.
 
 [Persistence model](ERD.md) · [Persistence schema](../../migrations/0001_init.sql) · [Hash implementation](../../core/document/canonical.go) · [Conformance fixtures](../../core/document/testdata/corpus.json)

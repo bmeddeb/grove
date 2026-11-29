@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 
@@ -80,8 +79,8 @@ func (s *Service) inspectAgentContent(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
-		envelope = &document.Envelope{}
-		if err := json.Unmarshal(v.Snapshot, envelope); err != nil {
+		envelope, err = document.DecodeSnapshot(v.Snapshot)
+		if err != nil {
 			writeErr(w, wrap(err))
 			return
 		}
