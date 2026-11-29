@@ -79,17 +79,18 @@ func canRead(role string) bool {
 }
 func canWrite(role string) bool { return role == roleOwner || role == roleEditor }
 
-func (s *Service) authorize(docID, principal string, write bool) (*store.Document, error) {
+func (s *Service) authorize(docID, principal string, write bool) (*store.Unit, error) {
 	return s.authorizeSchema(docID, principal, document.SchemaName, write)
 }
 
-func (s *Service) authorizeWorkbook(id, principal string, write bool) (*store.Document, error) {
+func (s *Service) authorizeWorkbook(id, principal string, write bool) (*store.Unit, error) {
 	return s.authorizeSchema(id, principal, workbook.SchemaName, write)
 }
 
-// authorizeSchema resolves the effective role for a record in the selected
-// content schema. Kind is product metadata and can overlap across schemas.
-func (s *Service) authorizeSchema(docID, principal, schema string, write bool) (*store.Document, error) {
+// authorizeSchema resolves the effective role for a unit in the selected
+// content schema. Document callers can supply kind labels that overlap with
+// the canonical workbook kind.
+func (s *Service) authorizeSchema(unitID, principal, schema string, write bool) (*store.Unit, error) {
 	active, err := s.Store.PrincipalActive(principal)
 	if err != nil {
 		return nil, wrap(err)
@@ -97,19 +98,19 @@ func (s *Service) authorizeSchema(docID, principal, schema string, write bool) (
 	if !active {
 		return nil, &Error{Code: "permission_denied", Message: "principal lacks access"}
 	}
-	doc, err := s.Store.GetDocument(docID)
+	unit, err := s.Store.GetUnit(unitID)
 	if err != nil {
 		return nil, wrap(err)
 	}
-	if doc.SchemaID != schema {
+	if unit.SchemaID != schema {
 		return nil, wrap(store.ErrNotFound)
 	}
-	role, err := s.Store.PermissionRole(docID, principal)
+	role, err := s.Store.PermissionRole(unitID, principal)
 	if err != nil {
 		return nil, wrap(err)
 	}
 	if role == "" {
-		role, err = s.Store.MembershipRole(doc.TenantID, principal)
+		role, err = s.Store.MembershipRole(unit.TenantID, principal)
 		if err != nil {
 			return nil, wrap(err)
 		}
@@ -121,10 +122,10 @@ func (s *Service) authorizeSchema(docID, principal, schema string, write bool) (
 	if !ok {
 		return nil, &Error{Code: "permission_denied", Message: "principal lacks access"}
 	}
-	return doc, nil
+	return unit, nil
 }
 
-func (s *Service) CreateDocument(tenantID, principal, kind, title string, metadata map[string]any, env *document.Envelope) (*store.Document, error) {
+func (s *Service) CreateDocument(tenantID, principal, kind, title string, metadata map[string]any, env *document.Envelope) (*store.Unit, error) {
 	role, err := s.Store.MembershipRole(tenantID, principal)
 	if err != nil {
 		return nil, wrap(err)
@@ -132,17 +133,17 @@ func (s *Service) CreateDocument(tenantID, principal, kind, title string, metada
 	if role == "" {
 		return nil, &Error{Code: "permission_denied", Message: "not a tenant member"}
 	}
-	doc, err := s.Store.CreateDocument(tenantID, principal, kind, title, metadata, env)
+	unit, err := s.Store.CreateUnit(tenantID, principal, kind, title, metadata, env)
 	if err != nil {
 		return nil, wrap(err)
 	}
-	if err := s.Store.GrantPermission(doc.ID, principal, roleOwner, principal); err != nil {
+	if err := s.Store.GrantPermission(unit.ID, principal, roleOwner, principal); err != nil {
 		return nil, wrap(err)
 	}
-	return doc, nil
+	return unit, nil
 }
 
-func (s *Service) Get(docID, principal string) (*store.Document, *document.Envelope, int64, error) {
+func (s *Service) Get(docID, principal string) (*store.Unit, *document.Envelope, int64, error) {
 	if _, err := s.authorize(docID, principal, false); err != nil {
 		return nil, nil, 0, err
 	}
@@ -150,22 +151,22 @@ func (s *Service) Get(docID, principal string) (*store.Document, *document.Envel
 	if err != nil {
 		return nil, nil, 0, wrap(err)
 	}
-	doc, _ := s.Store.GetDocument(docID)
-	return doc, env, rev, nil
+	unit, _ := s.Store.GetUnit(docID)
+	return unit, env, rev, nil
 }
 
 func (s *Service) Patch(docID, principal, title string, metadata map[string]any, status string) error {
 	if _, err := s.authorize(docID, principal, true); err != nil {
 		return err
 	}
-	return wrap(s.Store.PatchDocument(docID, title, metadata, status))
+	return wrap(s.Store.PatchUnit(docID, title, metadata, status))
 }
 
 func (s *Service) Delete(docID, principal string) error {
 	if _, err := s.authorize(docID, principal, true); err != nil {
 		return err
 	}
-	return wrap(s.Store.DeleteDocument(docID))
+	return wrap(s.Store.DeleteUnit(docID))
 }
 
 func (s *Service) Submit(docID, principal string, baseRevision int64, idempotencyKey string, cmd document.Command) (*store.SubmitResult, error) {

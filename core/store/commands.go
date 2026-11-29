@@ -179,7 +179,7 @@ func lockCommandHead(tx *storeTx, docID string) (commandHead, error) {
 }
 
 func lockSnapshotHead(tx *storeTx, docID, schema string) (commandHead, error) {
-	query := "SELECT head_revision, tenant_id FROM document WHERE id=? AND schema_id=? AND deleted_at IS NULL"
+	query := "SELECT head_revision, tenant_id FROM unit WHERE id=? AND schema_id=? AND deleted_at IS NULL"
 	if tx.postgres {
 		query += " FOR UPDATE"
 	}
@@ -250,7 +250,7 @@ func (s *Store) appendCommand(tx *storeTx, w acceptedCommand) (int64, string, er
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, operationID, w.head.documentID, w.head.tenantID, w.baseID, versionID, w.actor, w.kind, string(w.payload), key, "accepted", now); err != nil {
 		return 0, "", err
 	}
-	updated, err := tx.Exec(`UPDATE document SET head_revision=?, updated_at=?,
+	updated, err := tx.Exec(`UPDATE unit SET head_revision=?, updated_at=?,
 		schema_version=COALESCE(NULLIF(?,0),schema_version) WHERE id=? AND head_revision=?`,
 		revision, now, w.schemaVersion, w.head.documentID, w.head.revision)
 	if err != nil {

@@ -1,5 +1,5 @@
 // Package store is the durable Grove persistence layer. It implements the ERD
-// (tenant/principal/document/version/operation/permission) over database/sql. The
+// (tenant/principal/unit/version/operation/permission) over database/sql. The
 // default driver is pure-Go SQLite for local use. Replicated services open a
 // shared PostgreSQL database using the production SQL migrations.
 package store
@@ -17,6 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/bmeddeb/grove/core/document"
+	"github.com/bmeddeb/grove/core/workbook"
 )
 
 var (
@@ -31,7 +32,8 @@ func NewID() string {
 	return hex.EncodeToString(b)
 }
 
-type Document struct {
+// Unit is the shared editable record for a document or a workbook.
+type Unit struct {
 	ID           string
 	TenantID     string
 	CreatedBy    string
@@ -43,6 +45,9 @@ type Document struct {
 	Metadata     map[string]any
 	DeletedAt    *time.Time
 }
+
+// Document is the earlier name for Unit.
+type Document = Unit
 
 type Version struct {
 	ID          string
@@ -88,7 +93,7 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: &storeDB{DB: db}}
-	if err := s.migrate(); err != nil {
+	if err := s.migrateSQLite(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -110,60 +115,6 @@ func (s *Store) validID(id string) bool {
 	}
 	_, err := uuid.Parse(id)
 	return err == nil
-}
-
-func (s *Store) migrate() error {
-	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS tenant (id TEXT PRIMARY KEY, name TEXT, created_at TIMESTAMP);
-CREATE TABLE IF NOT EXISTS principal (id TEXT PRIMARY KEY, kind TEXT, display_name TEXT, created_at TIMESTAMP, disabled_at TIMESTAMP);
-CREATE TABLE IF NOT EXISTS tenant_membership (tenant_id TEXT, principal_id TEXT, role TEXT, PRIMARY KEY (tenant_id, principal_id));
-CREATE TABLE IF NOT EXISTS document (
-  id TEXT PRIMARY KEY, tenant_id TEXT, created_by TEXT, kind TEXT, title TEXT,
-  schema_id TEXT, schema_version INT, head_revision INT, status TEXT, metadata TEXT,
-  created_at TIMESTAMP, updated_at TIMESTAMP, deleted_at TIMESTAMP,
-  UNIQUE (id, tenant_id)
-);
-CREATE TABLE IF NOT EXISTS document_version (
-  id TEXT PRIMARY KEY, document_id TEXT, tenant_id TEXT, revision INT, parent_version_id TEXT,
-  author_id TEXT, source TEXT, content_snapshot TEXT, content_hash TEXT, created_at TIMESTAMP,
-  UNIQUE (document_id, revision),
-  FOREIGN KEY (document_id, tenant_id) REFERENCES document (id, tenant_id)
-);
-CREATE TABLE IF NOT EXISTS document_operation (
-  id TEXT PRIMARY KEY, document_id TEXT, tenant_id TEXT, base_version_id TEXT, resulting_version_id TEXT,
-  actor_id TEXT, operation_type TEXT, payload TEXT, idempotency_key TEXT, outcome TEXT, created_at TIMESTAMP,
-  FOREIGN KEY (document_id, tenant_id) REFERENCES document (id, tenant_id)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS op_idempotency ON document_operation (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
-CREATE TABLE IF NOT EXISTS document_permission (document_id TEXT, principal_id TEXT, role TEXT, granted_by TEXT, PRIMARY KEY (document_id, principal_id));
-CREATE TABLE IF NOT EXISTS external_identity (id TEXT PRIMARY KEY, principal_id TEXT, issuer TEXT, subject TEXT, created_at TIMESTAMP, UNIQUE (issuer, subject));
-CREATE TABLE IF NOT EXISTS asset (id TEXT PRIMARY KEY, tenant_id TEXT, storage_key TEXT, media_type TEXT, size_bytes INT, content_hash TEXT, created_at TIMESTAMP, UNIQUE (id, tenant_id));
-CREATE TABLE IF NOT EXISTS asset_reference (id TEXT PRIMARY KEY, tenant_id TEXT, document_id TEXT, asset_id TEXT, node_id TEXT, usage TEXT,
-  FOREIGN KEY (document_id, tenant_id) REFERENCES document (id, tenant_id),
-  FOREIGN KEY (asset_id, tenant_id) REFERENCES asset (id, tenant_id));
-CREATE UNIQUE INDEX IF NOT EXISTS asset_ref_node ON asset_reference (document_id, asset_id, node_id) WHERE node_id IS NOT NULL;
-CREATE TABLE IF NOT EXISTS agent_run (id TEXT PRIMARY KEY, tenant_id TEXT, document_id TEXT, principal_id TEXT, status TEXT, toolset_version TEXT, base_revision INT, result_revision INT, started_at TIMESTAMP, completed_at TIMESTAMP);
-CREATE TABLE IF NOT EXISTS agent_action (id TEXT PRIMARY KEY, agent_run_id TEXT, operation_id TEXT, action_name TEXT, input TEXT, result TEXT, status TEXT, created_at TIMESTAMP);
-CREATE TABLE IF NOT EXISTS agent_proposal (id TEXT PRIMARY KEY, document_id TEXT, principal_id TEXT, base_revision INT, command TEXT, status TEXT, created_at TIMESTAMP);
-CREATE TABLE IF NOT EXISTS agent_submission (
-  document_id TEXT NOT NULL, actor_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
-  request_hash TEXT NOT NULL, run_id TEXT NOT NULL, result_revision INT, error_code TEXT, error_message TEXT,
-  PRIMARY KEY (document_id, actor_id, idempotency_key)
-);
-CREATE TABLE IF NOT EXISTS collaboration_submission (
-  document_id TEXT NOT NULL, actor_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
-  request_hash TEXT NOT NULL, outcome TEXT NOT NULL, result_revision INT,
-  error_code TEXT, error_message TEXT,
-  PRIMARY KEY (document_id, actor_id, idempotency_key)
-);
-CREATE INDEX IF NOT EXISTS collaboration_operation_version ON document_operation (resulting_version_id);
-CREATE TABLE IF NOT EXISTS collaboration_presence (
-  document_id TEXT NOT NULL, id TEXT NOT NULL, principal_id TEXT NOT NULL, selection TEXT NOT NULL,
-  expires_at INT NOT NULL, PRIMARY KEY (document_id, id)
-);
-CREATE INDEX IF NOT EXISTS collaboration_presence_expiry ON collaboration_presence (expires_at);
-`)
-	return err
 }
 
 // ---- setup helpers ----
@@ -215,23 +166,38 @@ func (s *Store) MembershipRole(tenantID, principalID string) (string, error) {
 	return role, err
 }
 
-// ---- documents ----
+// ---- editable units ----
 
-func (s *Store) CreateDocument(tenantID, creator, kind, title string, metadata map[string]any, env *document.Envelope) (*Document, error) {
-	return s.createDocument(tenantID, creator, kind, title, metadata, env, "system")
+// CreateUnit persists a document or workbook envelope with its first revision.
+// The document path accepts existing product kind labels. Workbooks always use
+// workbook.Kind. Each content type retains its own validation and encoding.
+func (s *Store) CreateUnit(tenantID, creator, kind, title string, metadata map[string]any, envelope any) (*Unit, error) {
+	switch env := envelope.(type) {
+	case *document.Envelope:
+		return s.createDocumentUnit(tenantID, creator, kind, title, metadata, env, "system")
+	case *workbook.Envelope:
+		return s.createWorkbookUnit(tenantID, creator, title, metadata, env)
+	default:
+		return nil, &document.Error{Code: document.CodeInvalidSchema, Message: "a document or workbook envelope is required"}
+	}
+}
+
+// CreateDocument creates a document unit using the typed document API.
+func (s *Store) CreateDocument(tenantID, creator, kind, title string, metadata map[string]any, env *document.Envelope) (*Unit, error) {
+	return s.CreateUnit(tenantID, creator, kind, title, metadata, env)
 }
 
 // ImportDocument saves the imported snapshot and its owner's grant together.
-func (s *Store) ImportDocument(tenantID, creator, title string, env *document.Envelope) (*Document, error) {
-	return s.createDocument(tenantID, creator, "document", title, nil, env, "import")
+func (s *Store) ImportDocument(tenantID, creator, title string, env *document.Envelope) (*Unit, error) {
+	return s.createDocumentUnit(tenantID, creator, "document", title, nil, env, "import")
 }
 
-func (s *Store) createDocument(tenantID, creator, kind, title string, metadata map[string]any, env *document.Envelope, source string) (*Document, error) {
+func (s *Store) createDocumentUnit(tenantID, creator, kind, title string, metadata map[string]any, env *document.Envelope, source string) (*Unit, error) {
 	snap, hash, err := document.EncodeNewSnapshot(env)
 	if err != nil {
 		return nil, err
 	}
-	return s.createSnapshotRecord(tenantID, creator, kind, title, metadata, initialSnapshot{
+	return s.createUnitRecord(tenantID, creator, kind, title, metadata, initialSnapshot{
 		schema: document.SchemaName, version: env.SchemaVersion, data: snap, hash: hash,
 		source: source, grantOwner: source == "import",
 	})
@@ -246,51 +212,52 @@ type initialSnapshot struct {
 	grantOwner bool
 }
 
-// createSnapshotRecord writes the shared product and revision records together.
+// createUnitRecord writes the shared product and revision records together.
 // The content-specific caller validates and encodes the snapshot first.
-func (s *Store) createSnapshotRecord(tenantID, creator, kind, title string, metadata map[string]any, initial initialSnapshot) (*Document, error) {
+func (s *Store) createUnitRecord(tenantID, creator, kind, title string, metadata map[string]any, initial initialSnapshot) (*Unit, error) {
 	meta, err := json.Marshal(metadata)
 	if err != nil {
 		return nil, err
 	}
-	docID, verID := s.nextID(), s.nextID()
+	unitID, verID := s.nextID(), s.nextID()
 	now := time.Now()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO document (id,tenant_id,created_by,kind,title,schema_id,schema_version,head_revision,status,metadata,created_at,updated_at)
+	_, err = tx.Exec(`INSERT INTO unit (id,tenant_id,created_by,kind,title,schema_id,schema_version,head_revision,status,metadata,created_at,updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		docID, tenantID, creator, kind, title, initial.schema, initial.version, 1, "active", string(meta), now, now)
+		unitID, tenantID, creator, kind, title, initial.schema, initial.version, 1, "active", string(meta), now, now)
 	if err != nil {
 		return nil, err
 	}
 	_, err = tx.Exec(`INSERT INTO document_version (id,document_id,tenant_id,revision,parent_version_id,author_id,source,content_snapshot,content_hash,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, docID, tenantID, 1, nil, creator, initial.source, string(initial.data), initial.hash, now)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, unitID, tenantID, 1, nil, creator, initial.source, string(initial.data), initial.hash, now)
 	if err != nil {
 		return nil, err
 	}
 	if initial.grantOwner {
 		if _, err := tx.Exec("INSERT INTO document_permission (document_id,principal_id,role,granted_by) VALUES (?,?,?,?)",
-			docID, creator, "owner", creator); err != nil {
+			unitID, creator, "owner", creator); err != nil {
 			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &Document{ID: docID, TenantID: tenantID, CreatedBy: creator, Kind: kind, SchemaID: initial.schema, Title: title, HeadRevision: 1, Status: "active", Metadata: metadata}, nil
+	return &Unit{ID: unitID, TenantID: tenantID, CreatedBy: creator, Kind: kind, SchemaID: initial.schema, Title: title, HeadRevision: 1, Status: "active", Metadata: metadata}, nil
 }
 
-func (s *Store) GetDocument(id string) (*Document, error) {
+// GetUnit reads the active product record, regardless of content schema.
+func (s *Store) GetUnit(id string) (*Unit, error) {
 	if !s.validID(id) {
 		return nil, ErrNotFound
 	}
-	d := &Document{}
+	d := &Unit{}
 	var meta string
 	var deleted sql.NullTime
-	err := s.db.QueryRow(`SELECT id,tenant_id,created_by,kind,schema_id,title,head_revision,status,metadata,deleted_at FROM document WHERE id=?`, id).
+	err := s.db.QueryRow(`SELECT id,tenant_id,created_by,kind,schema_id,title,head_revision,status,metadata,deleted_at FROM unit WHERE id=?`, id).
 		Scan(&d.ID, &d.TenantID, &d.CreatedBy, &d.Kind, &d.SchemaID, &d.Title, &d.HeadRevision, &d.Status, &meta, &deleted)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
@@ -303,6 +270,11 @@ func (s *Store) GetDocument(id string) (*Document, error) {
 	}
 	_ = json.Unmarshal([]byte(meta), &d.Metadata)
 	return d, nil
+}
+
+// GetDocument is the earlier name for GetUnit.
+func (s *Store) GetDocument(id string) (*Unit, error) {
+	return s.GetUnit(id)
 }
 
 func (s *Store) HeadSnapshot(id string) (*document.Envelope, int64, error) {
@@ -329,8 +301,8 @@ func (s *Store) snapshotHead(id string, after int64, schema string) ([]byte, int
 	var snap sql.NullString
 	var rev int64
 	err := s.db.QueryRow(`SELECT CASE WHEN v.revision <> ? THEN v.content_snapshot END, v.revision
-		FROM document d JOIN document_version v ON v.document_id=d.id AND v.revision=d.head_revision
-		WHERE d.id=? AND d.schema_id=? AND d.deleted_at IS NULL`, after, id, schema).Scan(&snap, &rev)
+		FROM unit u JOIN document_version v ON v.document_id=u.id AND v.revision=u.head_revision
+		WHERE u.id=? AND u.schema_id=? AND u.deleted_at IS NULL`, after, id, schema).Scan(&snap, &rev)
 	if err == sql.ErrNoRows {
 		return nil, 0, ErrNotFound
 	}
@@ -343,15 +315,23 @@ func (s *Store) snapshotHead(id string, after int64, schema string) ([]byte, int
 	return []byte(snap.String), rev, nil
 }
 
-func (s *Store) PatchDocument(id, title string, metadata map[string]any, status string) error {
+func (s *Store) PatchUnit(id, title string, metadata map[string]any, status string) error {
 	meta, _ := json.Marshal(metadata)
-	_, err := s.db.Exec(`UPDATE document SET title=?, metadata=?, status=?, updated_at=? WHERE id=?`, title, string(meta), status, time.Now(), id)
+	_, err := s.db.Exec(`UPDATE unit SET title=?, metadata=?, status=?, updated_at=? WHERE id=?`, title, string(meta), status, time.Now(), id)
 	return err
 }
 
-func (s *Store) DeleteDocument(id string) error {
-	_, err := s.db.Exec(`UPDATE document SET deleted_at=?, status=? WHERE id=?`, time.Now(), "deleted", id)
+func (s *Store) DeleteUnit(id string) error {
+	_, err := s.db.Exec(`UPDATE unit SET deleted_at=?, status=? WHERE id=?`, time.Now(), "deleted", id)
 	return err
+}
+
+func (s *Store) PatchDocument(id, title string, metadata map[string]any, status string) error {
+	return s.PatchUnit(id, title, metadata, status)
+}
+
+func (s *Store) DeleteDocument(id string) error {
+	return s.DeleteUnit(id)
 }
 
 // ---- reads ----

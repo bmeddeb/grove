@@ -26,7 +26,11 @@ type WorkbookSubmitResult struct {
 
 // CreateWorkbook saves a normalized workbook and grants its creator ownership
 // in the same transaction. Recalculation derives formula values from the input.
-func (s *Store) CreateWorkbook(tenantID, creator, title string, metadata map[string]any, env *workbook.Envelope) (*Document, error) {
+func (s *Store) CreateWorkbook(tenantID, creator, title string, metadata map[string]any, env *workbook.Envelope) (*Unit, error) {
+	return s.CreateUnit(tenantID, creator, workbook.Kind, title, metadata, env)
+}
+
+func (s *Store) createWorkbookUnit(tenantID, creator, title string, metadata map[string]any, env *workbook.Envelope) (*Unit, error) {
 	current, err := workbook.Apply(env, workbook.Command{Type: workbook.CmdRead})
 	if err != nil {
 		return nil, err
@@ -35,7 +39,7 @@ func (s *Store) CreateWorkbook(tenantID, creator, title string, metadata map[str
 	if err != nil {
 		return nil, err
 	}
-	return s.createSnapshotRecord(tenantID, creator, "spreadsheet", title, metadata, initialSnapshot{
+	return s.createUnitRecord(tenantID, creator, workbook.Kind, title, metadata, initialSnapshot{
 		schema: workbook.SchemaName, version: workbook.SchemaVersion, data: data, hash: hash,
 		source: "system", grantOwner: true,
 	})

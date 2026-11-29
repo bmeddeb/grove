@@ -113,7 +113,7 @@ func TestStoredV1ContentAndRetrySurviveAuthoredPolicies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := st.createSnapshotRecord(tenant, actor, "document", "stored v1", nil, initialSnapshot{
+	doc, err := st.createUnitRecord(tenant, actor, "document", "stored v1", nil, initialSnapshot{
 		schema: document.SchemaName, version: document.SchemaVersion, data: data, hash: hash, source: "system",
 	})
 	if err != nil {
@@ -263,7 +263,7 @@ func TestDocumentTablePersistsAndRebases(t *testing.T) {
 	}
 	var schemaVersion int
 	var headRevision int64
-	err = st.db.QueryRow("SELECT schema_version, head_revision FROM document WHERE id=?", doc.ID).Scan(&schemaVersion, &headRevision)
+	err = st.db.QueryRow("SELECT schema_version, head_revision FROM unit WHERE id=?", doc.ID).Scan(&schemaVersion, &headRevision)
 	if err != nil || schemaVersion != 2 || headRevision != 2 {
 		t.Fatalf("table record = schema %d at head %d, %v", schemaVersion, headRevision, err)
 	}

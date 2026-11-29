@@ -137,7 +137,9 @@ Consequences accepted explicitly:
 - Define a separate Grove workbook schema and cell/range command model.
 - Reuse platform concerns (SDK lifecycle, commands, plugins/extensions, persistence envelope, identity, permissions, versioning, agent tool conventions) without forcing spreadsheet data into the document schema.
 - Implement grid navigation and editing, formula evaluation, [workbook file conversion](WORKBOOK_IMPORT_EXPORT.md), and collaboration as separate capabilities on the core model.
-- Revisit generic `DOCUMENT` naming and unit types only when the spreadsheet contract is concrete.
+- Store documents and workbooks in the shared `UNIT` catalog. Use `workbook`
+  as the workbook kind and use each unit's schema to select its command model
+  and authorization path. [Unit catalog and migration](ERD.md#storage-migration)
 
 **Exit:** documents and spreadsheets share product/service foundations while retaining type-specific content, commands, and rendering.
 
@@ -196,7 +198,7 @@ Command submission is intent-only: `baseRevision`, an idempotency key, and the c
 **Versioned contract sources.** The examples above use the single `{ nodeId, from, to }` target shape defined in Phase 0. The authoritative, versioned references are:
 
 - Wire contract: the published OpenAPI 3.0 description served at `GET /v1/openapi.json` ([`core/service/openapi.go`](../../core/service/openapi.go)).
-- Document schema: [`grove.document@1` JSON Schema](../../core/document/schema_v1.json) and [snapshot persistence and versioning](DOCUMENT_SCHEMA.md). The binding Go/TypeScript command fixtures live in the [document conformance corpus](../../core/document/testdata/corpus.json).
+- Document schemas and snapshot versioning are documented in the schema reference. The binding command fixtures cover the Go and TypeScript cores. [Schema v1](../../core/document/schema_v1.json) · [Schema v2](../../core/document/schema_v2.json) · [Schema reference](DOCUMENT_SCHEMA.md) · [Conformance corpus](../../core/document/testdata/corpus.json)
 - Workbook schema: `grove.workbook@1` ([`core/workbook/model.go`](../../core/workbook/model.go)); the cell/range command contract and its binding conformance corpus live in [`core/workbook/testdata/corpus.json`](../../core/workbook/testdata/corpus.json). Both content types share the platform canonicalizer ([`core/canonical`](../../core/canonical/canonical.go)).
 - Document commands, revisions, and errors are described in the command reference. GROVE-8 defines the content safety rules. [Command reference](DOCUMENT_COMMANDS.md) · [Content safety](DOCUMENT_SCHEMA.md#content-safety)
 

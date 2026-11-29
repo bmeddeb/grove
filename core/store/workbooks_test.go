@@ -113,7 +113,7 @@ func testWorkbookDurableStorage(t *testing.T, open func() (*Store, error)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.Kind != "spreadsheet" || doc.SchemaID != workbook.SchemaName || doc.HeadRevision != 1 {
+	if doc.Kind != workbook.Kind || doc.SchemaID != workbook.SchemaName || doc.HeadRevision != 1 {
 		t.Fatalf("workbook record = %+v", doc)
 	}
 	stored, err := second.GetDocument(doc.ID)
@@ -325,7 +325,7 @@ func TestWorkbookOwnerGrantRollsBackCreation(t *testing.T) {
 		t.Fatal("workbook created without an owner")
 	}
 	var docs, versions, grants int
-	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM document), (SELECT COUNT(*) FROM document_version),
+	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM unit), (SELECT COUNT(*) FROM document_version),
 		(SELECT COUNT(*) FROM document_permission)`).Scan(&docs, &versions, &grants); err != nil {
 		t.Fatal(err)
 	}

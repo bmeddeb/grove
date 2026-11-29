@@ -15,9 +15,9 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-func setupWorkbookSync(t *testing.T, f syncFixture) (*store.Document, [2]string) {
+func setupWorkbookSync(t *testing.T, f syncFixture) (*store.Unit, [2]string) {
 	t.Helper()
-	doc, err := f.stores[0].GetDocument(f.docID)
+	doc, err := f.stores[0].GetUnit(f.docID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -60,7 +60,7 @@ type syncResult[Snapshot any] struct {
 
 // syncBackend binds one content model to the shared authenticated socket loop.
 type syncBackend[Snapshot, Command, Selection any] struct {
-	authorize        func(id, principal string, write bool) (*store.Document, error)
+	authorize        func(id, principal string, write bool) (*store.Unit, error)
 	head             func(id string, after int64) (*Snapshot, int64, error)
 	submit           func(id, principal string, base int64, key string, command Command) (syncResult[Snapshot], error)
 	listPeers        func(id string) ([]store.SyncPeerFor[Selection], error)

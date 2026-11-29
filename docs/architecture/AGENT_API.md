@@ -34,5 +34,7 @@ Approval checks the original agent's write access and content policy again.
 Agent run metadata is available through `GET /v1/agent/runs/{id}` to verified
 principals with read access to its document.
 
-Apply [the agent-submission migration](../../migrations/0003_agent_submissions.sql)
-after the earlier PostgreSQL migrations before deploying these endpoints.
+Apply pending PostgreSQL migrations through 0004 before deploying the service.
+Agent runs and submissions reference the unit using the document ID from the
+HTTP request.
+[Agent submissions migration](../../migrations/0003_agent_submissions.sql) · [Unit migration](../../migrations/0004_units.sql) · [Replica setup](COLLABORATION.md#run-across-service-replicas)

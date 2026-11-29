@@ -18,7 +18,7 @@ func createHTTPWorkbook(t *testing.T, f agentFixture) string {
 		"tenantId": f.tenant, "title": "Budget", "metadata": map[string]any{"owner": "finance"},
 	})
 	id, _ := body["ID"].(string)
-	if status != http.StatusCreated || id == "" || body["Kind"] != "spreadsheet" || body["HeadRevision"] != float64(1) {
+	if status != http.StatusCreated || id == "" || body["Kind"] != workbook.Kind || body["HeadRevision"] != float64(1) {
 		t.Fatalf("create workbook: %d %v", status, body)
 	}
 	return id
@@ -36,7 +36,9 @@ func TestWorkbookHTTPLifecycleAndRetry(t *testing.T) {
 	id := createHTTPWorkbook(t, f)
 	path := "/v1/workbooks/" + id
 	status, body := callJSON(t, f.handler, "GET", path, f.ownerToken, nil)
-	if status != http.StatusOK || body["revision"] != float64(1) || body["envelope"].(map[string]any)["schema"] != workbook.SchemaName {
+	record, _ := body["workbook"].(map[string]any)
+	if status != http.StatusOK || record["Kind"] != workbook.Kind ||
+		body["revision"] != float64(1) || body["envelope"].(map[string]any)["schema"] != workbook.SchemaName {
 		t.Fatalf("workbook head: %d %v", status, body)
 	}
 
@@ -117,15 +119,24 @@ func TestWorkbookHTTPRoleAndSchemaIsolation(t *testing.T) {
 	status, body = callJSON(t, f.handler, "POST", "/v1/agent/apply", scoped, agentReadRequest(id, "cross-agent"))
 	expectErrorCode(t, status, body, http.StatusNotFound, "not_found")
 
-	legacy, err := f.service.CreateDocument(f.tenant, f.owner, "spreadsheet", "Legacy document", nil, document.NewEnvelope())
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, body = callJSON(t, f.handler, "GET", "/v1/workbooks/"+legacy.ID, f.ownerToken, nil)
-	expectErrorCode(t, status, body, http.StatusNotFound, "not_found")
-	status, body = callJSON(t, f.handler, "GET", "/v1/documents/"+legacy.ID, f.ownerToken, nil)
-	if status != http.StatusOK || body["envelope"].(map[string]any)["schema"] != document.SchemaName {
-		t.Fatalf("legacy document: %d %v", status, body)
+	for _, label := range []string{"spreadsheet", workbook.Kind} {
+		status, body = callJSON(t, f.handler, "POST", "/v1/documents", f.ownerToken, map[string]any{
+			"tenantId": f.tenant, "kind": label, "title": "Document with a product label",
+		})
+		docID, _ := body["ID"].(string)
+		if status != http.StatusCreated || docID == "" || body["Kind"] != label {
+			t.Fatalf("create document with label %q: %d %v", label, status, body)
+		}
+		status, body = callJSON(t, f.handler, "GET", "/v1/workbooks/"+docID, f.ownerToken, nil)
+		expectErrorCode(t, status, body, http.StatusNotFound, "not_found")
+		status, body = callJSON(t, f.handler, "POST", "/v1/workbooks/"+docID+"/commands", f.ownerToken, request)
+		expectErrorCode(t, status, body, http.StatusNotFound, "not_found")
+		status, body = callJSON(t, f.handler, "GET", "/v1/documents/"+docID, f.ownerToken, nil)
+		doc, _ := body["document"].(map[string]any)
+		if status != http.StatusOK || body["revision"] != float64(1) || doc["Kind"] != label ||
+			body["envelope"].(map[string]any)["schema"] != document.SchemaName {
+			t.Fatalf("document with label %q: %d %v", label, status, body)
+		}
 	}
 	status, body = callJSON(t, f.handler, "GET", path, f.ownerToken, nil)
 	if status != http.StatusOK || body["revision"] != float64(1) || body["workbook"].(map[string]any)["Title"] != "Budget" {

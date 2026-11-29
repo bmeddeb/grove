@@ -139,8 +139,20 @@ the draft text and original cell.
 
 ## Run across service replicas
 
-Use `store.Open` for local SQLite. For multi-host service replicas, apply [the base migration](../../migrations/0001_init.sql), [the collaboration migration](../../migrations/0002_collaboration.sql), and [the agent-submission migration](../../migrations/0003_agent_submissions.sql) to the same PostgreSQL primary, then initialize each Go service with `store.OpenPostgres(dsn)`. Configure all replicas with the same token issuer and origin policy, and route the WebSocket endpoint through an upgrade-capable load balancer. Connections can rejoin on any replica.
+Use `store.Open` for local SQLite. It upgrades the unit catalog on open.
+Apply migrations 0001 through 0004 in order to a new PostgreSQL primary.
+For an existing primary, apply pending migrations through 0004 before
+starting upgraded replicas with `store.OpenPostgres(dsn)`. Coordinate the
+replica restart with migration 0004 because the previous server queries
+the former parent table.
+Use the same token issuer and origin policy on each replica and route WebSocket
+connections through a load balancer that supports upgrades. Connections can
+rejoin on any replica.
+[Base](../../migrations/0001_init.sql) · [Collaboration](../../migrations/0002_collaboration.sql) · [Agent submissions](../../migrations/0003_agent_submissions.sql) · [Units](../../migrations/0004_units.sql)
 
-PostgreSQL locks the document row before checking the head and records the accepted command, resulting version, and submission outcome in one transaction. Replicas poll the shared head and presence, with a default interval of 500 ms. Active connections renew presence every five seconds and entries expire after 30 seconds. Presence uses a separate unlogged table and never produces a revision or operation. PostgreSQL is shared authority and remains the database capacity limit. This implementation does not require sticky sessions.
+PostgreSQL locks the unit row before checking the head and records the accepted command, resulting version, and submission outcome in one transaction. Replicas poll the shared head and presence, with a default interval of 500 ms. Active connections renew presence every five seconds and entries expire after 30 seconds. Presence uses a separate unlogged table and never produces a revision or operation. PostgreSQL is shared authority and remains the database capacity limit. This implementation does not require sticky sessions.
 
-To exercise two independent services against PostgreSQL, apply both migrations to a disposable database and set `GROVE_TEST_POSTGRES_DSN` before running `go test ./core/store ./core/service -run 'Test.*Postgres'`. The regular Go suite exercises the same path with local SQLite.
+To exercise two independent services against PostgreSQL, apply all four
+migrations to a disposable database and set `GROVE_TEST_POSTGRES_DSN` before
+running `go test ./core/store ./core/service -run 'Test.*Postgres'`. The regular
+Go suite exercises the same path with local SQLite.

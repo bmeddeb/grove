@@ -74,7 +74,7 @@ current rule.
   separate counter maintained by the service. The first table insertion or
   an import containing a table uses version 2. Subsequent edits keep version 2
   after the last table is removed.
-- The document row owns the title, product metadata, and head revision. The
+- The unit row owns the title, product metadata, and head revision. The
   optional `metadata` object in the snapshot is for content-scoped data such
   as locale. The head read returns the document record, snapshot `envelope`,
   and `revision` separately.
@@ -88,4 +88,4 @@ current rule.
   schema version with its recorded hash. A document can have version 1 and
   version 2 snapshots in its immutable revision history.
 
-[Persistence model](ERD.md) · [Persistence schema](../../migrations/0001_init.sql) · [Hash implementation](../../core/document/canonical.go) · [Conformance fixtures](../../core/document/testdata/corpus.json)
+[Persistence model](ERD.md) · [Base schema](../../migrations/0001_init.sql) · [Unit migration](../../migrations/0004_units.sql) · [Hash implementation](../../core/document/canonical.go) · [Conformance fixtures](../../core/document/testdata/corpus.json)
