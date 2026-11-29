@@ -1,0 +1,476 @@
+// Framework-neutral Grove grid editor over the grove.workbook@1 contract. The
+// conforming workbook core is the command executor; this module renders a sheet as
+// an HTML grid, handles cell/range navigation and editing, and submits intent-only
+// workbook commands. It mounts into a DOM element when provided, or runs headlessly
+// (state only) for tests and automation. Optimistic submission is pluggable via the
+// submitCommand hook so a collaboration layer can own sync without reworking the UI.
+import {
+  apply,
+  contentHash,
+  findSheet,
+  type Command,
+  type Envelope,
+  type Sheet,
+  type Cell,
+} from "./workbook.js";
+
+export interface CellPos {
+  row: number;
+  col: number;
+}
+
+export interface GridSelection {
+  anchor: CellPos;
+  focus: CellPos;
+}
+
+export interface GroveGridOptions {
+  workbook: Envelope;
+  element?: HTMLElement;
+  sheetId?: string;
+  minRows?: number;
+  minCols?: number;
+  submitCommand?: (command: Command) => Envelope;
+  onChange?: (env: Envelope, hash: string) => void;
+  onSelection?: (selection: GridSelection) => void;
+}
+
+// colName renders a zero-based column index as A1 letters (0 -> A, 26 -> AA).
+export function colName(col: number): string {
+  let n = col + 1;
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+// displayValue renders a cell's computed value for the grid. Formula cells show
+// their computed value (or error token); the formula itself appears in the formula
+// bar and in edit mode.
+export function displayValue(cell: Cell | null | undefined): string {
+  if (!cell) return "";
+  const v = cell.value;
+  if (v === null || v === undefined) return "";
+  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+  return String(v);
+}
+
+const isErrorToken = (s: string) => /^#(DIV\/0!|CYCLE!|REF!|VALUE!|NAME\?)$/.test(s);
+
+// parseEditInput converts raw editor text into a cell value: a "=" prefix stays a
+// formula string, numeric text becomes a number, TRUE/FALSE become booleans, empty
+// text clears the cell, anything else is a string.
+export function parseEditInput(text: string): any {
+  if (text.startsWith("=")) return text;
+  if (text === "") return null;
+  const t = text.trim();
+  if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) return Number(t);
+  if (/^true$/i.test(t)) return true;
+  if (/^false$/i.test(t)) return false;
+  return text;
+}
+
+export class GroveGrid {
+  private env: Envelope;
+  private element?: HTMLElement;
+  private submitCommand?: GroveGridOptions["submitCommand"];
+  private onChange?: GroveGridOptions["onChange"];
+  private onSelection?: GroveGridOptions["onSelection"];
+  private minRows: number;
+  private minCols: number;
+
+  sheetId: string;
+  active: CellPos = { row: 0, col: 0 };
+  anchor: CellPos = { row: 0, col: 0 };
+  focus: CellPos = { row: 0, col: 0 };
+  editing: { row: number; col: number; text: string } | null = null;
+
+  private table?: HTMLTableElement;
+  private formulaBar?: HTMLInputElement;
+  private tabs?: HTMLElement;
+  private root?: HTMLElement;
+
+  constructor(opts: GroveGridOptions) {
+    this.env = apply(opts.workbook, { type: "workbook.read", target: {} });
+    this.element = opts.element;
+    this.submitCommand = opts.submitCommand;
+    this.onChange = opts.onChange;
+    this.onSelection = opts.onSelection;
+    this.minRows = opts.minRows ?? 20;
+    this.minCols = opts.minCols ?? 10;
+    this.sheetId = opts.sheetId ?? opts.workbook.content.sheets[0]?.id ?? "s1";
+    if (this.element) this.mount(this.element);
+  }
+
+  // ---- state accessors ----
+
+  getEnvelope(): Envelope {
+    return this.env;
+  }
+
+  getSheet(): Sheet {
+    return findSheet(this.env, this.sheetId) ?? this.env.content.sheets[0];
+  }
+
+  getSelection(): GridSelection {
+    return { anchor: { ...this.anchor }, focus: { ...this.focus } };
+  }
+
+  // selectionRange returns the normalized inclusive rectangle of the selection.
+  selectionRange(): { row: number; col: number; toRow: number; toCol: number } {
+    return {
+      row: Math.min(this.anchor.row, this.focus.row),
+      col: Math.min(this.anchor.col, this.focus.col),
+      toRow: Math.max(this.anchor.row, this.focus.row),
+      toCol: Math.max(this.anchor.col, this.focus.col),
+    };
+  }
+
+  cellAt(row: number, col: number): Cell | null {
+    return this.getSheet().cells.find((c) => c.row === row && c.col === col) ?? null;
+  }
+
+  // formulaBarText shows the active cell's formula when present, else its literal
+  // value as text (what an edit would start from).
+  formulaBarText(): string {
+    const c = this.cellAt(this.active.row, this.active.col);
+    if (!c) return "";
+    if (c.formula) return c.formula;
+    const v = c.value;
+    if (v === null || v === undefined) return "";
+    if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+    return String(v);
+  }
+
+  hash(): string {
+    return contentHash(this.env);
+  }
+
+  // ---- navigation ----
+
+  setActive(row: number, col: number, extend = false): void {
+    row = Math.max(0, row);
+    col = Math.max(0, col);
+    this.active = { row, col };
+    this.focus = { row, col };
+    if (!extend) this.anchor = { row, col };
+    this.editing = null;
+    this.notifySelection();
+    this.render();
+  }
+
+  moveActive(dr: number, dc: number, extend = false): void {
+    this.setActive(this.active.row + dr, this.active.col + dc, extend);
+  }
+
+  setSheet(id: string): void {
+    if (!findSheet(this.env, id)) return;
+    this.sheetId = id;
+    this.active = { row: 0, col: 0 };
+    this.anchor = { row: 0, col: 0 };
+    this.focus = { row: 0, col: 0 };
+    this.editing = null;
+    this.notifySelection();
+    this.render();
+  }
+
+  // ---- editing ----
+
+  beginEdit(initial?: string): void {
+    const text = initial !== undefined ? initial : this.formulaBarText();
+    this.editing = { row: this.active.row, col: this.active.col, text };
+    this.render();
+    const input = this.table?.querySelector<HTMLInputElement>("input.grove-grid-editor");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
+  updateEdit(text: string): void {
+    if (this.editing) this.editing.text = text;
+  }
+
+  cancelEdit(): void {
+    this.editing = null;
+    this.render();
+  }
+
+  // commitEdit submits the edited cell as an intent command and moves down one row
+  // (spreadsheet Enter behavior). Empty input clears the cell.
+  commitEdit(moveDown = true): void {
+    if (!this.editing) return;
+    const { row, col, text } = this.editing;
+    this.editing = null;
+    const value = parseEditInput(text);
+    if (value === null) {
+      this.apply({ type: "workbook.clearCell", target: { sheetId: this.sheetId, row, col } });
+    } else {
+      this.apply({ type: "workbook.setCell", target: { sheetId: this.sheetId, row, col }, value });
+    }
+    if (moveDown) this.setActive(row + 1, col);
+    else this.render();
+  }
+
+  // clearSelection deletes every cell in the selected rectangle (or the active cell).
+  clearSelection(): void {
+    const r = this.selectionRange();
+    if (r.row === r.toRow && r.col === r.toCol) {
+      this.apply({ type: "workbook.clearCell", target: { sheetId: this.sheetId, row: r.row, col: r.col } });
+    } else {
+      this.apply({
+        type: "workbook.clearRange",
+        target: { sheetId: this.sheetId, row: r.row, col: r.col, toRow: r.toRow, toCol: r.toCol },
+      });
+    }
+  }
+
+  // ---- command execution ----
+
+  apply(cmd: Command): Envelope {
+    const result = this.submitCommand ? this.submitCommand(cmd) : apply(this.env, cmd);
+    this.env = result;
+    if (!findSheet(this.env, this.sheetId)) this.sheetId = this.env.content.sheets[0]?.id ?? this.sheetId;
+    this.onChange?.(this.env, contentHash(this.env));
+    this.render();
+    return this.env;
+  }
+
+  // reset replaces the workbook and clears selection/editing (conflict refetch).
+  reset(env: Envelope): void {
+    this.env = apply(env, { type: "workbook.read", target: {} });
+    if (!findSheet(this.env, this.sheetId)) this.sheetId = this.env.content.sheets[0]?.id ?? "s1";
+    this.active = { row: 0, col: 0 };
+    this.anchor = { row: 0, col: 0 };
+    this.focus = { row: 0, col: 0 };
+    this.editing = null;
+    this.notifySelection();
+    this.render();
+  }
+
+  destroy(): void {
+    if (this.root && this.element) this.element.removeChild(this.root);
+    this.root = undefined;
+    this.table = undefined;
+    this.formulaBar = undefined;
+    this.tabs = undefined;
+  }
+
+  private notifySelection(): void {
+    this.onSelection?.(this.getSelection());
+  }
+
+  // ---- rendering ----
+
+  private mount(element: HTMLElement): void {
+    const doc = element.ownerDocument;
+    const root = doc.createElement("div");
+    root.className = "grove-grid";
+    root.tabIndex = 0;
+
+    const bar = doc.createElement("div");
+    bar.className = "grove-grid-formulabar";
+    const nameBox = doc.createElement("span");
+    nameBox.className = "grove-grid-namebox";
+    const input = doc.createElement("input");
+    input.className = "grove-grid-formulainput";
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        this.beginEdit(input.value);
+        this.commitEdit(true);
+        e.preventDefault();
+      } else if (e.key === "Escape") {
+        this.cancelEdit();
+        e.preventDefault();
+      }
+    });
+    bar.appendChild(nameBox);
+    bar.appendChild(input);
+
+    const tabs = doc.createElement("div");
+    tabs.className = "grove-grid-tabs";
+
+    const table = doc.createElement("table");
+    table.className = "grove-grid-table";
+
+    root.appendChild(bar);
+    root.appendChild(table);
+    root.appendChild(tabs);
+    element.appendChild(root);
+
+    root.addEventListener("keydown", (e) => this.onKeyDown(e));
+
+    this.root = root;
+    this.table = table;
+    this.formulaBar = input;
+    this.tabs = tabs;
+    this.render();
+  }
+
+  private extent(): { rows: number; cols: number } {
+    let maxRow = 0;
+    let maxCol = 0;
+    for (const c of this.getSheet().cells) {
+      if (c.row > maxRow) maxRow = c.row;
+      if (c.col > maxCol) maxCol = c.col;
+    }
+    maxRow = Math.max(maxRow, this.active.row, this.focus.row);
+    maxCol = Math.max(maxCol, this.active.col, this.focus.col);
+    return { rows: Math.max(this.minRows, maxRow + 2), cols: Math.max(this.minCols, maxCol + 2) };
+  }
+
+  render(): void {
+    if (!this.table || !this.root) return;
+    const doc = this.table.ownerDocument;
+    const sheet = this.getSheet();
+    const { rows, cols } = this.extent();
+    const sel = this.selectionRange();
+    const byPos = new Map<string, Cell>();
+    for (const c of sheet.cells) byPos.set(`${c.row},${c.col}`, c);
+
+    // formula bar
+    if (this.formulaBar) {
+      this.formulaBar.value = this.editing ? this.editing.text : this.formulaBarText();
+      const nameBox = this.root.querySelector<HTMLElement>(".grove-grid-namebox");
+      if (nameBox) nameBox.textContent = `${colName(this.active.col)}${this.active.row + 1}`;
+    }
+
+    // sheet tabs
+    if (this.tabs) {
+      this.tabs.textContent = "";
+      for (const s of this.env.content.sheets) {
+        const tab = doc.createElement("button");
+        tab.className = "grove-grid-tab" + (s.id === this.sheetId ? " active" : "");
+        tab.textContent = s.name;
+        tab.addEventListener("click", () => this.setSheet(s.id));
+        this.tabs.appendChild(tab);
+      }
+    }
+
+    // table
+    this.table.textContent = "";
+    const thead = doc.createElement("thead");
+    const headRow = doc.createElement("tr");
+    const corner = doc.createElement("th");
+    corner.className = "grove-grid-corner";
+    headRow.appendChild(corner);
+    for (let c = 0; c < cols; c++) {
+      const th = doc.createElement("th");
+      th.className = "grove-grid-colhead";
+      th.textContent = colName(c);
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    this.table.appendChild(thead);
+
+    const tbody = doc.createElement("tbody");
+    for (let r = 0; r < rows; r++) {
+      const tr = doc.createElement("tr");
+      const rh = doc.createElement("th");
+      rh.className = "grove-grid-rowhead";
+      rh.textContent = String(r + 1);
+      tr.appendChild(rh);
+      for (let c = 0; c < cols; c++) {
+        const td = doc.createElement("td");
+        td.className = "grove-grid-cell";
+        td.dataset.row = String(r);
+        td.dataset.col = String(c);
+        const cell = byPos.get(`${r},${c}`);
+        const inSel = r >= sel.row && r <= sel.toRow && c >= sel.col && c <= sel.toCol;
+        if (inSel) td.classList.add("selected");
+        if (r === this.active.row && c === this.active.col) td.classList.add("active");
+        const text = displayValue(cell);
+        if (isErrorToken(text)) td.classList.add("error");
+
+        if (this.editing && this.editing.row === r && this.editing.col === c) {
+          const input = doc.createElement("input");
+          input.className = "grove-grid-editor";
+          input.value = this.editing.text;
+          input.addEventListener("input", () => this.updateEdit(input.value));
+          input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              this.commitEdit(true);
+              e.preventDefault();
+              e.stopPropagation();
+            } else if (e.key === "Escape") {
+              this.cancelEdit();
+              e.preventDefault();
+              e.stopPropagation();
+            } else if (e.key === "Tab") {
+              this.commitEdit(false);
+              this.moveActive(0, e.shiftKey ? -1 : 1);
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          });
+          td.appendChild(input);
+        } else {
+          td.textContent = text;
+        }
+
+        td.addEventListener("mousedown", (e) => {
+          this.setActive(r, c, e.shiftKey);
+          this.root?.focus();
+          e.preventDefault();
+        });
+        td.addEventListener("dblclick", () => {
+          this.setActive(r, c);
+          this.beginEdit();
+        });
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    this.table.appendChild(tbody);
+  }
+
+  private onKeyDown(e: KeyboardEvent): void {
+    if (this.editing) return; // the editor input handles its own keys
+    const extend = e.shiftKey;
+    switch (e.key) {
+      case "ArrowUp":
+        this.moveActive(-1, 0, extend);
+        break;
+      case "ArrowDown":
+        this.moveActive(1, 0, extend);
+        break;
+      case "ArrowLeft":
+        this.moveActive(0, -1, extend);
+        break;
+      case "ArrowRight":
+        this.moveActive(0, 1, extend);
+        break;
+      case "Tab":
+        this.moveActive(0, e.shiftKey ? -1 : 1);
+        break;
+      case "Enter":
+        this.moveActive(e.shiftKey ? -1 : 1, 0);
+        break;
+      case "F2":
+        this.beginEdit();
+        break;
+      case "Delete":
+      case "Backspace":
+        this.clearSelection();
+        break;
+      case "Escape":
+        this.setActive(this.active.row, this.active.col);
+        break;
+      default:
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          this.beginEdit(e.key);
+          e.preventDefault();
+          return;
+        }
+        return;
+    }
+    e.preventDefault();
+  }
+}
+
+export function createGroveGrid(opts: GroveGridOptions): GroveGrid {
+  return new GroveGrid(opts);
+}

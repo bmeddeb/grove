@@ -1,0 +1,158 @@
+// Grid editor tests: navigation, editing, formula display, intent-command
+// submission, and DOM rendering. Runs headlessly for logic and under jsdom for the
+// rendered surface.
+import "./domsetup.js";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  createGroveGrid,
+  GroveGrid,
+  colName,
+  displayValue,
+  parseEditInput,
+} from "./grid.js";
+import { apply, newEnvelope, type Command, type Envelope } from "./workbook.js";
+
+function gridWith(cells: Envelope["content"]["sheets"][0]["cells"] = []): {
+  grid: GroveGrid;
+  cmds: Command[];
+} {
+  const wb = newEnvelope();
+  wb.content.sheets[0].cells = cells;
+  const cmds: Command[] = [];
+  let grid: GroveGrid;
+  grid = createGroveGrid({
+    workbook: wb,
+    submitCommand: (cmd) => {
+      cmds.push(cmd);
+      return apply(grid.getEnvelope(), cmd);
+    },
+  });
+  return { grid, cmds };
+}
+
+test("colName", () => {
+  assert.equal(colName(0), "A");
+  assert.equal(colName(25), "Z");
+  assert.equal(colName(26), "AA");
+  assert.equal(colName(27), "AB");
+});
+
+test("parseEditInput", () => {
+  assert.equal(parseEditInput("=A1+1"), "=A1+1");
+  assert.equal(parseEditInput("42"), 42);
+  assert.equal(parseEditInput("2.5"), 2.5);
+  assert.equal(parseEditInput("TRUE"), true);
+  assert.equal(parseEditInput("false"), false);
+  assert.equal(parseEditInput(""), null);
+  assert.equal(parseEditInput("hello"), "hello");
+});
+
+test("displayValue", () => {
+  assert.equal(displayValue(null), "");
+  assert.equal(displayValue({ row: 0, col: 0, value: null }), "");
+  assert.equal(displayValue({ row: 0, col: 0, value: 7 }), "7");
+  assert.equal(displayValue({ row: 0, col: 0, value: true }), "TRUE");
+  assert.equal(displayValue({ row: 0, col: 0, value: "#DIV/0!", formula: "=1/0" }), "#DIV/0!");
+});
+
+test("navigation and selection", () => {
+  const { grid } = gridWith();
+  grid.moveActive(2, 3);
+  assert.deepEqual(grid.active, { row: 2, col: 3 });
+  grid.moveActive(-10, -10); // clamps at zero
+  assert.deepEqual(grid.active, { row: 0, col: 0 });
+  grid.setActive(1, 1);
+  grid.moveActive(2, 2, true); // extend selection
+  assert.deepEqual(grid.getSelection(), { anchor: { row: 1, col: 1 }, focus: { row: 3, col: 3 } });
+  assert.deepEqual(grid.selectionRange(), { row: 1, col: 1, toRow: 3, toCol: 3 });
+});
+
+test("editing submits setCell intent", () => {
+  const { grid, cmds } = gridWith();
+  grid.setActive(0, 0);
+  grid.beginEdit("42");
+  grid.commitEdit(true);
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0].type, "workbook.setCell");
+  assert.equal(cmds[0].value, 42);
+  assert.deepEqual(grid.active, { row: 1, col: 0 }); // Enter moves down
+  assert.equal(grid.cellAt(0, 0)?.value, 42);
+});
+
+test("editing a formula stores formula and shows computed value", () => {
+  const { grid, cmds } = gridWith([
+    { row: 0, col: 0, value: 10 },
+    { row: 0, col: 1, value: 20 },
+  ]);
+  grid.setActive(0, 2);
+  grid.beginEdit("=A1+B1");
+  grid.commitEdit(false);
+  assert.equal(cmds[0].value, "=A1+B1");
+  const c = grid.cellAt(0, 2)!;
+  assert.equal(c.formula, "=A1+B1");
+  assert.equal(c.value, 30);
+  assert.equal(displayValue(c), "30");
+  assert.equal(grid.formulaBarText(), "=A1+B1");
+});
+
+test("empty edit clears the cell", () => {
+  const { grid, cmds } = gridWith([{ row: 0, col: 0, value: "x" }]);
+  grid.setActive(0, 0);
+  grid.beginEdit("");
+  grid.commitEdit(false);
+  assert.equal(cmds[0].type, "workbook.clearCell");
+  assert.equal(grid.cellAt(0, 0), null);
+});
+
+test("clearSelection issues clearRange for a rectangle", () => {
+  const { grid, cmds } = gridWith([
+    { row: 0, col: 0, value: 1 },
+    { row: 1, col: 1, value: 2 },
+  ]);
+  grid.setActive(0, 0);
+  grid.moveActive(1, 1, true);
+  grid.clearSelection();
+  assert.equal(cmds[0].type, "workbook.clearRange");
+  assert.deepEqual(cmds[0].target, { sheetId: "s1", row: 0, col: 0, toRow: 1, toCol: 1 });
+  assert.equal(grid.getSheet().cells.length, 0);
+});
+
+test("renders a grid into the DOM", () => {
+  const wb = newEnvelope();
+  wb.content.sheets[0].cells = [
+    { row: 0, col: 0, value: 5 },
+    { row: 0, col: 1, value: null, formula: "=A1*2" },
+    { row: 1, col: 0, value: null, formula: "=1/0" },
+  ];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const grid = createGroveGrid({ workbook: wb, element: el, minRows: 3, minCols: 3 });
+  const table = el.querySelector("table.grove-grid-table")!;
+  assert.ok(table);
+  const cells = table.querySelectorAll("td.grove-grid-cell");
+  assert.equal(cells.length, 9);
+  const b1 = table.querySelector('td[data-row="0"][data-col="1"]')!;
+  assert.equal(b1.textContent, "10"); // computed formula value
+  const a2 = table.querySelector('td[data-row="1"][data-col="0"]')!;
+  assert.equal(a2.textContent, "#DIV/0!");
+  assert.ok(a2.classList.contains("error"));
+  assert.ok(table.querySelector('td[data-row="0"][data-col="0"]')!.classList.contains("active"));
+  assert.equal(el.querySelector(".grove-grid-namebox")!.textContent, "A1");
+  grid.destroy();
+  assert.equal(el.querySelector(".grove-grid"), null);
+});
+
+test("keyboard navigation moves the active cell", () => {
+  const wb = newEnvelope();
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const grid = createGroveGrid({ workbook: wb, element: el, minRows: 5, minCols: 5 });
+  const root = el.querySelector<HTMLElement>(".grove-grid")!;
+  root.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  root.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  assert.deepEqual(grid.active, { row: 1, col: 1 });
+  root.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
+  assert.deepEqual(grid.selectionRange(), { row: 1, col: 1, toRow: 1, toCol: 2 });
+  grid.destroy();
+});

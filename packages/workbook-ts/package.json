@@ -1,0 +1,22 @@
+{
+  "name": "@grove/workbook-ts",
+  "version": "0.1.0",
+  "description": "Headless TypeScript implementation of the Grove workbook contract plus a browser grid editor, conformance-tested against the shared corpus.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test dist/corpus.test.js dist/formula.test.js dist/grid.test.js dist/session.test.js"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.2.0",
+    "jsdom": "^31.0.1"
+  }
+}

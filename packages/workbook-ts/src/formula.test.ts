@@ -1,0 +1,94 @@
+// Focused formula unit tests mirroring core/workbook/formula_test.go. The corpus
+// runner guards recorded fixtures; these guard the semantics directly.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { apply, newEnvelope, GroveError, type Envelope, type Cell } from "./workbook.js";
+
+function evalFormula(formula: string): any {
+  const out = apply(newEnvelope(), {
+    type: "workbook.setCell",
+    target: { sheetId: "s1", row: 0, col: 0 },
+    value: formula,
+  });
+  return out.content.sheets[0].cells[0].value;
+}
+
+test("formula arithmetic", () => {
+  const cases: Array<[string, any]> = [
+    ["=1+2*3", 7],
+    ["=(1+2)*3", 9],
+    ["=-5+3", -2],
+    ["=10/4", 2.5],
+    ["=1/0", "#DIV/0!"],
+    ["=2>1", true],
+    ["=2<=1", false],
+    ["=ABS(-7)", 7],
+    ["=ROUND(2.5,0)", 3],
+    ["=ROUND(-2.5,0)", -3],
+    ["=ROUND(2.345,2)", 2.35],
+    ["=IF(1>0,10,20)", 10],
+    ["=IF(1<0,10,20)", 20],
+    ["=FOO(1)", "#NAME?"],
+  ];
+  for (const [f, want] of cases) assert.equal(evalFormula(f), want, f);
+});
+
+test("formula references and aggregates", () => {
+  const e = newEnvelope();
+  e.content.sheets[0].cells = [
+    { row: 0, col: 0, value: 1 },
+    { row: 1, col: 0, value: 2 },
+    { row: 2, col: 0, value: 3 },
+    { row: 3, col: 0, value: "x" },
+  ];
+  const out = apply(e, {
+    type: "workbook.setRange",
+    target: { sheetId: "s1", row: 0, col: 1, toRow: 3, toCol: 1 },
+    values: [["=SUM(A1:A4)"], ["=COUNT(A1:A4)"], ["=AVERAGE(A1:A3)"], ["=A1+A3"]],
+  });
+  const want: Record<number, any> = { 0: 6, 1: 3, 2: 2, 3: 4 };
+  for (const c of out.content.sheets[0].cells) {
+    if (c.col !== 1) continue;
+    assert.equal(c.value, want[c.row], `B${c.row + 1}`);
+  }
+});
+
+test("formula cycle", () => {
+  const out = apply(newEnvelope(), {
+    type: "workbook.setRange",
+    target: { sheetId: "s1", row: 0, col: 0, toRow: 0, toCol: 1 },
+    values: [["=B1", "=A1"]],
+  });
+  for (const c of out.content.sheets[0].cells) assert.equal(c.value, "#CYCLE!");
+});
+
+test("formula recomputes on dependency edit", () => {
+  const e = newEnvelope();
+  e.content.sheets[0].cells = [
+    { row: 0, col: 0, value: 2 },
+    { row: 0, col: 1, value: null, formula: "=A1*3" },
+  ];
+  const out = apply(e, { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: 5 });
+  const b1 = out.content.sheets[0].cells.find((c) => c.col === 1)!;
+  assert.equal(b1.value, 15);
+  assert.equal(b1.formula, "=A1*3");
+});
+
+test("formula literal set clears formula", () => {
+  const e = newEnvelope();
+  e.content.sheets[0].cells = [{ row: 0, col: 0, value: null, formula: "=1+1" }];
+  const out = apply(e, { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: 42 });
+  const c = out.content.sheets[0].cells[0];
+  assert.equal(c.formula, undefined);
+  assert.equal(c.value, 42);
+});
+
+test("formula invalid syntax rejected", () => {
+  for (const f of ["=1+", "=SUM(", "=A1:", "=)", "=*2"]) {
+    assert.throws(
+      () => apply(newEnvelope(), { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: f }),
+      (e: unknown) => e instanceof GroveError && e.code === "invalid_command",
+      f,
+    );
+  }
+});
