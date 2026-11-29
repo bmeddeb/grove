@@ -604,7 +604,7 @@ function toNumber(v: any): [number, FormulaError | null] {
 // (0x mantissa with a required p exponent), and Inf/NaN. NaN is accepted only
 // unsigned; signed NaN is a syntax error in Go. It returns null when Go returns an
 // error (syntax or overflow), so toNumber yields #VALUE! identically. Underflow
-// rounds to 0 without error, matching Go (GROVE-108, GROVE-120).
+// rounds to 0 without error, matching Go (GROVE-108, GROVE-120, GROVE-122).
 function parseGoFloat(s: string): number | null {
   if (s === "") return null;
   let sign = 1;
@@ -621,20 +621,8 @@ function parseGoFloat(s: string): number | null {
   const hex = /^0[xX]/.test(t);
   if (!underscoreOK(t, hex)) return null;
   const cleaned = t.replace(/_/g, "");
-  if (hex) {
-    const m = /^0[xX]([0-9a-fA-F]*)\.?([0-9a-fA-F]*)[pP]([+-]?\d+)$/.exec(cleaned);
-    if (!m) return null;
-    if (m[1] === "" && m[2] === "") return null;
-    const mant = BigInt("0x" + m[1] + m[2]);
-    const exp = parseInt(m[3], 10) - 4 * m[2].length;
-    const f = scalePow2(mant, exp);
-    if (f === null) return null;
-    return sign * f;
-  }
-  if (!/^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(cleaned)) return null;
-  const f = Number(cleaned);
-  if (!Number.isFinite(f)) return null; // overflow → Go ErrRange → #VALUE!
-  return sign * f;
+  if (hex) return parseGoHexFloat(cleaned, sign < 0);
+  return parseGoDecimalFloat(cleaned, sign);
 }
 
 // underscoreOK mirrors strconv.underscoreOK: each '_' must separate successive
@@ -667,38 +655,340 @@ function underscoreOK(s: string, hex: boolean): boolean {
   return saw !== "_";
 }
 
-// scalePow2 converts mantissa * 2^exp to a float64 with Go's round-to-nearest-even
-// semantics: normalize the BigInt mantissa to 53 bits, round subnormal shifts the
-// same way, overflow returns null (Go ErrRange), underflow returns 0.
-function scalePow2(m: bigint, exp: number): number | null {
-  if (m === 0n) return 0;
-  let e = exp;
-  const bits = m.toString(2).length;
-  if (bits > 53) {
-    const shift = BigInt(bits - 53);
-    const rem = m & ((1n << shift) - 1n);
-    const half = 1n << (shift - 1n);
-    m >>= shift;
-    e += bits - 53;
-    if (rem > half || (rem === half && (m & 1n) === 1n)) m += 1n;
-    if (m === 1n << 53n) {
-      m >>= 1n;
-      e += 1;
+// numericScanStats counts characters visited by the hexadecimal mantissa scan.
+// It exists so tests can assert the scan is linear (each character visited once)
+// rather than relying on wall-clock timing (GROVE-123).
+export const numericScanStats = { hexChars: 0 };
+
+// parseGoHexFloat ports the hexadecimal path of strconv's readFloat: a linear
+// scan accumulating the first 16 significant hex digits into a 64-bit mantissa
+// window; later nonzero digits set a sticky truncation bit (later zeros do not),
+// and leading zeros are skipped. The required p exponent accumulates with Go's
+// `e < 10000` saturation, so a long mantissa cannot offset a huge exponent the
+// way exact arithmetic would (GROVE-122). The result is rounded once by atofHex.
+function parseGoHexFloat(s: string, neg: boolean): number | null {
+  let i = 2;
+  let mantissa = 0n;
+  let nd = 0; // significant digits seen
+  let ndMant = 0; // digits accumulated into the mantissa (<= 16)
+  let dp = 0; // dot position, in significant digits
+  let sawdot = false;
+  let sawdigits = false;
+  let trunc = false;
+  for (; i < s.length; i++) {
+    numericScanStats.hexChars++;
+    const c = s[i];
+    if (c === ".") {
+      if (sawdot) break;
+      sawdot = true;
+      dp = nd;
+      continue;
+    }
+    let d: number;
+    if (c >= "0" && c <= "9") d = c.charCodeAt(0) - 48;
+    else if (c >= "a" && c <= "f") d = c.charCodeAt(0) - 87;
+    else if (c >= "A" && c <= "F") d = c.charCodeAt(0) - 55;
+    else break;
+    sawdigits = true;
+    if (d === 0 && nd === 0) {
+      dp--; // ignore leading zeros
+      continue;
+    }
+    nd++;
+    if (ndMant < 16) {
+      mantissa = mantissa * 16n + BigInt(d);
+      ndMant++;
+    } else if (d !== 0) {
+      trunc = true;
     }
   }
-  if (e < -1074) {
-    const shift = -1074 - e;
-    if (shift > m.toString(2).length) return 0;
-    const sb = BigInt(shift);
-    const rem = m & ((1n << sb) - 1n);
-    const half = 1n << (sb - 1n);
-    m >>= sb;
-    e = -1074;
-    if (rem > half || (rem === half && (m & 1n) === 1n)) m += 1n;
+  if (!sawdigits) return null;
+  if (!sawdot) dp = nd;
+  dp *= 4;
+  ndMant *= 4;
+  // A hexadecimal float must carry a p exponent.
+  if (i >= s.length || (s[i] !== "p" && s[i] !== "P")) return null;
+  i++;
+  let esign = 1;
+  if (i < s.length && (s[i] === "+" || s[i] === "-")) {
+    if (s[i] === "-") esign = -1;
+    i++;
   }
-  if (e > 1023) return null;
-  const f = Number(m) * Math.pow(2, e);
-  return Number.isFinite(f) ? f : null;
+  if (i >= s.length || s[i] < "0" || s[i] > "9") return null;
+  let e = 0;
+  for (; i < s.length && s[i] >= "0" && s[i] <= "9"; i++) {
+    if (e < 10000) e = e * 10 + (s.charCodeAt(i) - 48);
+  }
+  if (i !== s.length) return null;
+  dp += e * esign;
+  const exp = mantissa !== 0n ? dp - ndMant : 0;
+  return atofHex(mantissa, exp, neg, trunc);
+}
+
+// atofHex ports strconv's atofHex for float64: it derives the binary exponent from
+// the parsed mantissa and rounds once via roundFloat64 (GROVE-122).
+function atofHex(mantissa: bigint, exp: number, neg: boolean, trunc: boolean): number | null {
+  return roundFloat64(mantissa, exp, neg, trunc);
+}
+
+// roundFloat64 rounds mantissa * 2^exp to a float64 exactly as strconv's atofHex:
+// normalize to a leading 1-bit plus 52 mantissa bits plus two rounding bits (the
+// lowest is sticky), denormalize toward the subnormal grid when the exponent is
+// too small, then round to nearest-even exactly once. Rounding directly to the
+// final grid avoids the double-rounding error of normalizing to 53 bits first
+// (GROVE-122). Overflow returns null (Go ErrRange → #VALUE!); underflow yields 0.
+function roundFloat64(mantissa: bigint, exp: number, neg: boolean, trunc: boolean): number | null {
+  exp += 52; // mantissa is implicitly divided by 2^52
+  while (mantissa !== 0n && mantissa >> 54n === 0n) {
+    mantissa <<= 1n;
+    exp--;
+  }
+  if (trunc) mantissa |= 1n;
+  while (mantissa >> 55n !== 0n) {
+    mantissa = (mantissa >> 1n) | (mantissa & 1n);
+    exp++;
+  }
+  while (mantissa > 1n && exp < -1024) {
+    mantissa = (mantissa >> 1n) | (mantissa & 1n);
+    exp++;
+  }
+  let round = mantissa & 3n;
+  mantissa >>= 2n;
+  round |= mantissa & 1n; // round to even
+  exp += 2;
+  if (round === 3n) {
+    mantissa++;
+    if (mantissa === 1n << 53n) {
+      mantissa >>= 1n;
+      exp++;
+    }
+  }
+  if (mantissa >> 52n === 0n) exp = -1023; // denormal or zero
+  if (exp > 1023) return null; // infinity and range error
+  let bits = mantissa & ((1n << 52n) - 1n);
+  bits |= BigInt(exp + 1023) << 52n;
+  if (neg) bits |= 1n << 63n;
+  const dv = new DataView(new ArrayBuffer(8));
+  dv.setBigUint64(0, bits);
+  return dv.getFloat64(0);
+}
+
+// roundDecimal rounds M * 10^k to a float64 with round-to-nearest-even and a sticky
+// truncation bit, reproducing strconv's decimal.floatBits slow path. It scales the
+// exact rational M * 10^k into a 55-bit integer plus a remainder (the remainder and
+// trunc form the sticky bit), then rounds once via roundFloat64.
+function roundDecimal(M: bigint, k: number, trunc: boolean, neg: boolean): number | null {
+  if (M === 0n) return neg ? -0 : 0;
+  let num: bigint;
+  let den: bigint;
+  if (k >= 0) {
+    num = M * 10n ** BigInt(k);
+    den = 1n;
+  } else {
+    num = M;
+    den = 10n ** BigInt(-k);
+  }
+  const bln = num.toString(2).length;
+  const bld = den.toString(2).length;
+  let s = 54 - (bln - bld);
+  const qr = (sh: number): [bigint, bigint] => {
+    const N = sh >= 0 ? num << BigInt(sh) : num;
+    const D = sh >= 0 ? den : den << BigInt(-sh);
+    return [N / D, N % D];
+  };
+  let [q, rem] = qr(s);
+  while (q < 1n << 54n) {
+    s++;
+    [q, rem] = qr(s);
+  }
+  while (q >= 1n << 55n) {
+    s--;
+    [q, rem] = qr(s);
+  }
+  return roundFloat64(q, -s, neg, trunc || rem !== 0n);
+}
+
+// parseGoDecimalFloat ports the decimal path of strconv's readFloat plus the
+// fast-path decision in atof64 and the decimal.floatBits slow path. Digits
+// accumulate into a 19-digit fast mantissa window and an 800-digit slow window
+// (later nonzero digits set sticky truncation bits), and the exponent saturates
+// at Go's `e < 10000` bound. Without saturation Go's fast and slow paths both
+// round the true value correctly, so Number() reproduces them exactly. When a
+// long mantissa offsets a saturated exponent, Go's fast path can instead return
+// mantissa * 10^saturatedExp; that decision is replayed with the same acceptance
+// predicates (atof64exact / Eisel-Lemire). If the fast path declines, the slow
+// path rounds the 800-digit mantissa at the saturated exponent, with obvious
+// overflow (dp > 310) and underflow (dp < -330) bounds (GROVE-122).
+function parseGoDecimalFloat(s: string, sign: number): number | null {
+  let i = 0;
+  let mantissa = 0n; // 19-digit fast window
+  let ndMant = 0;
+  let slow = 0n; // 800-digit slow window
+  let ndSlow = 0;
+  let nd = 0;
+  let dp = 0;
+  let dpSlow = 0; // decimal.set tracks the decimal point against its 800-digit count
+  let sawdot = false;
+  let sawdigits = false;
+  let trunc = false;
+  let truncSlow = false;
+  for (; i < s.length; i++) {
+    const c = s[i];
+    if (c === ".") {
+      if (sawdot) break;
+      sawdot = true;
+      dp = nd;
+      dpSlow = ndSlow;
+      continue;
+    }
+    if (c < "0" || c > "9") break;
+    const d = c.charCodeAt(0) - 48;
+    sawdigits = true;
+    if (d === 0 && nd === 0) {
+      dp--;
+      dpSlow--;
+      continue;
+    }
+    nd++;
+    if (ndMant < 19) {
+      mantissa = mantissa * 10n + BigInt(d);
+      ndMant++;
+    } else if (d !== 0) {
+      trunc = true;
+    }
+    if (ndSlow < 800) {
+      slow = slow * 10n + BigInt(d);
+      ndSlow++;
+    } else if (d !== 0) {
+      truncSlow = true;
+    }
+  }
+  if (!sawdigits) return null;
+  if (!sawdot) {
+    dp = nd;
+    dpSlow = ndSlow;
+  }
+  let saturated = false;
+  if (i < s.length && (s[i] === "e" || s[i] === "E")) {
+    i++;
+    let esign = 1;
+    if (i < s.length && (s[i] === "+" || s[i] === "-")) {
+      if (s[i] === "-") esign = -1;
+      i++;
+    }
+    if (i >= s.length || s[i] < "0" || s[i] > "9") return null;
+    let e = 0;
+    for (; i < s.length && s[i] >= "0" && s[i] <= "9"; i++) {
+      if (e < 10000) e = e * 10 + (s.charCodeAt(i) - 48);
+      else saturated = true;
+    }
+    dp += e * esign;
+    dpSlow += e * esign;
+  }
+  if (i !== s.length) return null;
+  if (mantissa === 0n) return sign * 0;
+  if (!saturated) {
+    const f = Number(s);
+    return Number.isFinite(f) ? sign * f : null; // overflow → Go ErrRange → #VALUE!
+  }
+  const exp = dp - ndMant;
+  const fast = Number(mantissa.toString() + "e" + exp);
+  if (!trunc) {
+    if (atof64ExactOk(mantissa, exp) || el64Ok(mantissa, exp)) {
+      return Number.isFinite(fast) ? sign * fast : null;
+    }
+  } else if (el64Ok(mantissa, exp) && el64Ok(mantissa + 1n, exp)) {
+    const fastUp = Number((mantissa + 1n).toString() + "e" + exp);
+    if (fast === fastUp) return Number.isFinite(fast) ? sign * fast : null;
+  }
+  // Slow path: decimal.floatBits at the saturated exponent, with the decimal point
+  // tracked against the 800-digit window (decimal.set caps its digit count).
+  if (ndSlow === 0) return sign * 0;
+  if (dpSlow > 310) return null; // obvious overflow → ErrRange
+  if (dpSlow < -330) return sign * 0; // obvious underflow
+  return roundDecimal(slow, dpSlow - ndSlow, truncSlow, sign < 0);
+}
+
+// atof64ExactOk reports whether strconv's atof64exact fast path accepts the
+// mantissa/exponent: an exact integer times an exact power of ten. When it
+// accepts, its result is the correctly rounded mantissa * 10^exp.
+function atof64ExactOk(m: bigint, exp: number): boolean {
+  if (m >> 53n !== 0n) return false;
+  if (exp === 0) return true;
+  if (exp > 0 && exp <= 37) {
+    if (exp > 22) {
+      const f = Number(m) * Math.pow(10, exp - 22);
+      if (f > 1e15) return false;
+    }
+    return true;
+  }
+  return exp < 0 && exp >= -22;
+}
+
+const mask64 = (1n << 64n) - 1n;
+const pow10Cache = new Map<number, { hi: bigint; lo: bigint; exp2: number }>();
+
+// pow10Entry reproduces strconv's pow10 table entry for 10^e (e in [-348, 347]):
+// the exact rational scaled by a power of two into [2^127, 2^128) and truncated to
+// 128 bits, with binary exponent 1 + floor(e * log2(10)) (Go's integer
+// approximation mulLog2_10). Entries are computed lazily and cached.
+function pow10Entry(e: number): { hi: bigint; lo: bigint; exp2: number } | null {
+  if (e < -348 || e > 347) return null;
+  let entry = pow10Cache.get(e);
+  if (!entry) {
+    const n = 10n ** BigInt(Math.abs(e));
+    const k = BigInt(n.toString(2).length - 1);
+    let mant: bigint;
+    if (e >= 0) {
+      const shift = 127n - k;
+      mant = shift >= 0n ? n << shift : n >> -shift;
+    } else {
+      mant = (1n << (128n + k)) / n;
+    }
+    entry = { hi: mant >> 64n, lo: mant & mask64, exp2: 1 + Math.floor((e * 108853) / 32768) };
+    pow10Cache.set(e, entry);
+  }
+  return entry;
+}
+
+// el64Ok reproduces the acceptance of strconv's eiselLemire64 fast path. When it
+// accepts, the result is the correctly rounded mantissa * 10^exp (which Number()
+// also produces), so only the accept/reject decision needs replaying here.
+function el64Ok(m: bigint, exp10: number): boolean {
+  if (m === 0n) return true;
+  const p = pow10Entry(exp10);
+  if (!p) return false;
+  const clz = 64 - m.toString(2).length;
+  const mn = m << BigInt(clz);
+  let retExp2 = p.exp2 + 63 + 1023 - clz;
+  const x = mn * p.hi;
+  let xHi = x >> 64n;
+  let xLo = x & mask64;
+  if ((xHi & 0x1ffn) === 0x1ffn && xLo + mn > mask64) {
+    const y = mn * p.lo;
+    const yHi = y >> 64n;
+    const yLo = y & mask64;
+    let mergedHi = xHi;
+    let mergedLo = xLo + yHi;
+    if (mergedLo > mask64) {
+      mergedLo -= 1n << 64n;
+      mergedHi++;
+    }
+    if ((mergedHi & 0x1ffn) === 0x1ffn && mergedLo === mask64 && yLo + mn > mask64) return false;
+    xHi = mergedHi;
+    xLo = mergedLo;
+  }
+  const msb = xHi >> 63n;
+  let retMantissa = xHi >> (msb + 9n);
+  retExp2 -= Number(1n ^ msb);
+  if (xLo === 0n && (xHi & 0x1ffn) === 0n && (retMantissa & 3n) === 1n) return false;
+  retMantissa += retMantissa & 1n;
+  retMantissa >>= 1n;
+  if (retMantissa >> 53n > 0n) {
+    retMantissa >>= 1n;
+    retExp2++;
+  }
+  return retExp2 > 0 && retExp2 < 0x7ff;
 }
 
 // numericOnly returns the number when v is a number (not bool/text/empty), else null.

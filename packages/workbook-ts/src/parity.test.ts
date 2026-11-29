@@ -15,7 +15,7 @@ import {
   MAX_COORDINATE,
   type Envelope,
 } from "./workbook.js";
-import { parseA1 } from "./formula.js";
+import { parseA1, numericScanStats } from "./formula.js";
 
 const setA1 = (e: Envelope, value: any) =>
   apply(e, { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value });
@@ -257,4 +257,73 @@ test("numeric text grammar aligned with Go", () => {
     const out = apply(e, { type: "workbook.read", target: {} });
     assert.deepEqual(out.content.sheets[0].cells.find((c) => c.col === 1)!.value, want, text);
   }
+});
+
+// GROVE-122: hex numeric text rounds directly to the final float64 grid (single
+// rounding), so a value just above a subnormal midpoint rounds up to 5e-324 instead
+// of collapsing to 0; exponent accumulation saturates like strconv's readFloat, so a
+// long mantissa cannot offset a huge exponent. Mirrors the Go-authoritative corpus.
+test("hex subnormal midpoints and exponent saturation aligned with Go", () => {
+  const cases: Array<[string, any]> = [
+    ["0x1p-1074", 5e-324],
+    ["0x1p-1075", 0],
+    ["0x20000000000001p-1128", 5e-324],
+    ["0x1fffffffffffffp-1128", 0],
+    ["-0x20000000000001p-1128", -5e-324],
+    ["0x3p-1075", 1e-323],
+    ["0x1p-1022", 2.2250738585072014e-308],
+    ["0x0.fffffffffffffp-1022", 2.225073858507201e-308],
+    ["0x1fffffffffffffp-1075", 2.2250738585072014e-308],
+    ["0x1" + "0".repeat(25000) + "p-100000", "#VALUE!"],
+    ["0x1p100000", "#VALUE!"],
+    ["1" + "0".repeat(10018) + "e-100000", 1e18],
+    ["1" + "0".repeat(25000) + "e-100000", 0],
+    ["1e100000", "#VALUE!"],
+    ["1e-100000", 0],
+  ];
+  for (const [text, want] of cases) {
+    const e = newEnvelope();
+    e.content.sheets[0].cells = [
+      { row: 0, col: 0, value: text },
+      { row: 0, col: 1, value: null, formula: "=A1*1" },
+    ];
+    const out = apply(e, { type: "workbook.read", target: {} });
+    assert.deepEqual(out.content.sheets[0].cells.find((c) => c.col === 1)!.value, want, text.slice(0, 40));
+  }
+});
+
+// GROVE-123: the hexadecimal mantissa is validated by a linear manual scan, not a
+// backtracking regex. numericScanStats counts characters visited, so doubling the
+// mantissa length must exactly double the count — a deterministic scaling check with
+// no wall-clock threshold. Covers both a rejected input (no exponent) and an accepted
+// one (balancing exponent), keeping Go-compatible acceptance/error behavior.
+test("hex mantissa scan is linear (GROVE-123)", () => {
+  const scan = (text: string) => {
+    numericScanStats.hexChars = 0;
+    const e = newEnvelope();
+    e.content.sheets[0].cells = [
+      { row: 0, col: 0, value: text },
+      { row: 0, col: 1, value: null, formula: "=A1*1" },
+    ];
+    const out = apply(e, { type: "workbook.read", target: {} });
+    return {
+      chars: numericScanStats.hexChars,
+      value: out.content.sheets[0].cells.find((c) => c.col === 1)!.value,
+    };
+  };
+  const n = 4000;
+  // Rejected: long hex mantissa without an exponent. Each mantissa char visited once.
+  const r1 = scan("0x" + "a".repeat(n));
+  const r2 = scan("0x" + "a".repeat(2 * n));
+  assert.equal(r1.value, "#VALUE!");
+  assert.equal(r2.value, "#VALUE!");
+  assert.equal(r1.chars, n);
+  assert.equal(r2.chars, 2 * n);
+  // Accepted: long hex mantissa with a balancing exponent stays finite.
+  const a1 = scan("0x" + "1".repeat(n) + "p-" + 4 * n);
+  const a2 = scan("0x" + "1".repeat(2 * n) + "p-" + 8 * n);
+  assert.equal(typeof a1.value, "number");
+  assert.equal(typeof a2.value, "number");
+  assert.equal(a1.chars, n + 1); // mantissa chars plus the 'p' terminator
+  assert.equal(a2.chars, 2 * n + 1);
 });
