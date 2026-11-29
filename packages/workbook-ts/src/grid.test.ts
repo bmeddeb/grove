@@ -728,6 +728,50 @@ test("GROVE-128: opening and dismissing a header menu preserves the draft", () =
   grid.destroy();
 });
 
+// GROVE-134: the full secondary-click sequence (mousedown button 2 then contextmenu)
+// on another cell or a row/column header must not discard the active draft. The
+// mousedown handlers used to call setActive on a secondary click, nulling the edit
+// before the contextmenu handler could preserve it.
+test("GROVE-134: right-click sequence on cell and headers preserves the draft", () => {
+  const { grid, cmds, el } = domGrid([{ row: 0, col: 0, value: "draft" }]);
+  grid.setActive(0, 0);
+  grid.beginEdit();
+  const input = el.querySelector<HTMLInputElement>("input.grove-grid-editor")!;
+  input.value = "draft2";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+
+  const targets: { selector: string; items: number }[] = [
+    { selector: 'td[data-row="0"][data-col="1"]', items: 6 }, // another cell: row+col actions
+    { selector: 'th.grove-grid-rowhead[data-row="1"]', items: 3 }, // row header: row actions
+    { selector: 'th.grove-grid-colhead[data-col="1"]', items: 3 }, // column header: col actions
+  ];
+  for (const { selector, items } of targets) {
+    const target = el.querySelector<HTMLElement>(selector)!;
+    // Fire the entire secondary-click sequence, not just contextmenu.
+    target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 }));
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    // The draft's text and address survive, and the active cell did not jump.
+    assert.ok(grid.editing, `draft lost after right-clicking ${selector}`);
+    assert.equal(grid.editing!.text, "draft2");
+    assert.equal(grid.editing!.row, 0);
+    assert.equal(grid.editing!.col, 0);
+    assert.deepEqual(grid.active, { row: 0, col: 0 });
+    // The menu opened for the right-clicked target.
+    const menu = el.querySelector(".grove-grid-menu");
+    assert.ok(menu, `no menu for ${selector}`);
+    assert.equal(el.querySelectorAll(".grove-grid-menu-item").length, items);
+    // Dismissing the menu preserves the draft and submits nothing.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    assert.equal(el.querySelector(".grove-grid-menu"), null);
+    assert.ok(grid.editing, `draft lost after dismissing menu for ${selector}`);
+    assert.equal(grid.editing!.text, "draft2");
+    assert.equal(grid.editing!.row, 0);
+    assert.equal(grid.editing!.col, 0);
+  }
+  assert.equal(cmds.length, 0);
+  grid.destroy();
+});
+
 // GROVE-128: a structural edit shifts an open draft with its content and explicitly
 // conflicts a draft whose band is deleted.
 test("GROVE-128: a structural edit shifts an open draft and conflicts a deleted one", () => {

@@ -1046,9 +1046,10 @@ export class GroveGrid {
       th.textContent = colName(c);
       th.dataset.col = String(c);
       th.addEventListener("mousedown", (e) => {
+        if (e.button === 2) return; // secondary click: contextmenu preserves the draft (GROVE-134)
         this.setActive(this.active.row, c);
         this.root?.focus();
-        if (e.button !== 2) e.preventDefault();
+        e.preventDefault();
       });
       th.addEventListener("contextmenu", (e) => {
         e.preventDefault();
@@ -1068,9 +1069,10 @@ export class GroveGrid {
       rh.textContent = String(r + 1);
       rh.dataset.row = String(r);
       rh.addEventListener("mousedown", (e) => {
+        if (e.button === 2) return; // secondary click: contextmenu preserves the draft (GROVE-134)
         this.setActive(r, this.active.col);
         this.root?.focus();
-        if (e.button !== 2) e.preventDefault();
+        e.preventDefault();
       });
       rh.addEventListener("contextmenu", (e) => {
         e.preventDefault();
@@ -1141,9 +1143,12 @@ export class GroveGrid {
         }
 
         td.addEventListener("mousedown", (e) => {
+          // A secondary click must not discard an open draft: leave activation to
+          // the contextmenu handler, which preserves the edit (GROVE-134).
+          if (e.button === 2) return;
           this.setActive(r, c, e.shiftKey);
           this.root?.focus();
-          if (e.button !== 2) e.preventDefault();
+          e.preventDefault();
         });
         td.addEventListener("contextmenu", (e) => {
           e.preventDefault();
