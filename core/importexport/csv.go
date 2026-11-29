@@ -128,12 +128,22 @@ func ExportCSV(env *workbook.Envelope, sheetID string) ([]byte, error) {
 	if err := w.Error(); err != nil {
 		return nil, err
 	}
-	return out.data.Bytes(), nil
+	data := out.data.Bytes()
+	if bytes.HasPrefix(data, []byte("\ufeff")) {
+		// The writer left A1 unquoted. Quote it so its leading U+FEFF
+		// cannot be confused with a file-level UTF-8 signature on import.
+		if len(data) > MaxCSVBytes-2 {
+			return nil, ErrInputTooLarge
+		}
+		end := bytes.IndexAny(data, ",\n")
+		data = bytes.Join([][]byte{{'"'}, data[:end], {'"'}, data[end:]}, nil)
+	}
+	return data, nil
 }
 
 func safeCSVText(value string) string {
 	first, _ := utf8.DecodeRuneInString(value)
-	trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
+	trimmed := strings.TrimLeftFunc(value, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' })
 	operator, _ := utf8.DecodeRuneInString(trimmed)
 	if strings.ContainsRune("\t\r\n", first) || strings.ContainsRune("=+-@＝＋－＠", operator) {
 		return "'" + value

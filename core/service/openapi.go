@@ -56,6 +56,21 @@ const openapiSpec = `{
       } } } },
       "responses": { "201": { "description": "Workbook created" }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "413": { "$ref": "#/components/responses/Error" } }
     } },
+    "/v1/workbooks/import": { "post": {
+      "summary": "Create a workbook from CSV or XLSX",
+      "description": "Requires a human principal with tenant write access. The workbook starts at revision 1 with import provenance. CSV is limited to 4 MiB and one million grid positions. XLSX archives are limited to 16 MiB and 32 MiB of parsed XML. The JSON request limit is 25,231,360 bytes.",
+      "security": [{ "BearerAuth": [] }],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": { "oneOf": [
+        { "$ref": "#/components/schemas/CSVWorkbookImportRequest" }, { "$ref": "#/components/schemas/XLSXWorkbookImportRequest" }
+      ] } } } },
+      "responses": {
+        "201": { "description": "Workbook created at revision 1", "headers": {
+          "Location": { "description": "Path of the created workbook", "schema": { "type": "string" } }
+        }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ImportedWorkbook" } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "413": { "$ref": "#/components/responses/Error" }
+      }
+    } },
     "/v1/workbooks/{id}": {
       "parameters": [{ "$ref": "#/components/parameters/WorkbookId" }],
       "get": {
@@ -72,6 +87,26 @@ const openapiSpec = `{
       "get": { "summary": "Read immutable workbook revision history", "security": [{ "BearerAuth": [] }],
         "parameters": [{ "name": "after", "in": "query", "schema": { "type": "integer", "minimum": 0 } }, { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1 } }],
         "responses": { "200": { "description": "Workbook revisions" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/v1/workbooks/{id}/export": {
+      "parameters": [{ "$ref": "#/components/parameters/WorkbookId" }],
+      "get": {
+        "summary": "Export the confirmed workbook head as XLSX or CSV",
+        "description": "Requires workbook read access. The returned revision identifies the exact snapshot used for conversion. XLSX includes all tabs and transfers current values. CSV includes a single tab.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "format", "in": "query", "schema": { "type": "string", "enum": ["xlsx", "csv"], "default": "xlsx" } },
+          { "name": "sheetId", "in": "query", "description": "Selects a CSV tab by its stable ID. Omit to use the first tab. Supply this parameter only for CSV.", "schema": { "type": "string", "minLength": 1 } }
+        ],
+        "responses": {
+          "200": { "description": "Converted data and its source revision", "content": { "application/json": { "schema": { "oneOf": [
+            { "$ref": "#/components/schemas/CSVWorkbookExport" }, { "$ref": "#/components/schemas/XLSXWorkbookExport" }
+          ] } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" }
+        }
       }
     },
     "/v1/workbooks/{id}/commands": {
@@ -161,6 +196,35 @@ const openapiSpec = `{
     "parameters": { "WorkbookId": { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } },
     "responses": { "Error": { "description": "Typed error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } },
     "schemas": {
+      "CSVWorkbookImportRequest": {
+        "type": "object", "additionalProperties": false, "required": ["tenantId", "format", "data"],
+        "properties": { "tenantId": { "type": "string", "minLength": 1 }, "title": { "type": "string" },
+          "format": { "type": "string", "enum": ["csv"] }, "data": { "type": "string" } }
+      },
+      "XLSXWorkbookImportRequest": {
+        "type": "object", "additionalProperties": false, "required": ["tenantId", "format", "dataBase64"],
+        "properties": { "tenantId": { "type": "string", "minLength": 1 }, "title": { "type": "string" },
+          "format": { "type": "string", "enum": ["xlsx"] }, "dataBase64": { "type": "string", "format": "byte", "minLength": 1 } }
+      },
+      "ImportedWorkbook": {
+        "type": "object", "required": ["ID", "TenantID", "CreatedBy", "Kind", "Title", "HeadRevision", "Status"],
+        "properties": {
+          "ID": { "type": "string" }, "TenantID": { "type": "string" }, "CreatedBy": { "type": "string" },
+          "Kind": { "type": "string", "enum": ["workbook"] }, "Title": { "type": "string" },
+          "HeadRevision": { "type": "integer", "enum": [1] }, "Status": { "type": "string", "enum": ["active"] },
+          "Metadata": { "type": "object", "nullable": true }, "DeletedAt": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "CSVWorkbookExport": {
+        "type": "object", "additionalProperties": false, "required": ["format", "revision", "content"],
+        "properties": { "format": { "type": "string", "enum": ["csv"] },
+          "revision": { "type": "integer", "format": "int64", "minimum": 1 }, "content": { "type": "string" } }
+      },
+      "XLSXWorkbookExport": {
+        "type": "object", "additionalProperties": false, "required": ["format", "revision", "dataBase64"],
+        "properties": { "format": { "type": "string", "enum": ["xlsx"] },
+          "revision": { "type": "integer", "format": "int64", "minimum": 1 }, "dataBase64": { "type": "string", "format": "byte" } }
+      },
       "WorkbookEnvelope": {
         "type": "object", "required": ["schema", "schemaVersion", "content"],
         "properties": {

@@ -79,6 +79,11 @@ to start with an empty sheet. `GET /v1/workbooks/{id}` returns the `workbook`
 record, its confirmed `envelope`, and `revision`. Read immutable snapshots by
 revision with `GET /v1/workbooks/{id}/versions?after=0&limit=50`.
 
+For a CSV or XLSX file, `POST /v1/workbooks/import` creates the workbook at
+revision 1. Pass the returned `ID` to the same collaboration session. To
+download the persisted workbook, `GET /v1/workbooks/{id}/export` converts the
+confirmed head and returns the source revision. [Workbook file conversion](WORKBOOK_IMPORT_EXPORT.md#http-api)
+
 The Go service can read and replay older workbook revisions that contain cells
 above the shared coordinate limit of 2^53−1. In-range edits can append new
 revisions while preserving those existing addresses. An edit that introduces

@@ -11,7 +11,9 @@ const workbookCreateLimit = 32 << 20
 
 func (s *Service) registerWorkbookRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/workbooks", s.createWorkbook)
+	mux.HandleFunc("POST /v1/workbooks/import", s.importWorkbook)
 	mux.HandleFunc("GET /v1/workbooks/{id}", s.getWorkbook)
+	mux.HandleFunc("GET /v1/workbooks/{id}/export", s.exportWorkbook)
 	mux.HandleFunc("GET /v1/workbooks/{id}/versions", s.workbookVersions)
 	mux.HandleFunc("POST /v1/workbooks/{id}/commands", s.submitWorkbook)
 	mux.HandleFunc("GET /v1/workbooks/{id}/sync", s.serveWorkbookSync)
@@ -37,6 +39,24 @@ func (s *Service) workbookPrincipal(r *http.Request, write bool) (string, error)
 	return identity.Principal, nil
 }
 
+func (s *Service) workbookTenantWriter(r *http.Request, tenantID string) (string, error) {
+	if tenantID == "" {
+		return "", &Error{Code: "invalid_command", Message: "tenantId is required"}
+	}
+	principal, err := s.workbookPrincipal(r, true)
+	if err != nil {
+		return "", err
+	}
+	role, err := s.Store.MembershipRole(tenantID, principal)
+	if err != nil {
+		return "", wrap(err)
+	}
+	if !canWrite(role) {
+		return "", &Error{Code: "permission_denied", Message: "tenant write permission is required"}
+	}
+	return principal, nil
+}
+
 func (s *Service) createWorkbook(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.workbookPrincipal(r, true); err != nil {
 		writeErr(w, err)
@@ -52,22 +72,9 @@ func (s *Service) createWorkbook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if body.TenantID == "" {
-		writeErr(w, &Error{Code: "invalid_command", Message: "tenantId is required"})
-		return
-	}
-	principal, err := s.workbookPrincipal(r, true)
+	principal, err := s.workbookTenantWriter(r, body.TenantID)
 	if err != nil {
 		writeErr(w, err)
-		return
-	}
-	role, err := s.Store.MembershipRole(body.TenantID, principal)
-	if err != nil {
-		writeErr(w, wrap(err))
-		return
-	}
-	if !canWrite(role) {
-		writeErr(w, &Error{Code: "permission_denied", Message: "tenant write permission is required"})
 		return
 	}
 	if body.Envelope == nil {

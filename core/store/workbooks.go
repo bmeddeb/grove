@@ -30,7 +30,12 @@ func (s *Store) CreateWorkbook(tenantID, creator, title string, metadata map[str
 	return s.CreateUnit(tenantID, creator, workbook.Kind, title, metadata, env)
 }
 
-func (s *Store) createWorkbookUnit(tenantID, creator, title string, metadata map[string]any, env *workbook.Envelope) (*Unit, error) {
+// ImportWorkbook saves a converted workbook and its owner's grant together.
+func (s *Store) ImportWorkbook(tenantID, creator, title string, env *workbook.Envelope) (*Unit, error) {
+	return s.createWorkbookUnit(tenantID, creator, title, nil, env, "import")
+}
+
+func (s *Store) createWorkbookUnit(tenantID, creator, title string, metadata map[string]any, env *workbook.Envelope, source string) (*Unit, error) {
 	current, err := workbook.Apply(env, workbook.Command{Type: workbook.CmdRead})
 	if err != nil {
 		return nil, err
@@ -41,7 +46,7 @@ func (s *Store) createWorkbookUnit(tenantID, creator, title string, metadata map
 	}
 	return s.createUnitRecord(tenantID, creator, workbook.Kind, title, metadata, initialSnapshot{
 		schema: workbook.SchemaName, version: workbook.SchemaVersion, data: data, hash: hash,
-		source: "system", grantOwner: true,
+		source: source, grantOwner: true,
 	})
 }
 

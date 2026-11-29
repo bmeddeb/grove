@@ -154,6 +154,7 @@ func TestWorkbookRoutesInOpenAPI(t *testing.T) {
 	for path, method := range map[string]string{
 		"/v1/workbooks": "post", "/v1/workbooks/{id}": "get", "/v1/workbooks/{id}/versions": "get",
 		"/v1/workbooks/{id}/commands": "post", "/v1/workbooks/{id}/sync": "get",
+		"/v1/workbooks/import": "post", "/v1/workbooks/{id}/export": "get",
 	} {
 		operations, _ := paths[path].(map[string]any)
 		if operations[method] == nil {

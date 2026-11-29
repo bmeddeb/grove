@@ -65,6 +65,30 @@ func TestCSVRoundTripPreservesSingleColumnBlankRows(t *testing.T) {
 	}
 }
 
+func TestCSVRoundTripDistinguishesFileBOMFromCellText(t *testing.T) {
+	env := workbook.NewEnvelope()
+	env.Content.Sheets[0].Cells = []*workbook.Cell{{Value: "\ufefffirst"}, {Col: 1, Value: "\ufeffsecond"}}
+	data, err := ExportCSV(env, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "\"\ufefffirst\",\ufeffsecond\n"; got != want {
+		t.Fatalf("exported %q, want %q", got, want)
+	}
+	for _, input := range [][]byte{data, append([]byte("\ufeff"), data...)} {
+		imported, err := ImportCSV(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(env, imported) {
+			t.Fatalf("leading U+FEFF did not round-trip: %q", input)
+		}
+	}
+	if got, want := safeCSVText("\ufeff=2+2"), "'\ufeff=2+2"; got != want {
+		t.Fatalf("formula-like text = %q, want %q", got, want)
+	}
+}
+
 func TestCSVRejectsMalformedAndExcessiveInputs(t *testing.T) {
 	for _, bad := range [][]byte{[]byte(`"unclosed`), {0xff}} {
 		if _, err := ImportCSV(bad); err == nil {
@@ -79,6 +103,10 @@ func TestCSVRejectsMalformedAndExcessiveInputs(t *testing.T) {
 	sheet.Cells = []*workbook.Cell{{Value: strings.Repeat("a", MaxCSVBytes+1)}}
 	if _, err := ExportCSV(env, ""); !errors.Is(err, ErrInputTooLarge) {
 		t.Fatalf("oversized CSV export: %v", err)
+	}
+	sheet.Cells = []*workbook.Cell{{Value: "\ufeff" + strings.Repeat("a", MaxCSVBytes-len("\ufeff")-1)}}
+	if _, err := ExportCSV(env, ""); !errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("oversized quoted CSV export: %v", err)
 	}
 	sheet.Cells = []*workbook.Cell{{Row: maxCSVGridCells, Value: "large index"}}
 	if _, err := ExportCSV(env, ""); !errors.Is(err, ErrInputTooLarge) {

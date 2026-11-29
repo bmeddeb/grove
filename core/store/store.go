@@ -176,7 +176,7 @@ func (s *Store) CreateUnit(tenantID, creator, kind, title string, metadata map[s
 	case *document.Envelope:
 		return s.createDocumentUnit(tenantID, creator, kind, title, metadata, env, "system")
 	case *workbook.Envelope:
-		return s.createWorkbookUnit(tenantID, creator, title, metadata, env)
+		return s.createWorkbookUnit(tenantID, creator, title, metadata, env, "system")
 	default:
 		return nil, &document.Error{Code: document.CodeInvalidSchema, Message: "a document or workbook envelope is required"}
 	}
