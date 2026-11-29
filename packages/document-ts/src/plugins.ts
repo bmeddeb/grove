@@ -20,7 +20,7 @@ const fmt = (mark: string): ToolbarItem => ({
   id: mark,
   label: mark[0].toUpperCase() + mark.slice(1),
   run: (e) => {
-    const t = e.selectionBlockTarget();
+    const t = e.selectionRangeTarget();
     if (t && t.to > t.from)
       e.apply({ type: "document.formatRange", target: t, mark, action: "toggle" });
   },
@@ -53,7 +53,7 @@ export function defaultToolbarItems(linkHref: () => string = () => "https://exam
       id: "link",
       label: "Link",
       run: (e) => {
-        const t = e.selectionBlockTarget();
+        const t = e.selectionRangeTarget();
         if (t && t.to > t.from) e.apply({ type: "document.setLink", target: t, href: linkHref() });
       },
     },

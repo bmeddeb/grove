@@ -15,16 +15,45 @@ const base: Envelope = {
   content: { type: "doc", content: [{ type: "paragraph", attrs: { id: "p1" }, content: [{ type: "text", text: "Hello" }] }] },
 };
 
-test("toolbar bold toggles the selected block", () => {
+test("toolbar bold toggles only the selected range", () => {
   const editor = createGroveEditor({ doc: base });
+  // Select "el" (positions 2..4) within "Hello"; inline actions must target the
+  // selection, not the whole block.
+  editor.state = editor.state.apply(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2, 4)));
   const container = document.createElement("div");
   const toolbar = createToolbar(editor, container);
   toolbar.buttons.get("bold")!.click();
-  const marks = editor.getEnvelope().content.content![0].content![0].marks;
-  assert.ok(marks?.some((m) => m.type === "bold"));
+  const inline = editor.getEnvelope().content.content![0].content!;
+  const boldText = inline.filter((n) => n.marks?.some((m) => m.type === "bold")).map((n) => n.text).join("");
+  const plainText = inline.filter((n) => !n.marks?.some((m) => m.type === "bold")).map((n) => n.text).join("");
+  assert.equal(boldText, "el");
+  assert.equal(plainText, "Hlo");
+  // Re-select the same range and toggle bold back off.
+  editor.state = editor.state.apply(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2, 4)));
   toolbar.buttons.get("bold")!.click();
-  const after = editor.getEnvelope().content.content![0].content![0].marks;
-  assert.ok(!after?.some((m) => m.type === "bold"));
+  const after = editor.getEnvelope().content.content![0].content!;
+  assert.ok(!after.some((n) => n.marks?.some((m) => m.type === "bold")));
+  assert.equal(after.map((n) => n.text).join(""), "Hello");
+  toolbar.destroy();
+});
+
+test("inline toolbar range uses code-point offsets with emoji", () => {
+  const doc: Envelope = {
+    schema: "grove.document", schemaVersion: 1,
+    content: { type: "doc", content: [{ type: "paragraph", attrs: { id: "p1" }, content: [{ type: "text", text: "a🌱bc" }] }] },
+  };
+  const editor = createGroveEditor({ doc });
+  // "a🌱bc": code points a(0) 🌱(1) b(2) c(3). Select "b" (code point 2..3).
+  // PM positions: a=1..2, 🌱=2..4 (surrogate pair), b=4..5, c=5..6.
+  editor.state = editor.state.apply(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 4, 5)));
+  const t = editor.selectionRangeTarget();
+  assert.deepEqual(t, { nodeId: "p1", from: 2, to: 3 });
+  const container = document.createElement("div");
+  const toolbar = createToolbar(editor, container);
+  toolbar.buttons.get("bold")!.click();
+  const inline = editor.getEnvelope().content.content![0].content!;
+  const boldText = inline.filter((n) => n.marks?.some((m) => m.type === "bold")).map((n) => n.text).join("");
+  assert.equal(boldText, "b");
   toolbar.destroy();
 });
 
@@ -80,4 +109,57 @@ test("native Enter/split keeps the original block ID and assigns a unique new ID
   assert.equal(ids[0], "p1", "original block keeps its stable ID");
   assert.ok(ids[1] && ids[1] !== "p1", "split block gets a fresh unique ID");
   assert.equal(new Set(ids).size, 2, "no duplicate IDs");
+});
+
+test("selection-only transactions preserve metadata and never trigger a save", () => {
+  const doc: Envelope = {
+    schema: "grove.document", schemaVersion: 1, metadata: { locale: "en-US" },
+    content: { type: "doc", content: [{ type: "paragraph", attrs: { id: "p1" }, content: [{ type: "text", text: "Hello" }] }] },
+  };
+  let saves = 0;
+  const editor = createGroveEditor({ doc, onChange: () => { saves++; } });
+  (editor as any).dispatchNative(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 3)));
+  assert.equal(saves, 0, "selection-only change must not save");
+  assert.equal(editor.getEnvelope().metadata?.locale, "en-US");
+  (editor as any).dispatchNative(editor.state.tr.insertText("!", 6));
+  assert.equal(saves, 1, "content edit saves once");
+  assert.equal(editor.getEnvelope().metadata?.locale, "en-US", "metadata survives edits");
+  assert.equal(editor.getEnvelope().content.content![0].content!.map((n) => n.text).join(""), "Hello!");
+});
+
+function firePaste(editor: ReturnType<typeof createGroveEditor>, html: string, text: string): void {
+  const event: any = new (globalThis as any).window.Event("paste", { bubbles: true, cancelable: true });
+  event.clipboardData = {
+    getData: (type: string) => (type === "text/html" ? html : type === "text/plain" ? text : ""),
+  };
+  editor.view!.dom.dispatchEvent(event);
+}
+
+test("native clipboard paste routes through the Grove sanitizer", () => {
+  const element = document.body.appendChild(document.createElement("div"));
+  const editor = createGroveEditor({ doc: base, element });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 1)));
+  firePaste(editor, `<p>Hi <strong>bold</strong><script>alert(1)</script><a href="https://x.com">link</a> <a href="javascript:alert(1)">bad</a></p>`, "");
+  const env = editor.getEnvelope();
+  assert.ok(!JSON.stringify(env).includes("alert"), "script content stripped");
+  const inline: any[] = [];
+  for (const b of env.content.content!) for (const n of b.content ?? []) inline.push(n);
+  assert.ok(inline.some((n) => n.text === "bold" && n.marks?.some((m: any) => m.type === "bold")), "bold survives");
+  assert.ok(inline.some((n) => n.text === "link" && n.marks?.some((m: any) => m.type === "link" && m.attrs?.href === "https://x.com")), "safe link survives");
+  const bad = inline.find((n) => (n.text ?? "").includes("bad"));
+  assert.ok(bad && !bad.marks?.some((m: any) => m.type === "link"), "javascript link stripped");
+  editor.destroy();
+  element.remove();
+});
+
+test("native plain-text paste still works", () => {
+  const element = document.body.appendChild(document.createElement("div"));
+  const editor = createGroveEditor({ doc: base, element });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 1)));
+  firePaste(editor, "", "plain text");
+  const text = editor.getEnvelope().content.content!
+    .map((b) => (b.content ?? []).map((n) => n.text ?? "").join("")).join("");
+  assert.ok(text.includes("plain text"));
+  editor.destroy();
+  element.remove();
 });

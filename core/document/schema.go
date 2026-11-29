@@ -1,5 +1,18 @@
 package document
 
+import "strings"
+
+// ValidLinkHref reports whether href uses a declared safe scheme (http, https,
+// mailto), matching the editor paste allowlist. Grove applies this one policy to
+// link commands, loaded snapshots, and pasted content alike, rejecting other
+// schemes such as javascript:, ftp:, and data:.
+func ValidLinkHref(href string) bool {
+	lower := strings.ToLower(href)
+	return strings.HasPrefix(lower, "http:") ||
+		strings.HasPrefix(lower, "https:") ||
+		strings.HasPrefix(lower, "mailto:")
+}
+
 // Validate checks that the envelope conforms to the Grove document schema:
 // schema identifiers, supported node and mark types, stable block IDs, heading
 // levels, link hrefs, and list structure. It returns a typed Error on the first
@@ -80,9 +93,8 @@ func validateBlock(n *Node) error {
 		return errf(CodeInvalidSchema, "block %q missing stable id", n.Type)
 	}
 	if n.Type == TypeHeading {
-		level := n.Level()
-		if level < 1 || level > 6 {
-			return errf(CodeInvalidSchema, "heading level must be 1-6, got %d", level)
+		if !validHeadingLevel(n.Attrs["level"]) {
+			return errf(CodeInvalidSchema, "heading level must be an integer 1-6")
 		}
 	}
 	for _, child := range n.Content {
@@ -91,6 +103,20 @@ func validateBlock(n *Node) error {
 		}
 	}
 	return nil
+}
+
+// validHeadingLevel reports whether a raw heading level attribute is an integer
+// in 1-6. JSON snapshots decode numbers as float64, so a fractional level such as
+// 1.5 must be rejected rather than truncated to 1 (matching the TypeScript core).
+func validHeadingLevel(v any) bool {
+	switch x := v.(type) {
+	case int:
+		return x >= 1 && x <= 6
+	case float64:
+		return x >= 1 && x <= 6 && x == float64(int(x))
+	default:
+		return false
+	}
 }
 
 func validateList(n *Node) error {
@@ -144,9 +170,9 @@ func validateMark(m Mark) error {
 	case MarkBold, MarkItalic, MarkCode:
 		return nil
 	case MarkLink:
-		href, ok := m.Attrs["href"].(string)
-		if !ok || href == "" {
-			return errf(CodeUnknownMark, "link mark requires a non-empty href")
+		href, _ := m.Attrs["href"].(string)
+		if !ValidLinkHref(href) {
+			return errf(CodeUnknownMark, "link mark requires an http, https, or mailto href")
 		}
 		return nil
 	default:

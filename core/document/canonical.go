@@ -9,6 +9,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 
 	"golang.org/x/text/unicode/norm"
@@ -138,8 +139,63 @@ func writeNumber(buf *bytes.Buffer, n json.Number) error {
 		buf.WriteString(strconv.FormatInt(int64(f), 10))
 		return nil
 	}
-	buf.WriteString(strconv.FormatFloat(f, 'g', -1, 64))
+	es, err := formatESNumber(f)
+	if err != nil {
+		return err
+	}
+	buf.WriteString(es)
 	return nil
+}
+
+// formatESNumber renders f exactly as ECMAScript Number::toString (RFC 8785
+// §3.2.2.3), so Go and TypeScript serialize identical numbers identically. Go's
+// 'g' verb diverges for small/large magnitudes (e.g. 1e-05 vs 0.00001); this
+// reproduces the ES digit/exponent rules from the shortest round-trip digits.
+func formatESNumber(f float64) (string, error) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return "", fmt.Errorf("canonical: non-finite number %v", f)
+	}
+	if f == 0 {
+		return "0", nil // covers -0 too; ES String(-0) === "0"
+	}
+	sign := ""
+	if f < 0 {
+		sign = "-"
+		f = -f
+	}
+	// Shortest round-trip scientific form: d[.ddd]e±XX.
+	sci := strconv.FormatFloat(f, 'e', -1, 64)
+	mantissa, expPart, ok := strings.Cut(sci, "e")
+	if !ok {
+		return "", fmt.Errorf("canonical: unexpected float form %q", sci)
+	}
+	exp, err := strconv.Atoi(expPart)
+	if err != nil {
+		return "", err
+	}
+	digits := strings.Replace(mantissa, ".", "", 1)
+	k := len(digits)
+	n := exp + 1 // value == digits × 10^(n-k)
+	switch {
+	case k <= n && n <= 21:
+		return sign + digits + strings.Repeat("0", n-k), nil
+	case 0 < n && n <= 21:
+		return sign + digits[:n] + "." + digits[n:], nil
+	case -6 < n && n <= 0:
+		return sign + "0." + strings.Repeat("0", -n) + digits, nil
+	default:
+		e := n - 1
+		expSign := "+"
+		if e < 0 {
+			expSign = "-"
+			e = -e
+		}
+		m := digits
+		if k > 1 {
+			m = digits[:1] + "." + digits[1:]
+		}
+		return sign + m + "e" + expSign + strconv.Itoa(e), nil
+	}
 }
 
 func withinSafeInteger(f float64) bool {

@@ -1,7 +1,7 @@
 // Sanitizing clipboard conversion: pasted HTML/plain text becomes Grove nodes via
 // a strict tag/mark allowlist (Phase 0 content-safety rules). No scripts, styles,
 // or unknown tags survive.
-import type { GNode, Mark } from "./document.js";
+import { validLinkHref, type GNode, type Mark } from "./document.js";
 
 let idCounter = 0;
 const newId = () =>
@@ -90,7 +90,7 @@ function inlineFrom(node: Node, marks: Mark[]): GNode[] {
     else if (tag === "CODE") next = [...marks, { type: "code" }];
     else if (tag === "A") {
       const href = el.getAttribute("href") ?? "";
-      if (/^(https?:|mailto:)/i.test(href)) next = [...marks, { type: "link", attrs: { href } }];
+      if (validLinkHref(href)) next = [...marks, { type: "link", attrs: { href } }];
     }
     // Unknown tags (script/style/etc.) contribute only their sanitized text.
     out.push(...inlineFrom(el, next));

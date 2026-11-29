@@ -21,15 +21,43 @@ func toggleList(e *Envelope, cmd Command) error {
 	}
 
 	if loc.list.Type == cmd.ListType {
-		removeChild(loc.parent, block)
+		// Unwrap the block while preserving reading order: split the enclosing
+		// list into the items before and after the target listItem, and place the
+		// bare block between them. Any other content of the target listItem stays
+		// wrapped on its original side of the block. Inserting the block before the
+		// whole list (the old behavior) reordered middle/last items.
+		list := loc.list
+		item := loc.parent
+		liIdx := 0
+		for i, li := range list.Content {
+			if li == item {
+				liIdx = i
+				break
+			}
+		}
+		before := item.Content[:loc.idx]
+		after := item.Content[loc.idx+1:]
+
+		var beforeItems, afterItems []*Node
+		beforeItems = append(beforeItems, list.Content[:liIdx]...)
+		if len(before) > 0 {
+			beforeItems = append(beforeItems, &Node{Type: TypeListItem, Content: before})
+		}
+		if len(after) > 0 {
+			afterItems = append(afterItems, &Node{Type: TypeListItem, Content: after})
+		}
+		afterItems = append(afterItems, list.Content[liIdx+1:]...)
+
+		var replacement []*Node
+		if len(beforeItems) > 0 {
+			replacement = append(replacement, &Node{Type: list.Type, Attrs: cloneAttrs(list.Attrs), Content: beforeItems})
+		}
+		replacement = append(replacement, block)
+		if len(afterItems) > 0 {
+			replacement = append(replacement, &Node{Type: list.Type, Content: afterItems})
+		}
 		lp := loc.listParent.Content
-		loc.listParent.Content = append(lp[:loc.listIdx], append([]*Node{block}, lp[loc.listIdx:]...)...)
-		if len(loc.parent.Content) == 0 {
-			removeChild(loc.list, loc.parent)
-		}
-		if len(loc.list.Content) == 0 {
-			removeChild(loc.listParent, loc.list)
-		}
+		loc.listParent.Content = spliceNodes(lp, loc.listIdx, replacement)
 		return nil
 	}
 
@@ -38,4 +66,14 @@ func toggleList(e *Envelope, cmd Command) error {
 		delete(loc.list.Attrs, "start")
 	}
 	return nil
+}
+
+// spliceNodes replaces the element at idx with the replacement sequence,
+// preserving the order of the surrounding elements.
+func spliceNodes(s []*Node, idx int, replacement []*Node) []*Node {
+	out := make([]*Node, 0, len(s)-1+len(replacement))
+	out = append(out, s[:idx]...)
+	out = append(out, replacement...)
+	out = append(out, s[idx+1:]...)
+	return out
 }

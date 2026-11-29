@@ -62,6 +62,11 @@ const isBlock = (n: GNode | undefined) =>
 
 export const normalizeString = (s: string) => s.normalize("NFC");
 
+// validLinkHref is the single declared link-scheme policy (http, https, mailto),
+// shared by link commands, loaded-snapshot validation, and the paste allowlist.
+// Other schemes (javascript:, ftp:, data:, …) are rejected everywhere.
+export const validLinkHref = (href: string): boolean => /^(https?:|mailto:)/i.test(href);
+
 // ---- marks helpers ----
 
 function marksEqual(a: Mark[] | undefined, b: Mark[] | undefined): boolean {
@@ -117,7 +122,9 @@ function normalizeInline(nodes: GNode[] | undefined): GNode[] {
     if (n.text === "") continue;
     const last = out[out.length - 1];
     if (last && marksEqual(last.marks, n.marks)) {
-      last.text = (last.text ?? "") + n.text;
+      // Re-normalize the joined text so concatenating NFC runs stays NFC across
+      // the boundary (e + U+0301 -> é); split-run and single-run forms hash alike.
+      last.text = normalizeString((last.text ?? "") + (n.text ?? ""));
       continue;
     }
     out.push(n);
@@ -244,6 +251,11 @@ function validateBlock(n: GNode): void {
 function validateList(n: GNode): void {
   if (!n.content || n.content.length === 0)
     throw err("invalid_schema", `${n.type} must contain at least one listItem`);
+  if (n.type === "orderedList" && n.attrs && "start" in n.attrs) {
+    const start = n.attrs.start;
+    if (typeof start !== "number" || !Number.isInteger(start) || start < 0)
+      throw err("invalid_schema", "orderedList start must be a non-negative integer");
+  }
   for (const li of n.content) {
     if (!li || li.type !== "listItem") throw err("unknown_node", `${n.type} children must be listItem`);
     validateContainer(li);
@@ -256,8 +268,9 @@ function validateInline(n: GNode): void {
   for (const m of n.marks ?? []) {
     if (m.type === "bold" || m.type === "italic" || m.type === "code") continue;
     if (m.type === "link") {
-      if (typeof m.attrs?.href !== "string" || m.attrs.href === "")
-        throw err("unknown_mark", "link mark requires a non-empty href");
+      const href = m.attrs?.href;
+      if (typeof href !== "string" || !validLinkHref(href))
+        throw err("unknown_mark", "link mark requires an http, https, or mailto href");
       continue;
     }
     throw err("unknown_mark", `unsupported mark ${m.type}`);
@@ -434,8 +447,8 @@ function markTransform(cmd: Command, mid: Segment[]): (m: Mark[] | undefined) =>
       : (m) => removeMarkType(m, cmd.mark!);
   }
   if (cmd.type === "document.setLink") {
-    if (!cmd.href) throw err("invalid_command", "setLink requires a non-empty href");
-    const href = cmd.href;
+    if (!validLinkHref(cmd.href ?? "")) throw err("invalid_command", "setLink requires an http, https, or mailto href");
+    const href = cmd.href!;
     return (m) => addMark(removeMarkType(m, "link"), { type: "link", attrs: { href } });
   }
   return (m) => removeMarkType(m, "link");
@@ -526,11 +539,27 @@ function toggleList(e: Envelope, cmd: Command): void {
     return;
   }
   if (loc.list.type === cmd.listType) {
-    removeChild(loc.parent, block);
-    const lp = loc.listParent!.content!;
-    loc.listParent!.content = [...lp.slice(0, loc.listIdx), block, ...lp.slice(loc.listIdx)];
-    if ((loc.parent.content ?? []).length === 0) removeChild(loc.list, loc.parent);
-    if ((loc.list.content ?? []).length === 0) removeChild(loc.listParent!, loc.list);
+    // Unwrap preserving reading order: split the list into the items before and
+    // after the target listItem and place the bare block between them. Mirrors
+    // the Go core; inserting before the whole list reordered middle/last items.
+    const list = loc.list;
+    const item = loc.parent;
+    const liIdx = list.content!.indexOf(item);
+    const before = (item.content ?? []).slice(0, loc.idx);
+    const after = (item.content ?? []).slice(loc.idx + 1);
+    const beforeItems: GNode[] = [...list.content!.slice(0, liIdx)];
+    if (before.length) beforeItems.push({ type: "listItem", content: before });
+    const afterItems: GNode[] = [];
+    if (after.length) afterItems.push({ type: "listItem", content: after });
+    afterItems.push(...list.content!.slice(liIdx + 1));
+    const replacement: GNode[] = [];
+    if (beforeItems.length)
+      replacement.push({ type: list.type, ...(list.attrs ? { attrs: { ...list.attrs } } : {}), content: beforeItems });
+    replacement.push(block);
+    if (afterItems.length) replacement.push({ type: list.type, content: afterItems });
+    const lp = loc.listParent!;
+    const lpc = lp.content!;
+    lp.content = [...lpc.slice(0, loc.listIdx), ...replacement, ...lpc.slice(loc.listIdx + 1)];
     return;
   }
   loc.list.type = cmd.listType!;

@@ -4,7 +4,7 @@ import { Schema } from "prosemirror-model";
 
 export const groveSchema = new Schema({
   nodes: {
-    doc: { content: "block*" },
+    doc: { content: "block*", attrs: { metadata: { default: null } } },
     paragraph: {
       content: "inline*",
       group: "block",

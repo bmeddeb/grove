@@ -5,7 +5,7 @@ import { groveSchema } from "./schema.js";
 import { SCHEMA_NAME, SCHEMA_VERSION, type Envelope, type GNode, type Mark } from "./document.js";
 
 export function toPM(env: Envelope): PMNode {
-  return groveSchema.node("doc", null, (env.content.content ?? []).map(nodeToPM));
+  return groveSchema.node("doc", { metadata: env.metadata }, (env.content.content ?? []).map(nodeToPM));
 }
 
 function nodeToPM(n: GNode): PMNode {
@@ -25,7 +25,9 @@ function nodeToPM(n: GNode): PMNode {
 }
 
 export function fromPM(doc: PMNode): Envelope {
-  return { schema: SCHEMA_NAME, schemaVersion: SCHEMA_VERSION, content: nodeFromPM(doc) };
+  const env: Envelope = { schema: SCHEMA_NAME, schemaVersion: SCHEMA_VERSION, content: nodeFromPM(doc) };
+  if (doc.attrs.metadata != null) env.metadata = doc.attrs.metadata;
+  return env;
 }
 
 function nodeFromPM(n: PMNode): GNode {

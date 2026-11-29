@@ -146,7 +146,7 @@ TypeScript SDK (names provisional):
 ```ts
 const grove = createGrove({ schema: 'grove.document@1' });
 const doc = await grove.documents.open(documentId);
-await doc.commands.insertText({ target: { paragraphId, from: 0, to: 0 }, text: 'Hello' });
+await doc.commands.insertText({ target: { nodeId, from: 0, to: 0 }, text: 'Hello' });
 const snapshot = doc.toJSON();
 ```
 
@@ -156,7 +156,7 @@ Agent/headless path uses the same command contract without a visual editor. The 
 const doc = await grove.documents.load(snapshot);
 const result = await doc.commands.apply({
   type: 'document.replaceText',
-  target: { paragraphId, from: 0, to: 5 },
+  target: { nodeId, from: 0, to: 5 },
   text: 'Welcome',
 });
 ```
@@ -168,7 +168,7 @@ POST /v1/documents/{documentID}/commands
   "idempotencyKey": "run-42-step-3",
   "command": {
     "type": "document.replaceText",
-    "target": { "paragraphId": "p-7", "from": 0, "to": 5 },
+    "target": { "nodeId": "p-7", "from": 0, "to": 5 },
     "text": "Welcome"
   }
 }
@@ -188,6 +188,12 @@ POST   /v1/assets                                      # upload; attach via comm
 ```
 
 Command submission is intent-only: `baseRevision`, an idempotency key, and the command. The Go service executes it against the stored base snapshot and returns the accepted revision and content hash, or a typed stale-revision/validation/permission error. Clients never submit snapshots. List endpoints are cursor-paginated; permission-management endpoints are specified with Phase 3.
+
+**Versioned contract sources.** The examples above use the single `{ nodeId, from, to }` target shape defined in Phase 0. The authoritative, versioned references are:
+
+- Wire contract: the published OpenAPI 3.0 description served at `GET /v1/openapi.json` ([`core/service/openapi.go`](../../core/service/openapi.go)).
+- Document schema: `grove.document@1` ([`core/document/model.go`](../../core/document/model.go)); command semantics and the binding Go/TypeScript conformance corpus live in [`core/document/testdata/corpus.json`](../../core/document/testdata/corpus.json).
+- The standalone schema/command/error reference, content allowlists, and dependency-license review records called for by Phase 0 are tracked by GROVE-2, GROVE-3, GROVE-8, and GROVE-9; link them here as they land.
 
 ## 5. Risks and decisions to resolve before implementation
 

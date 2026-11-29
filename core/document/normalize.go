@@ -44,7 +44,10 @@ func normalizeInline(nodes []*Node) []*Node {
 		if len(out) > 0 {
 			last := out[len(out)-1]
 			if marksEqual(last.Marks, n.Marks) {
-				last.Text += n.Text
+				// Re-normalize the joined text: concatenating two NFC runs can
+				// compose across the boundary (e + U+0301 -> é), so hashing a
+				// split-run document must equal hashing the single-run form.
+				last.Text = NormalizeString(last.Text + n.Text)
 				continue
 			}
 		}

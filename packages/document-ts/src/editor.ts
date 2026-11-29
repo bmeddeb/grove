@@ -70,6 +70,18 @@ export class GroveEditor {
       this.view = new EditorView(opts.element, {
         state: this.state,
         dispatchTransaction: (tr) => this.dispatchNative(tr),
+        // Route native clipboard events through Grove's sanitizing paste handler
+        // instead of ProseMirror's default clipboard parsing, so the content
+        // allowlist (marks, safe link schemes, dropped scripts) governs Cmd/Ctrl+V.
+        handlePaste: (_view: EditorView, event: ClipboardEvent) => {
+          const data = event.clipboardData;
+          if (!data) return false;
+          const html = data.getData("text/html");
+          const text = data.getData("text/plain");
+          if (!html && !text) return false;
+          this.paste(html || null, text || null);
+          return true;
+        },
       });
     }
   }
@@ -92,10 +104,13 @@ export class GroveEditor {
     if (submitted) {
       this.env = submitted;
     } else {
-      this.env = fromPM(this.state.doc);
-      normalize(this.env);
+      const rebuilt = { ...this.env, content: fromPM(this.state.doc).content };
+      normalize(rebuilt);
+      this.env = rebuilt;
     }
-    if (!this.submitTransaction || tr.docChanged) {
+    // Only content changes trigger a save; selection-only transactions notify
+    // onSelection but never onChange.
+    if (tr.docChanged) {
       this.onChange?.(this.env, contentHash(this.env));
     }
     this.onSelection?.(this.state.selection);
@@ -130,6 +145,33 @@ export class GroveEditor {
       }
     }
     return null;
+  }
+
+  // selectionRangeTarget maps the current selection to a Grove code-point range
+  // within its block, for inline toolbar actions (bold/italic/code/link). Offsets
+  // count Unicode code points (so emoji count as one), matching the Grove core.
+  // A selection extending past the block is clamped to the block's text.
+  selectionRangeTarget(): { nodeId: string; from: number; to: number } | null {
+    const sel = this.state.selection;
+    const { $from } = sel;
+    let blockDepth = 0;
+    let nodeId = "";
+    for (let d = $from.depth; d > 0; d--) {
+      const node = $from.node(d);
+      if (node.type.name === "paragraph" || node.type.name === "heading") {
+        blockDepth = d;
+        nodeId = node.attrs.id;
+        break;
+      }
+    }
+    if (!blockDepth) return null;
+    const blockStart = $from.start(blockDepth);
+    const blockEnd = $from.end(blockDepth);
+    const fromPos = Math.max(sel.from, blockStart);
+    const toPos = Math.min(sel.to, blockEnd);
+    const from = Array.from(this.state.doc.textBetween(blockStart, fromPos, "")).length;
+    const to = Array.from(this.state.doc.textBetween(blockStart, toPos, "")).length;
+    return { nodeId, from, to };
   }
 
   // insertNodes inserts Grove inline/block nodes at the current selection.
