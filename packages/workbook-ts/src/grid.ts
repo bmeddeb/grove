@@ -151,7 +151,7 @@ export class GroveGrid {
   private menuCleanup?: () => void;
   private actionError?: HTMLElement;
   private addBtn?: HTMLElement;
-  private renaming: { sheetId: string; text: string; initial: string } | null = null;
+  private renaming: { sheetId: string; text: string; initial: string; opened: string } | null = null;
   private pendingRestore: (SelectionBeforeEdit & { hash: string }) | null = null;
   private readonly selectionBeforeEdits = new Map<string, SelectionBeforeEdit>();
 
@@ -849,10 +849,14 @@ export class GroveGrid {
   private startRename(sheetId: string): void {
     const s = findSheet(this.env, sheetId);
     if (!s) return;
-    this.renaming = { sheetId, text: s.name, initial: s.name };
+    this.renaming = { sheetId, text: s.name, initial: s.name, opened: s.name };
     this.refreshTabs();
     const input = this.tabs?.querySelector<HTMLInputElement>(".grove-grid-tab-rename");
     if (input) {
+      // The single-line field sanitizes the stored name (it strips CR/LF), so remember
+      // what it actually displays; an untouched confirmation must compare against that,
+      // not the trimmed stored name (GROVE-137).
+      this.renaming.opened = input.value;
       input.focus();
       input.setSelectionRange(input.value.length, input.value.length);
     }
@@ -860,13 +864,15 @@ export class GroveGrid {
 
   private commitRename(): void {
     if (!this.renaming) return;
-    const { sheetId, initial } = this.renaming;
+    const { sheetId, initial, opened } = this.renaming;
     const input = this.tabs?.querySelector<HTMLInputElement>(".grove-grid-tab-rename");
-    const name = (input?.value ?? this.renaming.text).trim();
+    const raw = input?.value ?? opened;
+    const name = raw.trim();
     const s = findSheet(this.env, sheetId);
-    // An untouched field (or one reverted to its opening value) submits nothing, so
-    // confirming it can never undo a peer's rename of the same sheet (GROVE-129).
-    if (!name || name === initial || !s) {
+    // An untouched field (or one reverted to what it displayed at open) submits nothing,
+    // so confirming it can never undo a peer's rename (GROVE-129) nor rewrite a stored
+    // name whose spaces or line breaks differ from the sanitized/trimmed input (GROVE-137).
+    if (!name || raw === opened || !s) {
       this.renaming = null;
       this.render();
       return;

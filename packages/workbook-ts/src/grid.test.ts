@@ -831,6 +831,68 @@ test("GROVE-129: a rejected rename keeps the draft and the error visible", () =>
   grid.destroy();
 });
 
+// GROVE-137: a stored name may legitimately carry leading/trailing spaces or embedded
+// line breaks (the API does not trim). The single-line rename field displays a sanitized
+// form, so confirming it untouched must submit nothing and preserve the stored name byte
+// for byte — comparing the trimmed input to the stored name used to rewrite it.
+test("GROVE-137: confirming an untouched rename preserves the stored name byte for byte", () => {
+  for (const stored of [" Q4 ", "A\nB", "A\r\nB"]) {
+    const { grid, cmds, el } = domGrid();
+    grid.renameSheet("s1", stored); // valid API-created name, not trimmed on store
+    assert.equal(grid.getSheet().name, stored);
+    const baseline = cmds.length;
+    const tab = el.querySelector<HTMLElement>('.grove-grid-tab[data-sheet-id="s1"]')!;
+    // Enter without typing.
+    tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    let input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    assert.equal(cmds.length, baseline, `Enter rewrote ${JSON.stringify(stored)}`);
+    assert.equal(grid.getSheet().name, stored);
+    assert.equal(el.querySelector(".grove-grid-tab-rename"), null);
+    // Blur without typing.
+    tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+    input.dispatchEvent(new Event("blur", { bubbles: true }));
+    assert.equal(cmds.length, baseline, `blur rewrote ${JSON.stringify(stored)}`);
+    assert.equal(grid.getSheet().name, stored);
+    grid.destroy();
+  }
+});
+
+// GROVE-137: intentional edits still use the trimming policy, and an edited draft still
+// conflicts with a peer rename instead of overwriting it.
+test("GROVE-137: intentional edits trim and edited drafts keep conflict handling", () => {
+  const { grid, cmds, el } = domGrid();
+  grid.renameSheet("s1", " Q4 ");
+  let baseline = cmds.length;
+  const tab = el.querySelector<HTMLElement>('.grove-grid-tab[data-sheet-id="s1"]')!;
+  // An intentional edit is trimmed before submission.
+  tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  let input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+  input.value = "  Q4  ";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds.length, baseline + 1);
+  assert.equal(cmds[cmds.length - 1].name, "Q4");
+  assert.equal(grid.getSheet().name, "Q4");
+  // An edited draft against a peer rename surfaces a conflict and submits nothing.
+  grid.renameSheet("s1", " Q4 ");
+  baseline = cmds.length;
+  tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+  const peer = structuredClone(grid.getEnvelope());
+  peer.content.sheets[0].name = "Peer";
+  grid.adoptSnapshot(peer);
+  input.value = "Mine";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds.length, baseline);
+  assert.ok(el.querySelector(".grove-grid-tab-rename")); // draft kept
+  assert.ok(el.querySelector(".grove-grid-actionerror")); // conflict visible
+  assert.equal(grid.getSheet().name, "Peer");
+  grid.destroy();
+});
+
 // GROVE-130: a discarded optimistic structural edit restores the confirmed selection
 // and republishes presence.
 test("GROVE-130: a discarded structural edit restores the confirmed selection", () => {
