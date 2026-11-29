@@ -23,6 +23,9 @@ type (
 		name string
 		args []node
 	}
+	// refError is a reference deleted by a structural row/column edit. It renders as
+	// the literal "#REF!" and evaluates to the #REF! cell error.
+	refError struct{}
 )
 
 type node interface{}
@@ -35,6 +38,7 @@ const (
 	tCell
 	tIdent
 	tOp
+	tRefErr
 )
 
 type token struct {
@@ -108,6 +112,13 @@ func lexFormula(s string) ([]token, error) {
 			} else {
 				toks = append(toks, token{kind: tOp, text: string(ch)})
 				i++
+			}
+		case ch == '#':
+			if strings.HasPrefix(s[i:], "#REF!") {
+				toks = append(toks, token{kind: tRefErr, text: "#REF!"})
+				i += len("#REF!")
+			} else {
+				return nil, fmt.Errorf("unexpected character %q", string(ch))
 			}
 		default:
 			return nil, fmt.Errorf("unexpected character %q", string(ch))
@@ -203,6 +214,9 @@ func (p *parser) parseUnary() (node, error) {
 func (p *parser) parsePrimary() (node, error) {
 	t := p.cur()
 	switch t.kind {
+	case tRefErr:
+		p.next()
+		return refError{}, nil
 	case tNumber:
 		p.next()
 		return numberLit{v: t.num}, nil

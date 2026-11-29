@@ -133,6 +133,7 @@ func shiftRows(e *Envelope, cmd Command, insert bool) error {
 				c.Row += t.Count
 			}
 		}
+		rewriteFormulas(s, "row", t.Row, t.Count, true)
 		return nil
 	}
 	kept := s.Cells[:0]
@@ -148,6 +149,7 @@ func shiftRows(e *Envelope, cmd Command, insert bool) error {
 		}
 	}
 	s.Cells = kept
+	rewriteFormulas(s, "row", t.Row, t.Count, false)
 	return nil
 }
 
@@ -171,6 +173,7 @@ func shiftCols(e *Envelope, cmd Command, insert bool) error {
 				c.Col += t.Count
 			}
 		}
+		rewriteFormulas(s, "col", t.Col, t.Count, true)
 		return nil
 	}
 	kept := s.Cells[:0]
@@ -186,6 +189,7 @@ func shiftCols(e *Envelope, cmd Command, insert bool) error {
 		}
 	}
 	s.Cells = kept
+	rewriteFormulas(s, "col", t.Col, t.Count, false)
 	return nil
 }
 

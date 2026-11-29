@@ -2817,6 +2817,830 @@
         },
         "hash": "0b6494ade24062aba235c8d5ed4bd0b208db806fc597436d585d3cca6b1d5d79"
       }
+    },
+    {
+      "name": "formula bare range is value error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 1
+                },
+                {
+                  "row": 1,
+                  "col": 0,
+                  "value": 2
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "col": 1
+        },
+        "value": "=A1:A2"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 1
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=A1:A2"
+                  },
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "a9338f33479f342cc81234ae71beb5f4a17f8152c64d450b1105f28c45cf26b1"
+      }
+    },
+    {
+      "name": "formula IF range branch is value error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 1
+                },
+                {
+                  "row": 1,
+                  "col": 0,
+                  "value": 2
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "col": 1
+        },
+        "value": "=IF(1\u003e0,A1:A2,0)"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 1
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=IF(1\u003e0,A1:A2,0)"
+                  },
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "7f1fcb7dcd9eb79d8ff0a798bd8c0dc49600dcb5d90f0cdff5ade2df6d445513"
+      }
+    },
+    {
+      "name": "formula non-finite is num error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 1e+308
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "col": 1
+        },
+        "value": "=A1*A1"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 1e+308
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#NUM!",
+                    "formula": "=A1*A1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "7bcc276490ec0c503bdbab4e2fb12e5d11d0b25567e5d73402fd236887070087"
+      }
+    },
+    {
+      "name": "formula error cell stays editable",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 1
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": "#VALUE!",
+                  "formula": "=A1:A2"
+                },
+                {
+                  "row": 1,
+                  "col": 0,
+                  "value": 2
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.clearCell",
+        "target": {
+          "sheetId": "s1",
+          "col": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 1
+                  },
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "86a8ea72778662a5a5c98063e31ec2d8d4588150b868797b6e2c092038aa6eaa"
+      }
+    },
+    {
+      "name": "formula oversized range rejected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "col": 1
+        },
+        "value": "=SUM(A1:A2000000)"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=SUM(A1:A2000000)"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "406107d78e78ba6ea9bb02b7bc4bc8cc4cafb5ab1ffe688f77e87c989b7bc39e"
+      }
+    },
+    {
+      "name": "formula huge 2D range rejected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "col": 1
+        },
+        "value": "=SUM(A1:XFD1048576)"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=SUM(A1:XFD1048576)"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "acfc2d4881feec0a312c4c4a55d3b1a456e91a1c151e464edab44dbfa68aaebc"
+      }
+    },
+    {
+      "name": "formula follows inserted row",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 7
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1+1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1",
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": 7
+                  },
+                  {
+                    "row": 1,
+                    "col": 1,
+                    "value": 8,
+                    "formula": "=(A2+1)"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "246b13860363d895cc4d1da17cbf698828af0e78dcd5ee21a0f493ad2491b271"
+      }
+    },
+    {
+      "name": "formula deleted reference is ref error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 7
+                },
+                {
+                  "row": 1,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1+1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.deleteRows",
+        "target": {
+          "sheetId": "s1",
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#REF!",
+                    "formula": "=(#REF!+1)"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "7c75b75c79f53313d76f42b8ea8e28d388f95038f79dbb9c91587e9f99cffc7d"
+      }
+    },
+    {
+      "name": "formula follows inserted column",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 7
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1+1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertCols",
+        "target": {
+          "sheetId": "s1",
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 7
+                  },
+                  {
+                    "row": 0,
+                    "col": 2,
+                    "value": 8,
+                    "formula": "=(B1+1)"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "56f77ef622ee4d7b6e604305d7cdeede1595c391bca16f891f574b4cac54a30f"
+      }
+    },
+    {
+      "name": "formula range follows inserted row",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 1
+                },
+                {
+                  "row": 1,
+                  "col": 0,
+                  "value": 2
+                },
+                {
+                  "row": 2,
+                  "col": 0,
+                  "value": 3
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=SUM(A1:A3)"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1",
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": 1
+                  },
+                  {
+                    "row": 1,
+                    "col": 1,
+                    "value": 6,
+                    "formula": "=SUM(A2:A4)"
+                  },
+                  {
+                    "row": 2,
+                    "col": 0,
+                    "value": 2
+                  },
+                  {
+                    "row": 3,
+                    "col": 0,
+                    "value": 3
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "4ce7f7ec261d885f88afd06fe4ae473786a48d45704d8bd8cc32efcd664917a9"
+      }
+    },
+    {
+      "name": "formula range shrinks on deleted row",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 1
+                },
+                {
+                  "row": 1,
+                  "col": 0,
+                  "value": 2
+                },
+                {
+                  "row": 2,
+                  "col": 0,
+                  "value": 3
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=SUM(A1:A3)"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.deleteRows",
+        "target": {
+          "sheetId": "s1",
+          "row": 1,
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 1
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 4,
+                    "formula": "=SUM(A1:A2)"
+                  },
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": 3
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "d86c5cfcaf28f4d0d7eae47d738de187f8dd8bbad16125890007bcf6aa37e9e6"
+      }
+    },
+    {
+      "name": "formula deleted column reference is ref error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 7
+                },
+                {
+                  "row": 0,
+                  "col": 2,
+                  "value": null,
+                  "formula": "=A1+1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.deleteCols",
+        "target": {
+          "sheetId": "s1",
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#REF!",
+                    "formula": "=(#REF!+1)"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "7c75b75c79f53313d76f42b8ea8e28d388f95038f79dbb9c91587e9f99cffc7d"
+      }
+    },
+    {
+      "name": "formula masked cycle detected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setRange",
+        "target": {
+          "sheetId": "s1",
+          "toCol": 2
+        },
+        "values": [
+          [
+            "=B1+C1",
+            "=1/0",
+            "=A1"
+          ]
+        ]
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "#CYCLE!",
+                    "formula": "=B1+C1"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#DIV/0!",
+                    "formula": "=1/0"
+                  },
+                  {
+                    "row": 0,
+                    "col": 2,
+                    "value": "#CYCLE!",
+                    "formula": "=A1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "1f4df52cfa1d1466654c982da734b49949c9345f50b3c4588c9fde4e3dec5dda"
+      }
     }
   ]
 }

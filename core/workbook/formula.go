@@ -1,6 +1,8 @@
 package workbook
 
 import (
+	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -17,6 +19,7 @@ const (
 	errRef   formulaError = "#REF!"
 	errValue formulaError = "#VALUE!"
 	errName  formulaError = "#NAME?"
+	errNum   formulaError = "#NUM!"
 )
 
 func (e formulaError) Error() string { return string(e) }
@@ -24,6 +27,31 @@ func (e formulaError) Error() string { return string(e) }
 func isFormulaError(v any) bool {
 	_, ok := v.(formulaError)
 	return ok
+}
+
+func isCycleError(v any) bool {
+	fe, ok := v.(formulaError)
+	return ok && fe == errCycle
+}
+
+// sanitizeResult coerces a raw evaluation result into the scalar cell-value
+// contract. A range-valued result (a bare =A1:A2 or an IF branch returning a range)
+// becomes #VALUE!, and a non-finite arithmetic result (overflow/NaN) becomes #NUM!,
+// so an accepted snapshot always validates, hashes, round-trips, and stays editable.
+func sanitizeResult(v any) any {
+	switch x := v.(type) {
+	case formulaError:
+		return x
+	case []any:
+		return errValue
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return errNum
+		}
+		return x
+	default:
+		return v
+	}
 }
 
 // IsFormula reports whether a cell value string is a formula literal (begins with
@@ -100,13 +128,17 @@ func recalcSheet(s *Sheet) {
 		if err != nil {
 			result = errRef
 		} else {
-			result = evalNode(ast, func(row, col int) any {
-				ref := cells[cellKey{row, col}]
-				if ref == nil {
-					return nil // empty cell
-				}
-				return evalCell(ref)
-			})
+			ctx := &evalCtx{
+				budget: maxRangeCells,
+				resolve: func(row, col int) any {
+					ref := cells[cellKey{row, col}]
+					if ref == nil {
+						return nil // empty cell
+					}
+					return evalCell(ref)
+				},
+			}
+			result = sanitizeResult(evalNode(ast, ctx))
 		}
 		visiting[k] = false
 		memo[k] = result
@@ -137,6 +169,14 @@ func toNumber(v any) (float64, formulaError) {
 		return x, ""
 	case int:
 		return float64(x), ""
+	case int64:
+		return float64(x), ""
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil {
+			return 0, errValue
+		}
+		return f, ""
 	case bool:
 		if x {
 			return 1, ""
@@ -161,6 +201,14 @@ func numericOnly(v any) (float64, bool) {
 		return x, true
 	case int:
 		return float64(x), true
+	case int64:
+		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return f, true
 	default:
 		return 0, false
 	}

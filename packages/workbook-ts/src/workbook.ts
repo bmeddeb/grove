@@ -5,7 +5,7 @@
 // schema; it is never forced into the document node tree.
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { isFormula, parseFormula, recalculate } from "./formula.js";
+import { isFormula, parseFormula, recalculate, rewriteFormulas } from "./formula.js";
 
 export const SCHEMA_NAME = "grove.workbook";
 export const SCHEMA_VERSION = 1;
@@ -402,6 +402,7 @@ function shiftRows(e: Envelope, cmd: Command, insert: boolean): void {
   const s = requireSheet(e, t.sheetId);
   if (insert) {
     for (const c of s.cells) if (c.row >= row) c.row += count;
+    rewriteFormulas(s, "row", row, count, true);
     return;
   }
   const kept: Cell[] = [];
@@ -411,6 +412,7 @@ function shiftRows(e: Envelope, cmd: Command, insert: boolean): void {
     kept.push(c);
   }
   s.cells = kept;
+  rewriteFormulas(s, "row", row, count, false);
 }
 
 function shiftCols(e: Envelope, cmd: Command, insert: boolean): void {
@@ -422,6 +424,7 @@ function shiftCols(e: Envelope, cmd: Command, insert: boolean): void {
   const s = requireSheet(e, t.sheetId);
   if (insert) {
     for (const c of s.cells) if (c.col >= col) c.col += count;
+    rewriteFormulas(s, "col", col, count, true);
     return;
   }
   const kept: Cell[] = [];
@@ -431,6 +434,7 @@ function shiftCols(e: Envelope, cmd: Command, insert: boolean): void {
     kept.push(c);
   }
   s.cells = kept;
+  rewriteFormulas(s, "col", col, count, false);
 }
 
 function addSheet(e: Envelope, cmd: Command): void {

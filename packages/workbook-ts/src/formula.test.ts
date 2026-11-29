@@ -92,3 +92,72 @@ test("formula invalid syntax rejected", () => {
     );
   }
 });
+
+// GROVE-97: range-valued and non-finite results stay within the scalar contract and
+// the snapshot remains editable.
+test("formula scalar contract and editability", () => {
+  const base = newEnvelope();
+  base.content.sheets[0].cells = [
+    { row: 0, col: 0, value: 1 },
+    { row: 1, col: 0, value: 2 },
+  ];
+  for (const f of ["=A1:A2", "=IF(1>0,A1:A2,0)"]) {
+    const out = apply(base, { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 1 }, value: f });
+    assert.equal(out.content.sheets[0].cells.find((c) => c.col === 1)!.value, "#VALUE!", f);
+    apply(out, { type: "workbook.clearCell", target: { sheetId: "s1", row: 0, col: 1 } });
+  }
+  const big = newEnvelope();
+  big.content.sheets[0].cells = [{ row: 0, col: 0, value: 1e308 }];
+  const out = apply(big, { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 1 }, value: "=A1*A1" });
+  assert.equal(out.content.sheets[0].cells.find((c) => c.col === 1)!.value, "#NUM!");
+});
+
+// GROVE-98: oversized ranges rejected before iteration; cumulative budget bounded.
+test("formula oversized and cumulative ranges", () => {
+  for (const f of ["=SUM(A1:A2000000)", "=SUM(A1:XFD1048576)"]) {
+    const out = apply(newEnvelope(), { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 1 }, value: f });
+    assert.equal(out.content.sheets[0].cells[0].value, "#VALUE!", f);
+  }
+  const out = apply(newEnvelope(), {
+    type: "workbook.setCell",
+    target: { sheetId: "s1", row: 0, col: 1 },
+    value: "=SUM(A1:A600000)+SUM(A1:A600000)",
+  });
+  assert.equal(out.content.sheets[0].cells[0].value, "#VALUE!");
+});
+
+// GROVE-99: structural edits keep formulas attached to surviving references.
+test("formula shifts with structural edits", () => {
+  const base = newEnvelope();
+  base.content.sheets[0].cells = [
+    { row: 0, col: 0, value: 7 },
+    { row: 0, col: 1, value: null, formula: "=A1+1" },
+  ];
+  const ins = apply(base, { type: "workbook.insertRows", target: { sheetId: "s1", row: 0, count: 1 } });
+  const b2 = ins.content.sheets[0].cells.find((c) => c.row === 1 && c.col === 1)!;
+  assert.equal(b2.value, 8);
+  assert.equal(b2.formula, "=(A2+1)");
+
+  const del = newEnvelope();
+  del.content.sheets[0].cells = [
+    { row: 0, col: 0, value: 7 },
+    { row: 1, col: 1, value: null, formula: "=A1+1" },
+  ];
+  const out = apply(del, { type: "workbook.deleteRows", target: { sheetId: "s1", row: 0, count: 1 } });
+  const b1 = out.content.sheets[0].cells.find((c) => c.row === 0 && c.col === 1)!;
+  assert.equal(b1.value, "#REF!");
+  assert.equal(b1.formula, "=(#REF!+1)");
+});
+
+// GROVE-101: a cycle on one operand is detected despite an error on the other.
+test("formula masked cycle", () => {
+  const out = apply(newEnvelope(), {
+    type: "workbook.setRange",
+    target: { sheetId: "s1", row: 0, col: 0, toRow: 0, toCol: 2 },
+    values: [["=B1+C1", "=1/0", "=A1"]],
+  });
+  const cells = out.content.sheets[0].cells;
+  assert.equal(cells.find((c) => c.col === 0)!.value, "#CYCLE!");
+  assert.equal(cells.find((c) => c.col === 1)!.value, "#DIV/0!");
+  assert.equal(cells.find((c) => c.col === 2)!.value, "#CYCLE!");
+});

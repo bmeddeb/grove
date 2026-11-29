@@ -13,11 +13,24 @@ const CYCLE = () => new FormulaError("#CYCLE!");
 const REF = () => new FormulaError("#REF!");
 const VALUE = () => new FormulaError("#VALUE!");
 const NAME = () => new FormulaError("#NAME?");
+const NUM = () => new FormulaError("#NUM!");
 const isFE = (v: any): v is FormulaError => v instanceof FormulaError;
+const isCycle = (v: any): boolean => isFE(v) && v.token === "#CYCLE!";
 
 export const isFormula = (s: string): boolean => s.startsWith("=");
 
 const MAX_RANGE_CELLS = 1 << 20;
+
+// sanitizeResult coerces a raw evaluation result into the scalar cell-value contract:
+// a range-valued result becomes #VALUE! and a non-finite arithmetic result becomes
+// #NUM!, so an accepted snapshot always validates, hashes, round-trips, and stays
+// editable. Mirrors core/workbook sanitizeResult.
+function sanitizeResult(v: any): any {
+  if (isFE(v)) return v;
+  if (Array.isArray(v)) return VALUE();
+  if (typeof v === "number" && !Number.isFinite(v)) return NUM();
+  return v;
+}
 
 // parseA1 converts an A1 reference (column letters + 1-based row) to zero-based
 // (row, col), or null when malformed.
@@ -36,6 +49,18 @@ export function parseA1(ref: string): { row: number; col: number } | null {
   return { row: r - 1, col: c - 1 };
 }
 
+// colName renders a zero-based column index as A1-style letters (0->A, 25->Z, 26->AA).
+export function colName(col: number): string {
+  let n = col + 1;
+  let s = "";
+  while (n > 0) {
+    n--;
+    s = String.fromCharCode(65 + (n % 26)) + s;
+    n = Math.floor(n / 26);
+  }
+  return s;
+}
+
 // ---- AST ----
 
 type Node =
@@ -44,9 +69,10 @@ type Node =
   | { kind: "range"; r1: number; c1: number; r2: number; c2: number }
   | { kind: "unary"; op: string; x: Node }
   | { kind: "binary"; op: string; l: Node; r: Node }
-  | { kind: "call"; name: string; args: Node[] };
+  | { kind: "call"; name: string; args: Node[] }
+  | { kind: "referr" };
 
-type TokKind = "eof" | "number" | "cell" | "ident" | "op";
+type TokKind = "eof" | "number" | "cell" | "ident" | "op" | "referr";
 interface Token {
   kind: TokKind;
   text: string;
@@ -102,6 +128,13 @@ function lexFormula(s: string): Token[] {
       } else {
         toks.push({ kind: "op", text: ch, num: 0 });
         i++;
+      }
+    } else if (ch === "#") {
+      if (s.startsWith("#REF!", i)) {
+        toks.push({ kind: "referr", text: "#REF!", num: 0 });
+        i += "#REF!".length;
+      } else {
+        throw new Error(`unexpected character "${ch}"`);
       }
     } else {
       throw new Error(`unexpected character "${ch}"`);
@@ -166,6 +199,10 @@ class Parser {
   }
   parsePrimary(): Node {
     const t = this.cur();
+    if (t.kind === "referr") {
+      this.next();
+      return { kind: "referr" };
+    }
     if (t.kind === "number") {
       this.next();
       return { kind: "num", v: t.num };
@@ -247,11 +284,15 @@ function recalcSheet(s: Sheet): void {
       memo.set(k, result);
       return result;
     }
-    result = evalNode(ast, (row, col) => {
-      const ref = cells.get(`${row},${col}`);
-      if (!ref) return null;
-      return evalCell(ref);
-    });
+    const ctx: EvalCtx = {
+      budget: MAX_RANGE_CELLS,
+      resolve: (row, col) => {
+        const ref = cells.get(`${row},${col}`);
+        if (!ref) return null;
+        return evalCell(ref);
+      },
+    };
+    result = sanitizeResult(evalNode(ast, ctx));
     visiting.delete(k);
     memo.set(k, result);
     return result;
@@ -266,12 +307,21 @@ function recalcSheet(s: Sheet): void {
 
 type Resolve = (row: number, col: number) => any;
 
-function evalNode(n: Node, resolve: Resolve): any {
+// EvalCtx carries the resolver and a remaining range-cell budget that bounds the
+// cumulative cells expanded across all ranges in one formula.
+interface EvalCtx {
+  resolve: Resolve;
+  budget: number;
+}
+
+function evalNode(n: Node, ctx: EvalCtx): any {
   switch (n.kind) {
     case "num":
       return n.v;
     case "cell":
-      return resolve(n.row, n.col);
+      return ctx.resolve(n.row, n.col);
+    case "referr":
+      return REF();
     case "range": {
       let r1 = n.r1;
       let r2 = n.r2;
@@ -279,13 +329,22 @@ function evalNode(n: Node, resolve: Resolve): any {
       let c2 = n.c2;
       if (r1 > r2) [r1, r2] = [r2, r1];
       if (c1 > c2) [c1, c2] = [c2, c1];
-      if ((r2 - r1 + 1) * (c2 - c1 + 1) > MAX_RANGE_CELLS) return VALUE();
+      // Overflow-safe span check: compare against the limit by division before any
+      // multiplication, iteration, or allocation.
+      const rows = r2 - r1 + 1;
+      const cols = c2 - c1 + 1;
+      if (rows < 1 || cols < 1) return VALUE();
+      if (rows > MAX_RANGE_CELLS || cols > MAX_RANGE_CELLS || rows > Math.floor(MAX_RANGE_CELLS / cols))
+        return VALUE();
+      const cost = rows * cols; // safe: <= MAX_RANGE_CELLS after the guard
+      if (ctx.budget < cost) return VALUE();
+      ctx.budget -= cost;
       const out: any[] = [];
-      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) out.push(resolve(r, c));
+      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) out.push(ctx.resolve(r, c));
       return out;
     }
     case "unary": {
-      const v = evalNode(n.x, resolve);
+      const v = evalNode(n.x, ctx);
       if (isFE(v)) return v;
       if (Array.isArray(v)) return VALUE();
       const [f, fe] = toNumber(v);
@@ -293,16 +352,19 @@ function evalNode(n: Node, resolve: Resolve): any {
       return n.op === "-" ? -f : f;
     }
     case "binary":
-      return evalBinary(n, resolve);
+      return evalBinary(n, ctx);
     case "call":
-      return evalCall(n, resolve);
+      return evalCall(n, ctx);
   }
 }
 
-function evalBinary(n: { op: string; l: Node; r: Node }, resolve: Resolve): any {
-  const l = evalNode(n.l, resolve);
+function evalBinary(n: { op: string; l: Node; r: Node }, ctx: EvalCtx): any {
+  // Evaluate both operands even when the left errors so a circular reference on the
+  // right is still discovered (#CYCLE!) rather than masked. IF stays lazy.
+  const l = evalNode(n.l, ctx);
+  const r = evalNode(n.r, ctx);
+  if (isCycle(l) || isCycle(r)) return CYCLE();
   if (isFE(l)) return l;
-  const r = evalNode(n.r, resolve);
   if (isFE(r)) return r;
   if (Array.isArray(l) || Array.isArray(r)) return VALUE();
   if (isComparison(n.op)) return evalComparison(n.op, l, r);
@@ -361,39 +423,39 @@ function equalValues(l: any, r: any): boolean {
   return false;
 }
 
-function evalCall(n: { name: string; args: Node[] }, resolve: Resolve): any {
+function evalCall(n: { name: string; args: Node[] }, ctx: EvalCtx): any {
   switch (n.name) {
     case "IF": {
       if (n.args.length !== 3) return VALUE();
-      const cond = evalNode(n.args[0], resolve);
+      const cond = evalNode(n.args[0], ctx);
       if (isFE(cond)) return cond;
       if (Array.isArray(cond)) return VALUE();
       const [truthy, fe] = toBool(cond);
       if (fe) return fe;
-      return evalNode(n.args[truthy ? 1 : 2], resolve);
+      return evalNode(n.args[truthy ? 1 : 2], ctx);
     }
     case "SUM":
     case "AVERAGE":
     case "MIN":
     case "MAX":
     case "COUNT": {
-      const [vals, fe] = flattenArgs(n.args, resolve);
+      const [vals, fe] = flattenArgs(n.args, ctx);
       if (fe) return fe;
       return aggregate(n.name, vals);
     }
     case "ABS": {
       if (n.args.length !== 1) return VALUE();
-      const [f, fe] = scalarArg(n.args[0], resolve);
+      const [f, fe] = scalarArg(n.args[0], ctx);
       if (fe) return fe;
       return Math.abs(f);
     }
     case "ROUND": {
       if (n.args.length < 1 || n.args.length > 2) return VALUE();
-      const [f, fe] = scalarArg(n.args[0], resolve);
+      const [f, fe] = scalarArg(n.args[0], ctx);
       if (fe) return fe;
       let digits = 0;
       if (n.args.length === 2) {
-        const [d, de] = scalarArg(n.args[1], resolve);
+        const [d, de] = scalarArg(n.args[1], ctx);
         if (de) return de;
         digits = Math.trunc(d);
       }
@@ -404,10 +466,10 @@ function evalCall(n: { name: string; args: Node[] }, resolve: Resolve): any {
   }
 }
 
-function flattenArgs(args: Node[], resolve: Resolve): [any[], FormulaError | null] {
+function flattenArgs(args: Node[], ctx: EvalCtx): [any[], FormulaError | null] {
   const vals: any[] = [];
   for (const a of args) {
-    const v = evalNode(a, resolve);
+    const v = evalNode(a, ctx);
     if (isFE(v)) return [[], v];
     if (Array.isArray(v)) {
       for (const rv of v) {
@@ -421,8 +483,8 @@ function flattenArgs(args: Node[], resolve: Resolve): [any[], FormulaError | nul
   return [vals, null];
 }
 
-function scalarArg(n: Node, resolve: Resolve): [number, FormulaError | null] {
-  const v = evalNode(n, resolve);
+function scalarArg(n: Node, ctx: EvalCtx): [number, FormulaError | null] {
+  const v = evalNode(n, ctx);
   if (isFE(v)) return [0, v];
   if (Array.isArray(v)) return [0, VALUE()];
   return toNumber(v);
@@ -499,4 +561,129 @@ function roundHalfAway(f: number, digits: number): number {
   const shift = Math.pow(10, digits);
   if (f < 0) return -Math.floor(-f * shift + 0.5) / shift;
   return Math.floor(f * shift + 0.5) / shift;
+}
+
+// ---- structural reference shifting (GROVE-99) ----
+
+// formatNumberPlain renders a number as a shortest round-trip decimal without
+// exponent notation, matching Go strconv.FormatFloat(v, 'f', -1, 64).
+function formatNumberPlain(v: number): string {
+  const s = String(v);
+  if (!s.includes("e") && !s.includes("E")) return s;
+  const neg = s.startsWith("-");
+  const body = neg ? s.slice(1) : s;
+  const [mant, expStr] = body.split(/e/i);
+  const exp = parseInt(expStr, 10);
+  const digits = mant.replace(".", "");
+  let point = mant.indexOf(".");
+  if (point === -1) point = mant.length;
+  point += exp;
+  let out: string;
+  if (point <= 0) out = "0." + "0".repeat(-point) + digits;
+  else if (point >= digits.length) out = digits + "0".repeat(point - digits.length);
+  else out = digits.slice(0, point) + "." + digits.slice(point);
+  return (neg ? "-" : "") + out;
+}
+
+// renderNode serializes an AST back to formula text (without the leading "=").
+// Binary subexpressions are always parenthesized so the result reparses to the same
+// tree regardless of precedence. Mirrors core/workbook renderNode.
+function renderNode(n: Node): string {
+  switch (n.kind) {
+    case "num":
+      return formatNumberPlain(n.v);
+    case "cell":
+      return colName(n.col) + String(n.row + 1);
+    case "range":
+      return colName(n.c1) + String(n.r1 + 1) + ":" + colName(n.c2) + String(n.r2 + 1);
+    case "referr":
+      return "#REF!";
+    case "unary":
+      return n.op + renderNode(n.x);
+    case "binary":
+      return "(" + renderNode(n.l) + n.op + renderNode(n.r) + ")";
+    case "call":
+      return n.name + "(" + n.args.map(renderNode).join(",") + ")";
+  }
+}
+
+// shiftFormula rewrites a formula's references to follow a structural row/column
+// insert/delete. A reference into a deleted band becomes #REF!.
+export function shiftFormula(formula: string, axis: "row" | "col", index: number, count: number, insert: boolean): string {
+  let ast: Node;
+  try {
+    ast = parseFormula(formula);
+  } catch {
+    return formula;
+  }
+  return "=" + renderNode(shiftNode(ast, axis, index, count, insert));
+}
+
+function shiftNode(n: Node, axis: "row" | "col", index: number, count: number, insert: boolean): Node {
+  switch (n.kind) {
+    case "cell": {
+      if (axis === "row") {
+        const [nr, del] = mapCoord(n.row, index, count, insert);
+        return del ? { kind: "referr" } : { kind: "cell", row: nr, col: n.col };
+      }
+      const [nc, del] = mapCoord(n.col, index, count, insert);
+      return del ? { kind: "referr" } : { kind: "cell", row: n.row, col: nc };
+    }
+    case "range": {
+      let r1 = n.r1;
+      let c1 = n.c1;
+      let r2 = n.r2;
+      let c2 = n.c2;
+      if (r1 > r2) [r1, r2] = [r2, r1];
+      if (c1 > c2) [c1, c2] = [c2, c1];
+      if (axis === "row") {
+        const [nr1, nr2, del] = mapRange(r1, r2, index, count, insert);
+        return del ? { kind: "referr" } : { kind: "range", r1: nr1, c1, r2: nr2, c2 };
+      }
+      const [nc1, nc2, del] = mapRange(c1, c2, index, count, insert);
+      return del ? { kind: "referr" } : { kind: "range", r1, c1: nc1, r2, c2: nc2 };
+    }
+    case "unary":
+      return { kind: "unary", op: n.op, x: shiftNode(n.x, axis, index, count, insert) };
+    case "binary":
+      return {
+        kind: "binary",
+        op: n.op,
+        l: shiftNode(n.l, axis, index, count, insert),
+        r: shiftNode(n.r, axis, index, count, insert),
+      };
+    case "call":
+      return { kind: "call", name: n.name, args: n.args.map((a) => shiftNode(a, axis, index, count, insert)) };
+    default:
+      return n;
+  }
+}
+
+function mapCoord(v: number, index: number, count: number, insert: boolean): [number, boolean] {
+  if (insert) return v >= index ? [v + count, false] : [v, false];
+  if (v < index) return [v, false];
+  if (v < index + count) return [index, true];
+  return [v - count, false];
+}
+
+function mapRange(a: number, b: number, index: number, count: number, insert: boolean): [number, number, boolean] {
+  if (insert) {
+    const na = a >= index ? a + count : a;
+    const nb = b >= index ? b + count : b;
+    return [na, nb, false];
+  }
+  let na = a;
+  if (a >= index) na = a < index + count ? index : a - count;
+  let nb = b;
+  if (b >= index) nb = b < index + count ? index - 1 : b - count;
+  if (na > nb) return [0, 0, true];
+  return [na, nb, false];
+}
+
+// rewriteFormulas shifts every formula cell's references in a sheet after a
+// structural row/column edit. Mirrors core/workbook rewriteFormulas.
+export function rewriteFormulas(s: Sheet, axis: "row" | "col", index: number, count: number, insert: boolean): void {
+  for (const c of s.cells ?? []) {
+    if (c.formula) c.formula = shiftFormula(c.formula, axis, index, count, insert);
+  }
 }

@@ -6,17 +6,29 @@ import (
 )
 
 // maxRangeCells bounds a single range reference so a malformed or hostile formula
-// cannot force unbounded evaluation.
+// cannot force unbounded evaluation. It also caps the cumulative range work of one
+// formula cell (see evalCtx.budget).
 const maxRangeCells = 1 << 20
 
-// evalNode evaluates an AST node. resolve returns the current value of a same-sheet
-// cell (nil for an empty cell). A range node yields []any; errors yield formulaError.
-func evalNode(n node, resolve func(row, col int) any) any {
+// evalCtx carries the cell resolver and a remaining range-cell budget through an
+// evaluation. The budget bounds the total number of cells expanded across all range
+// references in a single formula, so many large ranges cannot force unbounded work.
+type evalCtx struct {
+	resolve func(row, col int) any
+	budget  int
+}
+
+// evalNode evaluates an AST node. ctx.resolve returns the current value of a
+// same-sheet cell (nil for an empty cell). A range node yields []any; errors yield
+// formulaError.
+func evalNode(n node, ctx *evalCtx) any {
 	switch x := n.(type) {
 	case numberLit:
 		return x.v
 	case cellRef:
-		return resolve(x.row, x.col)
+		return ctx.resolve(x.row, x.col)
+	case refError:
+		return errRef
 	case rangeRef:
 		r1, r2 := x.r1, x.r2
 		c1, c2 := x.c1, x.c2
@@ -26,18 +38,30 @@ func evalNode(n node, resolve func(row, col int) any) any {
 		if c1 > c2 {
 			c1, c2 = c2, c1
 		}
-		if (r2-r1+1)*(c2-c1+1) > maxRangeCells {
+		// Overflow-safe span check: compute spans in int64 and compare against the
+		// limit by division before any multiplication, iteration, or allocation.
+		rows := int64(r2) - int64(r1) + 1
+		cols := int64(c2) - int64(c1) + 1
+		if rows < 1 || cols < 1 {
 			return errValue
 		}
-		var out []any
+		if rows > maxRangeCells || cols > maxRangeCells || rows > int64(maxRangeCells)/cols {
+			return errValue
+		}
+		cost := int(rows * cols) // safe: rows*cols <= maxRangeCells after the guard
+		if ctx.budget < cost {
+			return errValue
+		}
+		ctx.budget -= cost
+		out := make([]any, 0, cost)
 		for r := r1; r <= r2; r++ {
 			for c := c1; c <= c2; c++ {
-				out = append(out, resolve(r, c))
+				out = append(out, ctx.resolve(r, c))
 			}
 		}
 		return out
 	case unaryExpr:
-		v := evalNode(x.x, resolve)
+		v := evalNode(x.x, ctx)
 		if fe, ok := v.(formulaError); ok {
 			return fe
 		}
@@ -53,20 +77,26 @@ func evalNode(n node, resolve func(row, col int) any) any {
 		}
 		return f
 	case binaryExpr:
-		return evalBinary(x, resolve)
+		return evalBinary(x, ctx)
 	case callExpr:
-		return evalCall(x, resolve)
+		return evalCall(x, ctx)
 	default:
 		return errValue
 	}
 }
 
-func evalBinary(x binaryExpr, resolve func(row, col int) any) any {
-	l := evalNode(x.l, resolve)
+func evalBinary(x binaryExpr, ctx *evalCtx) any {
+	// Evaluate both operands even when the left errors: a circular reference on the
+	// right must still be discovered (and reported as #CYCLE!) rather than masked by
+	// an unrelated error on the left. IF stays lazy (see evalCall).
+	l := evalNode(x.l, ctx)
+	r := evalNode(x.r, ctx)
+	if isCycleError(l) || isCycleError(r) {
+		return errCycle
+	}
 	if fe, ok := l.(formulaError); ok {
 		return fe
 	}
-	r := evalNode(x.r, resolve)
 	if fe, ok := r.(formulaError); ok {
 		return fe
 	}
@@ -160,13 +190,13 @@ func equalValues(l, r any) bool {
 	return false
 }
 
-func evalCall(x callExpr, resolve func(row, col int) any) any {
+func evalCall(x callExpr, ctx *evalCtx) any {
 	switch x.name {
 	case "IF":
 		if len(x.args) != 3 {
 			return errValue
 		}
-		cond := evalNode(x.args[0], resolve)
+		cond := evalNode(x.args[0], ctx)
 		if fe, ok := cond.(formulaError); ok {
 			return fe
 		}
@@ -178,11 +208,11 @@ func evalCall(x callExpr, resolve func(row, col int) any) any {
 			return fe
 		}
 		if truthy {
-			return evalNode(x.args[1], resolve)
+			return evalNode(x.args[1], ctx)
 		}
-		return evalNode(x.args[2], resolve)
+		return evalNode(x.args[2], ctx)
 	case "SUM", "AVERAGE", "MIN", "MAX", "COUNT":
-		vals, fe := flattenArgs(x.args, resolve)
+		vals, fe := flattenArgs(x.args, ctx)
 		if fe != "" {
 			return fe
 		}
@@ -191,7 +221,7 @@ func evalCall(x callExpr, resolve func(row, col int) any) any {
 		if len(x.args) != 1 {
 			return errValue
 		}
-		f, fe := scalarArg(x.args[0], resolve)
+		f, fe := scalarArg(x.args[0], ctx)
 		if fe != "" {
 			return fe
 		}
@@ -200,13 +230,13 @@ func evalCall(x callExpr, resolve func(row, col int) any) any {
 		if len(x.args) < 1 || len(x.args) > 2 {
 			return errValue
 		}
-		f, fe := scalarArg(x.args[0], resolve)
+		f, fe := scalarArg(x.args[0], ctx)
 		if fe != "" {
 			return fe
 		}
 		digits := 0
 		if len(x.args) == 2 {
-			d, fe := scalarArg(x.args[1], resolve)
+			d, fe := scalarArg(x.args[1], ctx)
 			if fe != "" {
 				return fe
 			}
@@ -220,10 +250,10 @@ func evalCall(x callExpr, resolve func(row, col int) any) any {
 
 // flattenArgs evaluates arguments and expands ranges into a flat value list,
 // propagating the first error encountered.
-func flattenArgs(args []node, resolve func(row, col int) any) ([]any, formulaError) {
+func flattenArgs(args []node, ctx *evalCtx) ([]any, formulaError) {
 	var vals []any
 	for _, a := range args {
-		v := evalNode(a, resolve)
+		v := evalNode(a, ctx)
 		if fe, ok := v.(formulaError); ok {
 			return nil, fe
 		}
@@ -241,8 +271,8 @@ func flattenArgs(args []node, resolve func(row, col int) any) ([]any, formulaErr
 	return vals, ""
 }
 
-func scalarArg(n node, resolve func(row, col int) any) (float64, formulaError) {
-	v := evalNode(n, resolve)
+func scalarArg(n node, ctx *evalCtx) (float64, formulaError) {
+	v := evalNode(n, ctx)
 	if fe, ok := v.(formulaError); ok {
 		return 0, fe
 	}
