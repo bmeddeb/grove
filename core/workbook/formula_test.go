@@ -3,6 +3,7 @@ package workbook_test
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/bmeddeb/grove/core/workbook"
@@ -249,6 +250,41 @@ func TestFormulaStringLiteralInvalidSurrogate(t *testing.T) {
 		c := out.Content.Sheets[0].Cells[0]
 		if c.Value != tc.wantValue || c.Formula != tc.wantFormula {
 			t.Fatalf("%s: value %q formula %q, want %q / %q", tc.wire, c.Value, c.Formula, tc.wantValue, tc.wantFormula)
+		}
+	}
+}
+
+// TestFormulaStringLiteralStreamSafe checks that normalization applies the UAX #15
+// Stream-Safe Text Format: a Combining Grapheme Joiner (U+034F) is inserted before a
+// rune that would push a run of consecutive non-starters past 30. The count is driven
+// by INPUT runes, so composition-shortened runs (a + 31 acutes) and Hangul's
+// algorithmic trailing-Jamo accounting (an LV syllable trails 1 non-starter) are
+// covered. The TypeScript mirror reproduces this in normalizeString (GROVE-139).
+func TestFormulaStringLiteralStreamSafe(t *testing.T) {
+	m := strings.Repeat("\u0350", 1)
+	cases := []struct {
+		value       string
+		wantValue   string
+		wantFormula string
+	}{
+		{"x" + strings.Repeat(m, 30), "x" + strings.Repeat(m, 30), ""},
+		{"x" + strings.Repeat(m, 31), "x" + strings.Repeat(m, 30) + "\u034F" + m, ""},
+		{"a" + strings.Repeat("\u0301", 31), "\u00E1" + strings.Repeat("\u0301", 29) + "\u034F" + "\u0301", ""},
+		{"\uAC00" + strings.Repeat(m, 30), "\uAC00" + strings.Repeat(m, 29) + "\u034F" + m, ""},
+		{`="x` + strings.Repeat(m, 31) + `"`, "x" + strings.Repeat(m, 30) + "\u034F" + m, `="x` + strings.Repeat(m, 30) + "\u034F" + m + `"`},
+	}
+	for _, tc := range cases {
+		out, err := workbook.Apply(workbook.NewEnvelope(), workbook.Command{
+			Type:   workbook.CmdSetCell,
+			Target: workbook.Target{SheetID: "s1", Row: 0, Col: 0},
+			Value:  tc.value,
+		})
+		if err != nil {
+			t.Fatalf("apply %q: %v", tc.value, err)
+		}
+		c := out.Content.Sheets[0].Cells[0]
+		if c.Value != tc.wantValue || c.Formula != tc.wantFormula {
+			t.Fatalf("%q: value %q formula %q, want %q / %q", tc.value, c.Value, c.Formula, tc.wantValue, tc.wantFormula)
 		}
 	}
 }

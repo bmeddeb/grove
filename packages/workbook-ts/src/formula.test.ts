@@ -176,6 +176,30 @@ test("formula string literal invalid surrogate", () => {
   }
 });
 
+// GROVE-139: Go's norm.NFC applies the UAX #15 Stream-Safe Text Format, inserting a
+// Combining Grapheme Joiner (U+034F) before a rune that would push a run of consecutive
+// non-starters past 30. JavaScript's normalize("NFC") does not, so normalizeString mirrors
+// the server by counting INPUT runes (lead/trail non-starters) and inserting CGJ before
+// composition. Covers non-composing runs, composition-shortened runs, and Hangul's
+// algorithmic trailing-Jamo accounting (a syllable trails 1 non-starter, LV).
+test("formula string literal stream-safe combining marks", () => {
+  const m = "\u0350";
+  assert.equal(normalizeString("x" + m.repeat(30)), "x" + m.repeat(30));
+  assert.equal(normalizeString("x" + m.repeat(31)), "x" + m.repeat(30) + "\u034F" + m);
+  assert.equal(normalizeString("x" + m.repeat(61)), "x" + m.repeat(30) + "\u034F" + m.repeat(30) + "\u034F" + m);
+  // Composition shortens the run (a + acute -> á) but Go counts the 31 INPUT acutes.
+  assert.equal(normalizeString("a" + "\u0301".repeat(31)), "\u00E1" + "\u0301".repeat(29) + "\u034F" + "\u0301");
+  // Hangul syllable GA (LV) trails 1 non-starter, so the 30th following mark overflows.
+  assert.equal(normalizeString("\uAC00" + m.repeat(30)), "\uAC00" + m.repeat(29) + "\u034F" + m);
+  const out = apply(newEnvelope(), {
+    type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 },
+    value: '="x' + m.repeat(31) + '"',
+  });
+  const c = out.content.sheets[0].cells[0];
+  assert.equal(c.value, "x" + m.repeat(30) + "\u034F" + m);
+  assert.equal(c.formula, '="x' + m.repeat(30) + "\u034F" + m + '"');
+});
+
 // GROVE-97: range-valued and non-finite results stay within the scalar contract and
 // the snapshot remains editable.
 test("formula scalar contract and editability", () => {

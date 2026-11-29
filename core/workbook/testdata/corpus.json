@@ -7537,6 +7537,142 @@
         },
         "hash": "b271f95a560e969c08867ff70acbdf035600025862dd7496a243937334896be8"
       }
+    },
+    {
+      "name": "formula string literal combining mark stream safe",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"x\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "x͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͏͐",
+                    "formula": "=\"x͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͏͐\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "55bb6cf628bd0d4d5fb94e0e064ba3fb71dfef708de56479c35ae9b21a52dbc7"
+      }
+    },
+    {
+      "name": "string value combining mark stream safe",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "x\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "x͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͏͐"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "1a092bf2e69e647d228eb3edd7f73e01cd1ff6f88565ba8e55c48053f0844f23"
+      }
+    },
+    {
+      "name": "string value hangul syllable combining mark stream safe",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "\uac00\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350\u0350"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "가͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͏͐"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "a195b23b03f4d4934174bff5977bf91bdb48b238e5fbab36a94c3867a4c60b3c"
+      }
     }
   ]
 }

@@ -359,6 +359,57 @@ test("confirming an unchanged cell preserves its literal type", () => {
   grid.destroy();
 });
 
+// GROVE-140: a multiline quoted formula keeps its line breaks when confirmed untouched
+// from either editor. The single-line formula bar strips CR/LF from its displayed value,
+// so an untouched Enter must submit the authoritative cell text (no command), not the
+// bar's shortened projection; a genuine edit still submits the typed value.
+test("untouched multiline quoted formula preserves line breaks in both editors", () => {
+  const fullFormula = '="a\nb"';
+  const seeded = apply(newEnvelope(), {
+    type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: fullFormula,
+  });
+  const cmds: Command[] = [];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  let grid: GroveGrid;
+  grid = createGroveGrid({
+    workbook: seeded,
+    element: el,
+    submitCommand: (cmd) => {
+      cmds.push(cmd);
+      return apply(grid.getEnvelope(), cmd);
+    },
+  });
+  grid.setActive(0, 0);
+  assert.equal(grid.formulaBarText(), fullFormula);
+  const bar = el.querySelector<HTMLInputElement>(".grove-grid-formulainput")!;
+  assert.equal(bar.value, '="ab"'); // single-line bar shows the stripped projection
+  bar.focus();
+  bar.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds.length, 0); // untouched formula-bar confirm submits nothing
+  assert.equal(grid.cellAt(0, 0)?.value, "a\nb");
+  assert.equal(grid.cellAt(0, 0)?.formula, fullFormula);
+  // In-cell editor: F2 then Enter without typing also preserves the line break.
+  grid.setActive(0, 0);
+  grid.beginEdit();
+  assert.equal(grid.editing!.text, fullFormula);
+  const editor = el.querySelector<HTMLInputElement>("input.grove-grid-editor")!;
+  editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds.length, 0);
+  assert.equal(grid.cellAt(0, 0)?.value, "a\nb");
+  assert.equal(grid.cellAt(0, 0)?.formula, fullFormula);
+  // A genuine formula-bar edit still submits the typed (single-line) value.
+  grid.setActive(0, 0);
+  bar.focus();
+  bar.value = '="z"';
+  bar.dispatchEvent(new Event("input", { bubbles: true }));
+  bar.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0].value, '="z"');
+  assert.equal(grid.cellAt(0, 0)?.value, "z");
+  grid.destroy();
+});
+
 // GROVE-109: mount and reset adopt authoritative formula values instead of
 // recomputing them locally, even when local recalculation would diverge.
 test("mount and reset keep authoritative formula values", () => {

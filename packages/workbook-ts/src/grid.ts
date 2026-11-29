@@ -197,6 +197,15 @@ export class GroveGrid {
     return cellText(this.cellAt(this.active.row, this.active.col));
   }
 
+  // The formula bar is a single-line <input>, so the browser strips CR/LF from its
+  // value. formulaBarProjection is the single-line text the bar can actually show for
+  // the active cell; comparing the input against it (not the full text) tells whether
+  // the user really edited the bar. A multiline quoted formula left untouched must
+  // still submit its full original text, not the bar's newline-stripped value (GROVE-140).
+  private formulaBarProjection(): string {
+    return this.formulaBarText().replace(/[\r\n]/g, "");
+  }
+
   hash(): string {
     return contentHash(this.env);
   }
@@ -490,7 +499,7 @@ export class GroveGrid {
     const { row, col } = inline ?? this.active;
     const before = this.cellAt(row, col);
     const formulaDraft = !inline && bar && (this.blockedDraft === "formulaBar" || this.formulaBarDirty ||
-      (bar.ownerDocument.activeElement === bar && bar.value !== cellText(before)));
+      (bar.ownerDocument.activeElement === bar && bar.value !== cellText(before).replace(/[\r\n]/g, "")));
     const text = inline?.text ?? (formulaDraft ? bar.value : undefined);
 
     this.env = incoming;
@@ -598,7 +607,7 @@ export class GroveGrid {
     const input = doc.createElement("input");
     input.className = "grove-grid-formulainput";
     input.addEventListener("input", () => {
-      this.formulaBarDirty = input.value !== this.formulaBarText();
+      this.formulaBarDirty = input.value !== this.formulaBarProjection();
       if (this.blockedDraft === "formulaBar" && this.draftConflict) this.draftConflict.text = input.value;
     });
     input.addEventListener("keydown", (e) => {
@@ -609,7 +618,11 @@ export class GroveGrid {
       e.stopPropagation();
       if (e.key === "Enter") {
         if (!this.blockedDraft) {
-          this.beginEdit(input.value);
+          // An untouched bar (its value still equals the single-line projection of the
+          // cell text) submits the authoritative cell text via beginEdit with no initial,
+          // preserving CR/LF in multiline quoted formulas; a real edit uses the input's
+          // value (GROVE-140).
+          this.beginEdit(input.value === this.formulaBarProjection() ? undefined : input.value);
           this.commitEdit(true); // focuses the grid on success, keeps the editor on failure
         }
         e.preventDefault();
