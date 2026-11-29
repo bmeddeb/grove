@@ -4,7 +4,7 @@ import "github.com/bmeddeb/grove/core/canonical"
 
 func setCell(e *Envelope, cmd Command) error {
 	t := cmd.Target
-	if !validCoord(t.Row) || !validCoord(t.Col) {
+	if !ValidCoordinate(t.Row) || !ValidCoordinate(t.Col) {
 		return errf(CodeInvalidOffset, "cell address (%d,%d) out of range", t.Row, t.Col)
 	}
 	if !ValidValue(cmd.Value) {
@@ -35,7 +35,7 @@ func applyCellValue(s *Sheet, row, col int, value any) error {
 
 func clearCell(e *Envelope, cmd Command) error {
 	t := cmd.Target
-	if !validCoord(t.Row) || !validCoord(t.Col) {
+	if !ValidCoordinate(t.Row) || !ValidCoordinate(t.Col) {
 		return errf(CodeInvalidOffset, "cell address (%d,%d) out of range", t.Row, t.Col)
 	}
 	s, err := requireSheet(e, t.SheetID)
@@ -103,10 +103,10 @@ func clearRange(e *Envelope, cmd Command) error {
 // validateRange checks a rectangular range target: coordinates within the shared
 // contract and a bottom-right at or after the top-left (inclusive bounds).
 func validateRange(t Target) error {
-	if !validCoord(t.Row) || !validCoord(t.Col) {
+	if !ValidCoordinate(t.Row) || !ValidCoordinate(t.Col) {
 		return errf(CodeInvalidOffset, "range start (%d,%d) out of range", t.Row, t.Col)
 	}
-	if !validCoord(t.ToRow) || !validCoord(t.ToCol) {
+	if !ValidCoordinate(t.ToRow) || !ValidCoordinate(t.ToCol) {
 		return errf(CodeInvalidOffset, "range end (%d,%d) out of range", t.ToRow, t.ToCol)
 	}
 	if t.ToRow < t.Row || t.ToCol < t.Col {
@@ -120,10 +120,10 @@ func validateRange(t Target) error {
 // band and moves cells below it up.
 func shiftRows(e *Envelope, cmd Command, insert bool) error {
 	t := cmd.Target
-	if t.Count < 1 || !validCoord(t.Count) {
+	if t.Count < 1 || !ValidCoordinate(t.Count) {
 		return errf(CodeInvalidCommand, "row count must be in [1, 2^53-1]")
 	}
-	if !validCoord(t.Row) {
+	if !ValidCoordinate(t.Row) {
 		return errf(CodeInvalidOffset, "row index %d out of range", t.Row)
 	}
 	s, err := requireSheet(e, t.SheetID)
@@ -174,10 +174,10 @@ func shiftRows(e *Envelope, cmd Command, insert bool) error {
 // shiftRows along the column axis.
 func shiftCols(e *Envelope, cmd Command, insert bool) error {
 	t := cmd.Target
-	if t.Count < 1 || !validCoord(t.Count) {
+	if t.Count < 1 || !ValidCoordinate(t.Count) {
 		return errf(CodeInvalidCommand, "column count must be in [1, 2^53-1]")
 	}
-	if !validCoord(t.Col) {
+	if !ValidCoordinate(t.Col) {
 		return errf(CodeInvalidOffset, "column index %d out of range", t.Col)
 	}
 	s, err := requireSheet(e, t.SheetID)

@@ -2,7 +2,6 @@ package collaboration
 
 import (
 	"errors"
-	"math"
 	"reflect"
 	"testing"
 
@@ -174,7 +173,6 @@ func TestRebaseWorkbookRejectsOverlapsAndUnstableIntents(t *testing.T) {
 	})
 	removed := acceptWorkbook(t, base, workbook.Command{Type: workbook.CmdRemoveSheet, Target: workbook.Target{SheetID: "s1"}})
 	recreated := acceptWorkbook(t, removed.After, workbook.Command{Type: workbook.CmdAddSheet, NewID: "s1", Name: "Sheet1"})
-	insertion := acceptWorkbook(t, base, workbookBand(workbook.CmdInsertRows, "s1", 0, 1))
 	for _, tc := range []struct {
 		name    string
 		pending workbook.Command
@@ -190,7 +188,6 @@ func TestRebaseWorkbookRejectsOverlapsAndUnstableIntents(t *testing.T) {
 			Type: workbook.CmdSetRange, Target: workbook.Target{SheetID: "s1", Row: 2, Col: 2, ToRow: 2, ToCol: 3},
 			Values: [][]any{{"literal", "=A1"}},
 		}, []WorkbookTransition{wroteOther}},
-		{"shift would overflow", workbookCell("s1", math.MaxInt, 0, "unrepresentable"), []WorkbookTransition{insertion}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := RebaseWorkbook(tc.pending, tc.history)
@@ -270,5 +267,52 @@ func TestRebaseWorkbookKeepsBaseValidationErrors(t *testing.T) {
 		if !errors.As(err, &validation) || validation.Code != tc.code {
 			t.Fatalf("rebase error = %v, want %s", err, tc.code)
 		}
+	}
+}
+
+func TestRebaseWorkbookRejectsInvalidOriginalCoordinates(t *testing.T) {
+	const limit = (1 << 53) - 1
+	base := workbook.NewEnvelope()
+	deleteRow := acceptWorkbook(t, base, workbookBand(workbook.CmdDeleteRows, "s1", 0, 1))
+	deleteCol := acceptWorkbook(t, base, workbookBand(workbook.CmdDeleteCols, "s1", 0, 1))
+	for _, test := range []struct {
+		name string
+		cmd  workbook.Command
+		step WorkbookTransition
+	}{
+		{"cell start", workbookCell("s1", limit+1, 0, "outside"), deleteRow},
+		{
+			"range end",
+			workbook.Command{Type: workbook.CmdClearRange, Target: workbook.Target{SheetID: "s1", Col: limit, ToCol: limit + 1}},
+			deleteCol,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := RebaseWorkbook(test.cmd, []WorkbookTransition{test.step})
+			var validation *workbook.Error
+			if !errors.As(err, &validation) || validation.Code != workbook.CodeInvalidOffset || !reflect.DeepEqual(got, test.cmd) {
+				t.Fatalf("rebase = %v, %v; want unchanged command and invalid_offset", got, err)
+			}
+		})
+	}
+}
+
+func TestRebaseWorkbookEnforcesLimitAtEveryShift(t *testing.T) {
+	const limit = (1 << 53) - 1
+	insert := acceptWorkbook(t, workbook.NewEnvelope(), workbookBand(workbook.CmdInsertRows, "s1", 0, 1))
+	remove := acceptWorkbook(t, insert.After, workbookBand(workbook.CmdDeleteRows, "s1", 0, 1))
+
+	edge := workbook.Command{
+		Type: workbook.CmdClearRange, Target: workbook.Target{SheetID: "s1", Row: limit - 2, ToRow: limit - 1},
+	}
+	got, err := RebaseWorkbook(edge, []WorkbookTransition{insert})
+	if err != nil || got.Target.Row != limit-1 || got.Target.ToRow != limit {
+		t.Fatalf("rebase at limit = %v, %v; want both endpoints within bounds", got, err)
+	}
+
+	edge.Target.ToRow = limit
+	got, err = RebaseWorkbook(edge, []WorkbookTransition{insert, remove})
+	if !errors.Is(err, ErrConflict) || !reflect.DeepEqual(got, edge) {
+		t.Fatalf("rebase across an out-of-range shift = %v, %v; want unchanged command and conflict", got, err)
 	}
 }

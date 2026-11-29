@@ -32,6 +32,13 @@ func RebaseWorkbook(cmd workbook.Command, transitions []WorkbookTransition) (wor
 	var region workbookRect
 	switch cmd.Type {
 	case workbook.CmdSetCell, workbook.CmdClearCell, workbook.CmdSetRange, workbook.CmdClearRange:
+		t := cmd.Target
+		if !workbook.ValidCoordinate(t.Row) || !workbook.ValidCoordinate(t.Col) {
+			return cmd, &workbook.Error{Code: workbook.CodeInvalidOffset, Message: "workbook target start is out of range"}
+		}
+		if isWorkbookRange(cmd.Type) && (!workbook.ValidCoordinate(t.ToRow) || !workbook.ValidCoordinate(t.ToCol)) {
+			return cmd, &workbook.Error{Code: workbook.CodeInvalidOffset, Message: "workbook target end is out of range"}
+		}
 		var err error
 		region, err = workbookRectFor(cmd)
 		if err != nil {
@@ -222,7 +229,7 @@ func shiftWorkbookSpan(from, to, at, count int, insert bool) (int, int, error) {
 		if at > from {
 			return from, to, conflict("inserted rows or columns split the target range")
 		}
-		if to > math.MaxInt-count {
+		if to > math.MaxInt-count || !workbook.ValidCoordinate(to+count) {
 			return from, to, conflict("shifted workbook range exceeds the coordinate limit")
 		}
 		return from + count, to + count, nil

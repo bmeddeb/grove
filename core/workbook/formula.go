@@ -67,8 +67,9 @@ func IsFormula(s string) bool {
 // round distinct addresses together (GROVE-110).
 const maxCoordinate = (1 << 53) - 1
 
-// validCoord reports whether v is an accepted coordinate/count magnitude.
-func validCoord(v int) bool { return v >= 0 && v <= maxCoordinate }
+// ValidCoordinate reports whether v is within the shared Go and JavaScript
+// bounds for zero-based workbook coordinates.
+func ValidCoordinate(v int) bool { return v >= 0 && v <= maxCoordinate }
 
 // parseA1 converts an A1-style reference (column letters + 1-based row, e.g. "A1",
 // "AB12") to zero-based (row, col). It returns ok=false for malformed references or
@@ -101,7 +102,7 @@ func parseA1(ref string) (row, col int, ok bool) {
 		return 0, 0, false
 	}
 	row, col = r-1, c-1
-	if !validCoord(row) || !validCoord(col) {
+	if !ValidCoordinate(row) || !ValidCoordinate(col) {
 		return 0, 0, false
 	}
 	return row, col, true

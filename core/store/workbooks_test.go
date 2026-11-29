@@ -255,6 +255,35 @@ func testWorkbookDurableStorage(t *testing.T, open func() (*Store, error)) {
 		t.Fatalf("recovery after a persisted conflict = %+v", recovered)
 	}
 
+	t.Run("reject stale coordinate before rebase", func(t *testing.T) {
+		doc, err := first.CreateWorkbook(tenant, alice, "Coordinate bounds", nil, workbook.NewEnvelope())
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleteRow := workbook.Command{Type: workbook.CmdDeleteRows, Target: workbook.Target{SheetID: "s1", Count: 1}}
+		submitWorkbook(t, first, doc.ID, alice, 1, "delete-first-row", deleteRow)
+
+		// Deleting row zero would move this out-of-range address down to the
+		// largest address that Go and JavaScript both support.
+		const maxCoordinate = 1<<53 - 1
+		const key = "stale-coordinate"
+		cmd := workbookSet(maxCoordinate+1, 0, "out of range")
+		_, initialErr := first.SubmitWorkbookCommand(doc.ID, bob, 1, key, cmd)
+		assertWorkbookError(t, initialErr, workbook.CodeInvalidOffset)
+		_, replayErr := second.SubmitWorkbookCommand(doc.ID, bob, 1, key, cmd)
+		assertWorkbookError(t, replayErr, workbook.CodeInvalidOffset)
+		if initialErr.Error() != replayErr.Error() {
+			t.Fatalf("stale coordinate rejection changed on replay: %v vs %v", initialErr, replayErr)
+		}
+		cmd.Target.Row = maxCoordinate
+		if _, err := second.SubmitWorkbookCommand(doc.ID, bob, 1, key, cmd); !errors.Is(err, ErrIdempotencyMismatch) {
+			t.Fatalf("reused rejected stale key = %v, want mismatch", err)
+		}
+		if _, rev, err := second.WorkbookHead(doc.ID, 0); err != nil || rev != 2 {
+			t.Fatalf("head revision after stale coordinate rejection = %d, %v; want 2", rev, err)
+		}
+	})
+
 	legacy, err := first.CreateDocument(tenant, alice, "spreadsheet", "Doc with legacy kind", nil, document.NewEnvelope())
 	if err != nil || legacy.SchemaID != document.SchemaName {
 		t.Fatalf("legacy document = %+v, %v", legacy, err)

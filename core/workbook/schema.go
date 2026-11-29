@@ -53,7 +53,7 @@ func validateCells(s *Sheet) error {
 		if c == nil {
 			return errf(CodeInvalidSchema, "nil cell in sheet %q", s.ID)
 		}
-		if !validCoord(c.Row) || !validCoord(c.Col) {
+		if !ValidCoordinate(c.Row) || !ValidCoordinate(c.Col) {
 			return errf(CodeInvalidOffset, "cell address (%d,%d) out of range", c.Row, c.Col)
 		}
 		if !ValidValue(c.Value) {
