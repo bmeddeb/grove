@@ -175,3 +175,66 @@ func rewriteFormulas(s *Sheet, axis string, index, count int, insert bool) {
 		}
 	}
 }
+
+// shiftedInsertExceeds reports whether any reference in the AST would move beyond
+// maxCoordinate under an insert band. References to blank cells count too: a
+// stored formula must always reparse, so an accepted snapshot stays valid and
+// editable (GROVE-116).
+func shiftedInsertExceeds(n node, axis string, index, count int) bool {
+	switch x := n.(type) {
+	case cellRef:
+		if axis == "row" {
+			nr, _ := mapCoord(x.row, index, count, true)
+			return nr > maxCoordinate
+		}
+		nc, _ := mapCoord(x.col, index, count, true)
+		return nc > maxCoordinate
+	case rangeRef:
+		r1, c1, r2, c2 := x.r1, x.c1, x.r2, x.c2
+		if r1 > r2 {
+			r1, r2 = r2, r1
+		}
+		if c1 > c2 {
+			c1, c2 = c2, c1
+		}
+		if axis == "row" {
+			nr1, nr2, _ := mapRange(r1, r2, index, count, true)
+			return nr1 > maxCoordinate || nr2 > maxCoordinate
+		}
+		nc1, nc2, _ := mapRange(c1, c2, index, count, true)
+		return nc1 > maxCoordinate || nc2 > maxCoordinate
+	case unaryExpr:
+		return shiftedInsertExceeds(x.x, axis, index, count)
+	case binaryExpr:
+		return shiftedInsertExceeds(x.l, axis, index, count) || shiftedInsertExceeds(x.r, axis, index, count)
+	case callExpr:
+		for _, a := range x.args {
+			if shiftedInsertExceeds(a, axis, index, count) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checkShiftedInsertRefs rejects an insert before mutation when a formula
+// reference would shift past the coordinate limit, mirroring the stored-cell
+// check so both runtimes produce the same outcome (GROVE-116).
+func checkShiftedInsertRefs(s *Sheet, axis string, index, count int) error {
+	for _, c := range s.Cells {
+		if c.Formula == "" {
+			continue
+		}
+		ast, err := parseFormula(c.Formula)
+		if err != nil {
+			continue // stored formulas are already schema-validated
+		}
+		if shiftedInsertExceeds(ast, axis, index, count) {
+			if axis == "row" {
+				return errf(CodeInvalidOffset, "row insert would exceed the coordinate limit")
+			}
+			return errf(CodeInvalidOffset, "column insert would exceed the coordinate limit")
+		}
+	}
+	return nil
+}

@@ -5,7 +5,7 @@
 // schema; it is never forced into the document node tree.
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { isFormula, parseFormula, recalculate, rewriteFormulas } from "./formula.js";
+import { isFormula, parseFormula, recalculate, rewriteFormulas, shiftedInsertExceeds } from "./formula.js";
 
 export const SCHEMA_NAME = "grove.workbook";
 export const SCHEMA_VERSION = 1;
@@ -192,9 +192,9 @@ function normalizeCells(cells: Cell[]): Cell[] {
   const out: Cell[] = [];
   for (const c of cells) {
     if (!c) continue;
-    // Go decodes omitted row/col into 0; default them so canonical form matches.
-    if (c.row === undefined) c.row = 0;
-    if (c.col === undefined) c.col = 0;
+    // Go decodes omitted/null row/col into 0; default them so canonical form matches.
+    if (c.row == null) c.row = 0;
+    if (c.col == null) c.col = 0;
     if (typeof c.value === "string") c.value = normalizeString(c.value);
     if (c.formula) c.formula = normalizeString(c.formula);
     else delete c.formula;
@@ -276,7 +276,18 @@ export function apply(e: Envelope, cmd: Command): Envelope {
   if (cmd.target?.sheetId !== undefined && typeof cmd.target.sheetId !== "string")
     throw err("invalid_command", "sheetId must be a string");
   const out = structuredClone(e);
-  for (const s of out.content.sheets) if (s && !s.cells) s.cells = [];
+  for (const s of out.content.sheets) {
+    if (!s) continue;
+    if (!s.cells) s.cells = [];
+    // Go decodes omitted/null cell coordinates to zero BEFORE executing, so a
+    // stored {value:"old"} cell lives at A1. Default them on the clone here too,
+    // or set/clear/insert would address a different cell than Go (GROVE-115).
+    for (const c of s.cells) {
+      if (!c) continue;
+      if (c.row == null) c.row = 0;
+      if (c.col == null) c.col = 0;
+    }
+  }
   switch (cmd.type) {
     case "workbook.read":
       return finish(out);
@@ -428,6 +439,8 @@ function shiftRows(e: Envelope, cmd: Command, insert: boolean): void {
     // so distinct addresses never round together at unsafe numbers (GROVE-110).
     for (const c of s.cells) if (c.row >= row && c.row + count > MAX_COORDINATE)
       throw err("invalid_offset", "row insert would exceed the coordinate limit");
+    if (shiftedInsertExceeds(s, "row", row, count))
+      throw err("invalid_offset", "row insert would exceed the coordinate limit");
     for (const c of s.cells) if (c.row >= row) c.row += count;
     rewriteFormulas(s, "row", row, count, true);
     return;
@@ -452,6 +465,8 @@ function shiftCols(e: Envelope, cmd: Command, insert: boolean): void {
   const s = requireSheet(e, t.sheetId);
   if (insert) {
     for (const c of s.cells) if (c.col >= col && c.col + count > MAX_COORDINATE)
+      throw err("invalid_offset", "column insert would exceed the coordinate limit");
+    if (shiftedInsertExceeds(s, "col", col, count))
       throw err("invalid_offset", "column insert would exceed the coordinate limit");
     for (const c of s.cells) if (c.col >= col) c.col += count;
     rewriteFormulas(s, "col", col, count, true);

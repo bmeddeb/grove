@@ -4237,6 +4237,539 @@
       "expect": {
         "error": "invalid_offset"
       }
+    },
+    {
+      "name": "setCell replaces stored cell with omitted coordinates",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "value": "old"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "new"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "new"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "5b320c27772bb2c94c289ebcf4d77fd69fddf1dda014252e0093cbf4666ce544"
+      }
+    },
+    {
+      "name": "clearCell removes stored cell with omitted coordinates",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "value": "old"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.clearCell",
+        "target": {
+          "sheetId": "s1"
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": []
+              }
+            ]
+          }
+        },
+        "hash": "02388859084a681eedc9fd8253fefceafd5dd654092d91599f2fc53717de4eba"
+      }
+    },
+    {
+      "name": "insertRows moves stored cell with omitted coordinates",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "value": "old"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1",
+          "row": 0,
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": "old"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "28a41f08f442a9e17553578ffd2778cc10461ce72cf6f855263fe1986dac80fc"
+      }
+    },
+    {
+      "name": "null cell coordinates decode to zero",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": null,
+                  "col": null,
+                  "value": "old"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "old"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "4669e53f9be3b83eb4109fc49b04bee9b88f242430a555f793d932025b10c4e3"
+      }
+    },
+    {
+      "name": "setCell replaces stored cell with null coordinates",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": null,
+                  "col": null,
+                  "value": "old"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "row": 0,
+          "col": 0
+        },
+        "value": "new"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "new"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "5b320c27772bb2c94c289ebcf4d77fd69fddf1dda014252e0093cbf4666ce544"
+      }
+    },
+    {
+      "name": "setCell at last legal column accepted",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "row": 0,
+          "col": 9007199254740991
+        },
+        "value": 1
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 9007199254740991,
+                    "value": 1
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "582ce89c87247d9878c38e4ed00f4366358d3317f83e9a42f0983b54f2e902a0"
+      }
+    },
+    {
+      "name": "formula reference at last legal column accepted",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": null,
+                  "formula": "=BKTXHSOGHKKF1"
+                },
+                {
+                  "row": 0,
+                  "col": 9007199254740991,
+                  "value": 7
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 7,
+                    "formula": "=BKTXHSOGHKKF1"
+                  },
+                  {
+                    "row": 0,
+                    "col": 9007199254740991,
+                    "value": 7
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "7948c036a0b43fbca993d10d4de9c16609809a70b871801dbebbe822cb20f3d0"
+      }
+    },
+    {
+      "name": "formula reference beyond last legal column rejected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "row": 0,
+          "col": 0
+        },
+        "value": "=BKTXHSOGHKKG1"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "row insert shifting blank-cell boundary reference rejected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": null,
+                  "formula": "=A9007199254740992"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1",
+          "row": 0,
+          "count": 1
+        }
+      },
+      "expect": {
+        "error": "invalid_offset"
+      }
+    },
+    {
+      "name": "column insert shifting blank-cell boundary reference rejected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": null,
+                  "formula": "=BKTXHSOGHKKF1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertCols",
+        "target": {
+          "sheetId": "s1",
+          "col": 0,
+          "count": 1
+        }
+      },
+      "expect": {
+        "error": "invalid_offset"
+      }
+    },
+    {
+      "name": "row insert shifting boundary range reference rejected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": null,
+                  "formula": "=A9007199254740991:A9007199254740992"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1",
+          "row": 0,
+          "count": 1
+        }
+      },
+      "expect": {
+        "error": "invalid_offset"
+      }
+    },
+    {
+      "name": "insert below a boundary reference is accepted",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": null,
+                  "formula": "=A1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1",
+          "row": 1,
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "#CYCLE!",
+                    "formula": "=A1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "dd11d9aa0254beab6b2176fc9ae940a853fc5523bfa46671c200e41f4916858d"
+      }
     }
   ]
 }

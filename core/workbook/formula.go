@@ -83,9 +83,18 @@ func parseA1(ref string) (row, col int, ok bool) {
 		return 0, 0, false
 	}
 	letters, digits := ref[:i], ref[i:]
+	// Accumulate the one-based column with checked arithmetic: reject as soon as
+	// the next digit would pass 2^53 (the largest accepted one-based column), so
+	// long letter strings cannot wrap int64 into a seemingly valid coordinate
+	// (GROVE-119). The bound matches the TypeScript adapter exactly.
+	const maxCol1 = maxCoordinate + 1
 	c := 0
 	for _, ch := range letters {
-		c = c*26 + int(ch-'A') + 1
+		d := int(ch-'A') + 1
+		if c > (maxCol1-d)/26 {
+			return 0, 0, false
+		}
+		c = c*26 + d
 	}
 	r, err := strconv.Atoi(digits)
 	if err != nil || r < 1 {

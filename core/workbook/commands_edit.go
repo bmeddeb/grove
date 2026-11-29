@@ -139,6 +139,9 @@ func shiftRows(e *Envelope, cmd Command, insert bool) error {
 				return errf(CodeInvalidOffset, "row insert would exceed the coordinate limit")
 			}
 		}
+		if err := checkShiftedInsertRefs(s, "row", t.Row, t.Count); err != nil {
+			return err
+		}
 		for _, c := range s.Cells {
 			if c.Row >= t.Row {
 				c.Row += t.Count
@@ -186,6 +189,9 @@ func shiftCols(e *Envelope, cmd Command, insert bool) error {
 			if c.Col >= t.Col && c.Col+t.Count > maxCoordinate {
 				return errf(CodeInvalidOffset, "column insert would exceed the coordinate limit")
 			}
+		}
+		if err := checkShiftedInsertRefs(s, "col", t.Col, t.Count); err != nil {
+			return err
 		}
 		for _, c := range s.Cells {
 			if c.Col >= t.Col {

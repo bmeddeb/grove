@@ -1,7 +1,7 @@
-// Focused parity tests for the GROVE-108/110/111/114 batch. The corpus runner binds
-// recorded Go-authoritative snapshots; these guard the semantics and the runtime
-// wire-shape validations that cannot be encoded as Go corpus cases (Go rejects them
-// at JSON decode, before Apply).
+// Focused parity tests for the GROVE-108/110/111/114 and GROVE-115/116/119 batches.
+// The corpus runner binds recorded Go-authoritative snapshots; these guard the
+// semantics and the runtime wire-shape validations that cannot be encoded as Go
+// corpus cases (Go rejects them at JSON decode, before Apply).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -9,6 +9,7 @@ import {
   newEnvelope,
   canonicalJSON,
   contentHash,
+  validate,
   GroveError,
   MAX_COORDINATE,
   type Envelope,
@@ -145,4 +146,78 @@ test("coordinate boundary aligned with Go", () => {
   const ok = setA1(newEnvelope(), "=A9007199254740992");
   assert.equal(ok.content.sheets[0].cells[0].value, null);
   assert.throws(() => setA1(newEnvelope(), "=A9007199254740993"), isCode("invalid_command"));
+});
+
+// colLetters renders a zero-based column as A1 letters. BigInt keeps the one-based
+// value exact past 2^53 so the first illegal column can be constructed.
+function colLetters(col: number | bigint): string {
+  let n = BigInt(col) + 1n;
+  let s = "";
+  while (n > 0n) {
+    n--;
+    s = String.fromCharCode(65 + Number(n % 26n)) + s;
+    n /= 26n;
+  }
+  return s;
+}
+
+// GROVE-115: omitted/null stored coordinates default to zero BEFORE the command,
+// so set/clear/insert address the same cell Go does; the input stays untouched.
+test("omitted and null coordinate cells are addressable", () => {
+  for (const cell of [{ value: "old" }, { row: null, col: null, value: "old" }] as any[]) {
+    const e = newEnvelope();
+    e.content.sheets[0].cells = [structuredClone(cell)];
+    const before = structuredClone(e);
+    const set = apply(e, { type: "workbook.setCell", target: { sheetId: "s1" }, value: "new" });
+    assert.deepEqual(set.content.sheets[0].cells, [{ row: 0, col: 0, value: "new" }]);
+    const cleared = apply(e, { type: "workbook.clearCell", target: { sheetId: "s1" } });
+    assert.deepEqual(cleared.content.sheets[0].cells, []);
+    const moved = apply(e, { type: "workbook.insertRows", target: { sheetId: "s1", row: 0, count: 1 } });
+    assert.deepEqual(moved.content.sheets[0].cells, [{ row: 1, col: 0, value: "old" }]);
+    assert.deepEqual(e, before);
+  }
+});
+
+// GROVE-119: the last legal column (one-based 2^53, an unsafe integer) is accepted;
+// the next column and overflowing letter strings are rejected, matching Go.
+test("last legal column aligned with Go", () => {
+  const last = colLetters(MAX_COORDINATE);
+  const next = colLetters(BigInt(MAX_COORDINATE) + 1n);
+  assert.deepEqual(parseA1(last + "1"), { row: 0, col: MAX_COORDINATE });
+  assert.equal(parseA1(next + "1"), null);
+  assert.equal(parseA1("Z".repeat(40) + "1"), null);
+  const e = newEnvelope();
+  e.content.sheets[0].cells = [{ row: 0, col: MAX_COORDINATE, value: 7 }];
+  const out = apply(e, { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: "=" + last + "1" });
+  assert.equal(out.content.sheets[0].cells[0].value, 7);
+  assert.throws(() => setA1(newEnvelope(), "=" + next + "1"), isCode("invalid_command"));
+  assert.throws(() => setA1(newEnvelope(), "=" + "Z".repeat(40) + "1"), isCode("invalid_command"));
+});
+
+// GROVE-116: inserts shifting a blank-cell boundary reference past the limit reject
+// pre-mutation, matching Go; the adjacent legal insert keeps a valid snapshot.
+test("boundary insert guards formula references", () => {
+  const mk = (formula: string) => {
+    const e = newEnvelope();
+    e.content.sheets[0].cells = [{ row: 0, col: 0, value: null, formula }];
+    return e;
+  };
+  const last = colLetters(MAX_COORDINATE);
+  assert.throws(
+    () => apply(mk("=A9007199254740992"), { type: "workbook.insertRows", target: { sheetId: "s1", row: 0, count: 1 } }),
+    isCode("invalid_offset"),
+  );
+  assert.throws(
+    () => apply(mk("=" + last + "1"), { type: "workbook.insertCols", target: { sheetId: "s1", col: 0, count: 1 } }),
+    isCode("invalid_offset"),
+  );
+  assert.throws(
+    () => apply(mk("=A9007199254740991:A9007199254740992"), { type: "workbook.insertRows", target: { sheetId: "s1", row: 0, count: 1 } }),
+    isCode("invalid_offset"),
+  );
+  const e = mk("=A1");
+  const out = apply(e, { type: "workbook.insertRows", target: { sheetId: "s1", row: 1, count: 1 } });
+  assert.doesNotThrow(() => validate(out));
+  assert.equal(out.content.sheets[0].cells[0].formula, "=A1");
+  assert.equal(e.content.sheets[0].cells[0].formula, "=A1");
 });

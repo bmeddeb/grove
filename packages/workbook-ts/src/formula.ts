@@ -47,9 +47,19 @@ export function parseA1(ref: string): { row: number; col: number } | null {
   const letters = ref.slice(0, i);
   const digits = ref.slice(i);
   if (!/^\d+$/.test(digits)) return null;
+  // Accumulate the one-based column with checked arithmetic, mirroring Go: reject
+  // as soon as the next digit would pass 2^53 (the largest accepted one-based
+  // column). The final legal zero-based column is MAX_COORDINATE, whose one-based
+  // value 2^53 is NOT a safe integer — so bound the accumulation instead of
+  // checking Number.isSafeInteger on the result (GROVE-119).
+  const maxCol1 = MAX_COORDINATE + 1;
   let c = 0;
-  for (const ch of letters) c = c * 26 + (ch.charCodeAt(0) - 64);
-  if (!Number.isSafeInteger(c) || c - 1 > MAX_COORDINATE) return null;
+  for (const ch of letters) {
+    const d = ch.charCodeAt(0) - 64;
+    if (c > (maxCol1 - d) / 26) return null;
+    c = c * 26 + d;
+  }
+  if (c - 1 > MAX_COORDINATE) return null;
   // Compare the row digits precisely against 2^53 (the largest accepted 1-based
   // row) so parseInt rounding cannot admit an unsafe coordinate at the boundary.
   const d = digits.replace(/^0+/, "") || "0";
@@ -740,5 +750,58 @@ function mapRange(a: number, b: number, index: number, count: number, insert: bo
 export function rewriteFormulas(s: Sheet, axis: "row" | "col", index: number, count: number, insert: boolean): void {
   for (const c of s.cells ?? []) {
     if (c.formula) c.formula = shiftFormula(c.formula, axis, index, count, insert);
+  }
+}
+
+// shiftedInsertExceeds reports whether any formula reference in the sheet —
+// including references to blank cells — would move beyond MAX_COORDINATE under an
+// insert band. Callers reject the insert before mutating so an accepted snapshot
+// always stays valid and editable, matching Go (GROVE-116).
+export function shiftedInsertExceeds(s: Sheet, axis: "row" | "col", index: number, count: number): boolean {
+  for (const c of s.cells ?? []) {
+    if (!c.formula) continue;
+    let ast: Node;
+    try {
+      ast = parseFormula(c.formula);
+    } catch {
+      continue; // stored formulas are already schema-validated
+    }
+    if (nodeInsertExceeds(ast, axis, index, count)) return true;
+  }
+  return false;
+}
+
+function nodeInsertExceeds(n: Node, axis: "row" | "col", index: number, count: number): boolean {
+  switch (n.kind) {
+    case "cell": {
+      if (axis === "row") {
+        const [nr] = mapCoord(n.row, index, count, true);
+        return nr > MAX_COORDINATE;
+      }
+      const [nc] = mapCoord(n.col, index, count, true);
+      return nc > MAX_COORDINATE;
+    }
+    case "range": {
+      let r1 = n.r1;
+      let c1 = n.c1;
+      let r2 = n.r2;
+      let c2 = n.c2;
+      if (r1 > r2) [r1, r2] = [r2, r1];
+      if (c1 > c2) [c1, c2] = [c2, c1];
+      if (axis === "row") {
+        const [nr1, nr2] = mapRange(r1, r2, index, count, true);
+        return nr1 > MAX_COORDINATE || nr2 > MAX_COORDINATE;
+      }
+      const [nc1, nc2] = mapRange(c1, c2, index, count, true);
+      return nc1 > MAX_COORDINATE || nc2 > MAX_COORDINATE;
+    }
+    case "unary":
+      return nodeInsertExceeds(n.x, axis, index, count);
+    case "binary":
+      return nodeInsertExceeds(n.l, axis, index, count) || nodeInsertExceeds(n.r, axis, index, count);
+    case "call":
+      return n.args.some((a) => nodeInsertExceeds(a, axis, index, count));
+    default:
+      return false;
   }
 }
