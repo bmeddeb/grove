@@ -196,9 +196,9 @@ Command submission is intent-only: `baseRevision`, an idempotency key, and the c
 **Versioned contract sources.** The examples above use the single `{ nodeId, from, to }` target shape defined in Phase 0. The authoritative, versioned references are:
 
 - Wire contract: the published OpenAPI 3.0 description served at `GET /v1/openapi.json` ([`core/service/openapi.go`](../../core/service/openapi.go)).
-- Document schema: `grove.document@1` ([`core/document/model.go`](../../core/document/model.go)); command semantics and the binding Go/TypeScript conformance corpus live in [`core/document/testdata/corpus.json`](../../core/document/testdata/corpus.json).
+- Document schema: [`grove.document@1` JSON Schema](../../core/document/schema_v1.json) and [snapshot persistence and versioning](DOCUMENT_SCHEMA.md). The binding Go/TypeScript command fixtures live in the [document conformance corpus](../../core/document/testdata/corpus.json).
 - Workbook schema: `grove.workbook@1` ([`core/workbook/model.go`](../../core/workbook/model.go)); the cell/range command contract and its binding conformance corpus live in [`core/workbook/testdata/corpus.json`](../../core/workbook/testdata/corpus.json). Both content types share the platform canonicalizer ([`core/canonical`](../../core/canonical/canonical.go)).
-- The standalone schema/command/error reference and content allowlists called for by Phase 0 are tracked by GROVE-2, GROVE-3, and GROVE-8.
+- The standalone command/error reference and content allowlists are tracked by GROVE-3 and GROVE-8.
 
 ## 5. Risks and decisions to resolve before implementation
 
