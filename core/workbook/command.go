@@ -58,8 +58,7 @@ func Apply(e *Envelope, cmd Command) (*Envelope, error) {
 	var err error
 	switch cmd.Type {
 	case CmdRead:
-		Normalize(out)
-		return out, nil
+		return finish(out), nil
 	case CmdSetCell:
 		err = setCell(out, cmd)
 	case CmdClearCell:
@@ -88,8 +87,16 @@ func Apply(e *Envelope, cmd Command) (*Envelope, error) {
 	if err != nil {
 		return nil, err
 	}
+	return finish(out), nil
+}
+
+// finish normalizes the envelope, recomputes every formula cell against the current
+// sheet contents, and normalizes again so the result is canonical and stable.
+func finish(out *Envelope) *Envelope {
 	Normalize(out)
-	return out, nil
+	Recalculate(out)
+	Normalize(out)
+	return out
 }
 
 // requireSheet resolves the target sheet or returns a node_not_found error.

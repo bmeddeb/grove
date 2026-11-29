@@ -33,7 +33,10 @@ func normalizeCells(cells []*Cell) []*Cell {
 		if s, ok := c.Value.(string); ok {
 			c.Value = canonical.NormalizeString(s)
 		}
-		if isEmptyValue(c.Value) {
+		if c.Formula != "" {
+			c.Formula = canonical.NormalizeString(c.Formula)
+		}
+		if c.Formula == "" && isEmptyValue(c.Value) {
 			continue
 		}
 		out = append(out, c)

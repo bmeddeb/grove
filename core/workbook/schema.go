@@ -59,6 +59,14 @@ func validateCells(s *Sheet) error {
 		if !ValidValue(c.Value) {
 			return errf(CodeInvalidValue, "cell (%d,%d) value must be a string, number, bool, or null", c.Row, c.Col)
 		}
+		if c.Formula != "" {
+			if !IsFormula(c.Formula) {
+				return errf(CodeInvalidSchema, "cell (%d,%d) formula must start with '='", c.Row, c.Col)
+			}
+			if _, err := parseFormula(c.Formula); err != nil {
+				return errf(CodeInvalidSchema, "cell (%d,%d) invalid formula: %v", c.Row, c.Col, err)
+			}
+		}
 		if prev != nil && prev.Row == c.Row && prev.Col == c.Col {
 			return errf(CodeInvalidSchema, "duplicate cell address (%d,%d) in sheet %q", c.Row, c.Col, s.ID)
 		}

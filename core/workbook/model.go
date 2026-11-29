@@ -19,12 +19,16 @@ const (
 )
 
 // Cell is a single sparse spreadsheet cell addressed by zero-based row and column.
-// Value is a JSON scalar: string, number, bool, or nil. String values are stored
-// NFC-normalized. Cells with a nil or empty-string value are not stored.
+// A cell holds either a literal Value (a JSON scalar: string, number, bool, or nil)
+// or a Formula (a string beginning with "="). For a formula cell, Value is the
+// deterministically computed result maintained by the core's recalculation; string
+// values are stored NFC-normalized. Cells with no formula and a nil or empty-string
+// value are not stored.
 type Cell struct {
-	Row   int `json:"row"`
-	Col   int `json:"col"`
-	Value any `json:"value"`
+	Row     int    `json:"row"`
+	Col     int    `json:"col"`
+	Value   any    `json:"value"`
+	Formula string `json:"formula,omitempty"`
 }
 
 // Sheet is a named grid with a stable ID. Cells are stored sparsely and sorted by
@@ -117,8 +121,9 @@ func (s *Sheet) cellIndex(row, col int) int {
 	return -1
 }
 
-// setCell stores value at (row, col), replacing any existing cell. A nil or
-// empty-string value removes the cell. The caller normalizes afterwards.
+// setCell stores a literal value at (row, col), replacing any existing cell and
+// clearing any formula. A nil or empty-string value removes the cell. The caller
+// normalizes afterwards.
 func (s *Sheet) setCell(row, col int, value any) {
 	idx, found := s.cellSearch(row, col)
 	if isEmptyValue(value) {
@@ -133,6 +138,20 @@ func (s *Sheet) setCell(row, col int, value any) {
 		return
 	}
 	// Insert at the search position, keeping (row, col) order.
+	s.Cells = append(s.Cells, nil)
+	copy(s.Cells[idx+1:], s.Cells[idx:])
+	s.Cells[idx] = c
+}
+
+// setFormula stores a formula at (row, col). The computed Value is filled in by
+// recalculation; the cell is retained even before its value is computed.
+func (s *Sheet) setFormula(row, col int, formula string) {
+	idx, found := s.cellSearch(row, col)
+	c := &Cell{Row: row, Col: col, Formula: formula}
+	if found {
+		s.Cells[idx] = c
+		return
+	}
 	s.Cells = append(s.Cells, nil)
 	copy(s.Cells[idx+1:], s.Cells[idx:])
 	s.Cells[idx] = c
@@ -175,7 +194,7 @@ func (s *Sheet) clone() *Sheet {
 	out := &Sheet{ID: s.ID, Name: s.Name}
 	for _, c := range s.Cells {
 		if c != nil {
-			out.Cells = append(out.Cells, &Cell{Row: c.Row, Col: c.Col, Value: c.Value})
+			out.Cells = append(out.Cells, &Cell{Row: c.Row, Col: c.Col, Value: c.Value, Formula: c.Formula})
 		}
 	}
 	if out.Cells == nil {

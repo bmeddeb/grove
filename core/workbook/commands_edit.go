@@ -14,7 +14,22 @@ func setCell(e *Envelope, cmd Command) error {
 	if err != nil {
 		return err
 	}
-	s.setCell(t.Row, t.Col, normalizeValue(cmd.Value))
+	return applyCellValue(s, t.Row, t.Col, cmd.Value)
+}
+
+// applyCellValue stores a cell value, treating a "=" -prefixed string as a formula
+// (validated for syntax here; its value is computed by recalculation). Other values
+// are stored as NFC-normalized literals.
+func applyCellValue(s *Sheet, row, col int, value any) error {
+	if str, ok := value.(string); ok && IsFormula(str) {
+		f := canonical.NormalizeString(str)
+		if _, err := parseFormula(f); err != nil {
+			return errf(CodeInvalidCommand, "invalid formula: %v", err)
+		}
+		s.setFormula(row, col, f)
+		return nil
+	}
+	s.setCell(row, col, normalizeValue(value))
 	return nil
 }
 
@@ -57,7 +72,9 @@ func setRange(e *Envelope, cmd Command) error {
 	}
 	for r := 0; r < rows; r++ {
 		for c := 0; c < cols; c++ {
-			s.setCell(t.Row+r, t.Col+c, normalizeValue(cmd.Values[r][c]))
+			if err := applyCellValue(s, t.Row+r, t.Col+c, cmd.Values[r][c]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
