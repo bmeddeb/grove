@@ -1,6 +1,8 @@
 import "./domsetup.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { TextSelection } from "prosemirror-state";
+import { splitBlock } from "prosemirror-commands";
 import { createGroveEditor } from "./editor.js";
 import { createToolbar } from "./toolbar.js";
 import { injectGroveStyles, groveCSS } from "./styles.js";
@@ -62,4 +64,20 @@ test("plugins contribute toolbar items and chrome", () => {
   assert.ok(ran);
   assert.equal(container.querySelectorAll("span").length, 1);
   toolbar.destroy();
+});
+
+test("native Enter/split keeps the original block ID and assigns a unique new ID", () => {
+  const editor = createGroveEditor({ doc: base });
+  // Place the cursor mid-paragraph, then run the native split (Enter) command
+  // through the editor's native dispatch path.
+  const pos = 3; // inside "Hello"
+  const sel = TextSelection.create(editor.state.doc, pos);
+  editor.state = editor.state.apply(editor.state.tr.setSelection(sel));
+  splitBlock(editor.state, (tr) => (editor as any).dispatchNative(tr));
+  const blocks = editor.getEnvelope().content.content!;
+  assert.equal(blocks.length, 2);
+  const ids = blocks.map((b) => b.attrs!.id);
+  assert.equal(ids[0], "p1", "original block keeps its stable ID");
+  assert.ok(ids[1] && ids[1] !== "p1", "split block gets a fresh unique ID");
+  assert.equal(new Set(ids).size, 2, "no duplicate IDs");
 });

@@ -1,22 +1,33 @@
-// Application session: document load/save hooks, current-user context, coalesced
-// saves, and the single-writer conflict policy (pending/confirmed indicator and
-// refetch-and-reset on a stale revision). The transport is abstract so this works
-// against the Phase 3 Go service or a test double.
+// Application session: document load, current-user context, and intent-only
+// persistence against the Go command contract (POST /v1/documents/{id}/commands
+// with baseRevision + idempotencyKey). Local edits are applied optimistically by
+// the conforming core, queued as Grove commands, coalesced, and submitted one at
+// a time: at most one request is in flight, newer edits stay pending and are
+// submitted against the last accepted revision. A stale base revision triggers
+// refetch-and-reset; an accepted authoritative snapshot replaces divergent
+// optimistic state.
 import { createGroveEditor, GroveEditor } from "./editor.js";
-import type { Envelope } from "./document.js";
+import { commandFor } from "./collaborative-editor.js";
+import { apply, canonicalJSON, normalize, type Command, type Envelope } from "./document.js";
+import { fromPM } from "./convert.js";
+import type { Transaction } from "prosemirror-state";
 
 export interface GroveUser {
   id: string;
   displayName?: string;
 }
 
-export type SaveResult =
-  | { status: "accepted"; revision: number }
-  | { status: "conflict"; head: { envelope: Envelope; revision: number } };
+// SubmitResult mirrors the Go service: an accepted command returns the new
+// revision (and, over HTTP, the authoritative snapshot/hash); a stale
+// baseRevision returns the typed "conflict" error with no head attached, so the
+// client refetches.
+export type SubmitResult =
+  | { status: "accepted"; revision: number; snapshot?: Envelope; hash?: string; replayed?: boolean }
+  | { status: "conflict" };
 
 export interface GroveTransport {
   load(documentId: string): Promise<{ envelope: Envelope; revision: number }>;
-  save(documentId: string, baseRevision: number, envelope: Envelope): Promise<SaveResult>;
+  submit(documentId: string, baseRevision: number, idempotencyKey: string, command: Command): Promise<SubmitResult>;
 }
 
 export type SessionStatus = "pending" | "confirmed" | "conflict";
@@ -33,6 +44,7 @@ export interface SessionOptions {
   element?: HTMLElement;
   saveDelayMs?: number;
   onState?: (state: SessionState) => void;
+  onUnsupportedEdit?: (draft: Envelope) => void;
 }
 
 export interface DocumentSession {
@@ -43,44 +55,145 @@ export interface DocumentSession {
   destroy: () => void;
 }
 
+// coalesce merges consecutive insertText commands into one when they append at
+// adjacent code-point offsets in the same block, so a burst of typing becomes a
+// single intent submission.
+export function coalesceCommands(cmds: Command[]): Command[] {
+  const out: Command[] = [];
+  for (const cmd of cmds) {
+    const last = out[out.length - 1];
+    if (
+      last &&
+      last.type === "document.insertText" &&
+      cmd.type === "document.insertText" &&
+      last.target.nodeId === cmd.target.nodeId &&
+      last.target.from === last.target.to &&
+      cmd.target.from === cmd.target.to &&
+      cmd.target.from === last.target.from + Array.from(last.text ?? "").length
+    ) {
+      last.text = (last.text ?? "") + (cmd.text ?? "");
+      continue;
+    }
+    out.push({ ...cmd, target: { ...cmd.target } });
+  }
+  return out;
+}
+
 export async function createDocumentSession(opts: SessionOptions): Promise<DocumentSession> {
   const initial = await opts.transport.load(opts.documentId);
   let baseRevision = initial.revision;
   let state: SessionState = { status: "confirmed", revision: baseRevision };
+  let queue: Command[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let saving: Promise<void> | null = null;
+  let inFlight: Promise<void> | null = null;
+  let lastError = false;
+  let destroyed = false;
 
   const setState = (s: SessionState) => {
     state = s;
     opts.onState?.(s);
   };
 
-  const doSave = async (): Promise<void> => {
-    const result = await opts.transport.save(opts.documentId, baseRevision, editor.getEnvelope());
-    if (result.status === "accepted") {
-      baseRevision = result.revision;
-      setState({ status: "confirmed", revision: baseRevision });
-    } else {
-      // Stale write: refetch head and reset the editor (clears undo), notify host.
-      baseRevision = result.head.revision;
-      editor.reset(result.head.envelope);
-      setState({ status: "conflict", revision: baseRevision });
+  // reconcile makes the authoritative snapshot the source of truth once a
+  // command is accepted: with no pending edits the editor must equal the
+  // snapshot; with pending edits they are replayed on top of it.
+  const reconcile = (snapshot: Envelope) => {
+    let expected = snapshot;
+    try {
+      for (const cmd of queue) expected = apply(expected, cmd);
+    } catch {
+      // Pending intents no longer apply to the authoritative head: drop them
+      // and reset rather than keep a divergent optimistic document.
+      queue = [];
+      expected = snapshot;
+    }
+    if (canonicalJSON(editor.getEnvelope()) !== canonicalJSON(expected)) {
+      editor.reset(expected);
     }
   };
 
-  const scheduleSave = () => {
+  const drain = (): Promise<void> => {
+    if (inFlight) return inFlight;
+    if (destroyed || queue.length === 0) return Promise.resolve();
+    lastError = false;
+    queue = coalesceCommands(queue);
+    const command = queue.shift()!;
+    const base = baseRevision;
+    const key = globalThis.crypto.randomUUID();
+    const run = (async () => {
+      try {
+        const result = await opts.transport.submit(opts.documentId, base, key, command);
+        if (destroyed) return;
+        if (result.status === "accepted") {
+          baseRevision = result.revision;
+          if (result.snapshot) reconcile(result.snapshot);
+          setState({ status: queue.length ? "pending" : "confirmed", revision: baseRevision });
+        } else {
+          // Stale write: refetch head and reset the editor (clears undo and
+          // pending intents), then notify the host.
+          const head = await opts.transport.load(opts.documentId);
+          if (destroyed) return;
+          baseRevision = head.revision;
+          queue = [];
+          editor.reset(head.envelope);
+          setState({ status: "conflict", revision: baseRevision });
+        }
+      } catch {
+        // Transport failure: put the command back and stay pending so a later
+        // flush retries it with the same content against the same base. Do not
+        // auto-retry in a hot loop.
+        lastError = true;
+        queue.unshift(command);
+        setState({ status: "pending", revision: baseRevision });
+      } finally {
+        inFlight = null;
+        if (!destroyed && !lastError && queue.length) void drain();
+      }
+    })();
+    inFlight = run;
+    return run;
+  };
+
+  const enqueue = (cmd: Command) => {
+    queue.push(cmd);
     setState({ status: "pending", revision: baseRevision });
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      saving = doSave();
+      void drain();
     }, opts.saveDelayMs ?? 300);
+  };
+
+  const submitCommand = (cmd: Command): Envelope => {
+    const result = apply(editor.getEnvelope(), cmd);
+    enqueue(cmd);
+    return result;
+  };
+
+  const submitTransaction = (tr: Transaction): Envelope | false => {
+    const base = editor.getEnvelope();
+    if (!tr.docChanged) return base;
+    try {
+      const cmd = commandFor(tr);
+      const draft = { ...base, content: fromPM(tr.doc).content };
+      normalize(draft);
+      if (cmd && canonicalJSON(apply(base, cmd).content) === canonicalJSON(draft.content)) {
+        return submitCommand(cmd);
+      }
+    } catch {
+      // fall through to unsupported
+    }
+    const draft = { ...base, content: fromPM(tr.doc).content };
+    normalize(draft);
+    opts.onUnsupportedEdit?.(draft);
+    return false;
   };
 
   const editor = createGroveEditor({
     doc: initial.envelope,
     element: opts.element,
-    onChange: () => scheduleSave(),
+    submitCommand,
+    submitTransaction,
   });
 
   return {
@@ -94,12 +207,18 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
         clearTimeout(timer);
         timer = null;
       }
-      if (saving) await saving;
-      saving = doSave();
-      await saving;
+      // Wait for the in-flight request and every pending edit; drain chains
+      // follow-up submissions against the accepted revision automatically. A
+      // transport failure leaves the session pending for a later retry.
+      while (inFlight || queue.length) {
+        await drain();
+        if (lastError) break;
+      }
     },
     destroy: () => {
+      destroyed = true;
       if (timer) clearTimeout(timer);
+      queue = [];
       editor.destroy();
     },
   };

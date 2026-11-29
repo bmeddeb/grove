@@ -22,6 +22,27 @@ export interface GroveEditorOptions {
   onSelection?: (selection: Selection) => void;
 }
 
+export function newBlockId(): string {
+  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+    (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Native ProseMirror commands (Enter/split, paste) copy block attrs verbatim,
+// which duplicates stable IDs. Grove requires unique block IDs, so reassign a
+// fresh ID to any block whose ID already appeared earlier in the document.
+function ensureUniqueBlockIds(tr: Transaction): void {
+  if (!tr.docChanged) return;
+  const seen = new Set<string>();
+  const fixes: Array<{ pos: number; attrs: Record<string, any> }> = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
+    const id = node.attrs.id as string;
+    if (seen.has(id)) fixes.push({ pos, attrs: { ...node.attrs, id: newBlockId() } });
+    else seen.add(id);
+  });
+  for (const fix of fixes) tr.setNodeMarkup(fix.pos, undefined, fix.attrs);
+}
+
 export class GroveEditor {
   state: EditorState;
   view?: EditorView;
@@ -54,6 +75,9 @@ export class GroveEditor {
   }
 
   private dispatchNative(tr: Transaction): void {
+    // With a submitTransaction hook the host owns intent conversion (and split
+    // IDs); otherwise fix duplicated block IDs from native commands here.
+    if (!this.submitTransaction) ensureUniqueBlockIds(tr);
     const result = this.submitTransaction?.(tr);
     if (result === false) {
       this.view?.updateState(this.state);

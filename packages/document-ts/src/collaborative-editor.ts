@@ -40,7 +40,7 @@ function newBlockID(): string {
 
 // ProseMirror step maps use UTF-16 offsets. Translate the original changed range
 // instead of guessing from matching text, which can be ambiguous in repeated runs.
-function commandFor(tr: Transaction): Command | null {
+export function commandFor(tr: Transaction): Command | null {
   if (tr.mapping.maps.length !== 1) return null;
   const ranges: Array<[number, number, number, number]> = [];
   tr.mapping.maps[0].forEach((...range) => ranges.push(range));
