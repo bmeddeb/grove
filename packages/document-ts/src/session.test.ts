@@ -162,6 +162,48 @@ test("transport failure keeps edits pending for a later retry", async () => {
   session.destroy();
 });
 
+test("lost acceptance retries the exact submission before sending newer edits", async () => {
+  const server = goLikeTransport(env("Hello"), 1);
+  const calls: SubmitCall[] = [];
+  let committed: SubmitResult | undefined;
+  let loads = 0;
+  const transport: GroveTransport = {
+    load: async (id) => {
+      loads++;
+      return server.transport.load(id);
+    },
+    submit: async (id, base, key, command) => {
+      calls.push({ base, key, command });
+      if (committed && key === calls[0].key) {
+        assert.deepEqual(calls.at(-1), calls[0]);
+        return committed;
+      }
+      const result = await server.transport.submit(id, base, key, command);
+      if (calls.length === 1) {
+        committed = result;
+        throw new Error("response lost after commit");
+      }
+      return result;
+    },
+  };
+  const session = await createDocumentSession({ documentId: "d1", transport, user: { id: "u1" }, saveDelayMs: 1000 });
+  session.editor.apply({ type: "document.insertText", target: { nodeId: "p1", from: 5, to: 5 }, text: "!" });
+  await session.flush();
+  assert.equal(server.revision(), 2);
+  assert.equal(session.state.status, "pending");
+  session.editor.apply({ type: "document.insertText", target: { nodeId: "p1", from: 6, to: 6 }, text: "?" });
+  await session.flush();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.equal(calls[2].base, 2);
+  assert.notEqual(calls[2].key, calls[0].key);
+  assert.equal(loads, 1);
+  assert.equal(textOf(server.head()), "Hello!?");
+  assert.equal(textOf(session.editor.getEnvelope()), "Hello!?");
+  assert.deepEqual(session.state, { status: "confirmed", revision: 3 });
+  session.destroy();
+});
+
 test("coalesceCommands merges only adjacent inserts in the same block", () => {
   const ins = (nodeId: string, from: number, text: string): Command => ({
     type: "document.insertText", target: { nodeId, from, to: from }, text,

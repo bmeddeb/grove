@@ -84,6 +84,7 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
   let baseRevision = initial.revision;
   let state: SessionState = { status: "confirmed", revision: baseRevision };
   let queue: Command[] = [];
+  let unacknowledged: { command: Command; base: number; key: string } | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<void> | null = null;
   let lastError = false;
@@ -114,17 +115,20 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
 
   const drain = (): Promise<void> => {
     if (inFlight) return inFlight;
-    if (destroyed || queue.length === 0) return Promise.resolve();
+    if (destroyed || (!unacknowledged && queue.length === 0)) return Promise.resolve();
     lastError = false;
-    queue = coalesceCommands(queue);
-    const command = queue.shift()!;
-    const base = baseRevision;
-    const key = globalThis.crypto.randomUUID();
-    const run = (async () => {
+    if (!unacknowledged) {
+      queue = coalesceCommands(queue);
+      unacknowledged = { command: queue.shift()!, base: baseRevision, key: globalThis.crypto.randomUUID() };
+    }
+    const { command, base, key } = unacknowledged;
+    const run = Promise.resolve().then(async () => {
       try {
+        if (destroyed) return;
         const result = await opts.transport.submit(opts.documentId, base, key, command);
         if (destroyed) return;
         if (result.status === "accepted") {
+          unacknowledged = null;
           baseRevision = result.revision;
           if (result.snapshot) reconcile(result.snapshot);
           setState({ status: queue.length ? "pending" : "confirmed", revision: baseRevision });
@@ -133,23 +137,23 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
           // pending intents), then notify the host.
           const head = await opts.transport.load(opts.documentId);
           if (destroyed) return;
+          unacknowledged = null;
           baseRevision = head.revision;
           queue = [];
           editor.reset(head.envelope);
           setState({ status: "conflict", revision: baseRevision });
         }
       } catch {
-        // Transport failure: put the command back and stay pending so a later
-        // flush retries it with the same content against the same base. Do not
-        // auto-retry in a hot loop.
+        // A later flush retries the exact submission, including its key. Keep
+        // it separate from newer edits so coalescing cannot change the intent.
+        if (destroyed) return;
         lastError = true;
-        queue.unshift(command);
         setState({ status: "pending", revision: baseRevision });
       } finally {
         inFlight = null;
         if (!destroyed && !lastError && queue.length) void drain();
       }
-    })();
+    });
     inFlight = run;
     return run;
   };
@@ -210,7 +214,7 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
       // Wait for the in-flight request and every pending edit; drain chains
       // follow-up submissions against the accepted revision automatically. A
       // transport failure leaves the session pending for a later retry.
-      while (inFlight || queue.length) {
+      while (!destroyed && (inFlight || unacknowledged || queue.length)) {
         await drain();
         if (lastError) break;
       }
@@ -219,6 +223,7 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
       destroyed = true;
       if (timer) clearTimeout(timer);
       queue = [];
+      unacknowledged = null;
       editor.destroy();
     },
   };
