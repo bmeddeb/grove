@@ -9,8 +9,12 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
 - DOCX is implemented natively over `archive/zip` + `encoding/xml` against the open
   OOXML standard. No third-party DOCX library is used, avoiding additional license
   and fidelity risk. A richer converter can be selected later if requirements grow.
-- Import is sanitized with a strict tag/mark allowlist; scripts, styles, and unsafe
-  URL schemes are dropped (Phase 0 content-safety rules).
+- HTML import and browser paste convert supported HTML into Grove nodes and
+  marks. Both drop subtrees rooted at `script`, `style`, `iframe`, `object`,
+  `embed`, `link`, `meta`, or `template`, as well as foreign-namespace
+  subtrees. Other unsupported HTML wrappers can contribute their text. Link
+  labels remain as text when their addresses fail the URL allowlist.
+  [Content safety rules](DOCUMENT_SCHEMA.md#content-safety)
 
 ## Supported feature matrix
 
@@ -36,8 +40,8 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
 
 - Tables, images, page layout, headers/footers (GROVE-40) and comments/suggestions
   (GROVE-41) are prioritized future work, not part of this baseline.
-- DOCX links, nested lists beyond one level, and rich styles are out of scope for
-  the current subset; they are documented here so callers know the limits.
+- DOCX import keeps hyperlink labels as text. The DOCX subset supports lists
+  one level deep and the formatting shown in the feature matrix.
 - HTML import preserves non-negative ordered-list starts within the JavaScript
   safe integer range. Other start values fall back to the default of 1.
 

@@ -188,6 +188,38 @@ func TestAgentWritePolicyOnApplyAndDocumentCommand(t *testing.T) {
 	}
 }
 
+func TestDocumentLinkPolicyAcrossCommandCallers(t *testing.T) {
+	f := setupAgent(t)
+	link := document.Command{
+		Type:   document.CmdSetLink,
+		Target: document.Target{NodeID: "p1", To: 1},
+		Href:   "https://example.test/line\nbreak",
+	}
+	path := "/v1/documents/" + f.document + "/commands"
+	request := map[string]any{
+		"documentId": f.document, "baseRevision": 1, "idempotencyKey": "link", "command": &link,
+	}
+	status, body := callJSON(t, f.handler, "POST", "/v1/agent/apply", f.agentToken, request)
+	expectErrorCode(t, status, body, 400, "unsafe_content")
+
+	status, body = callJSON(t, f.handler, "POST", "/v1/agent/proposals", f.agentToken, map[string]any{
+		"documentId": f.document, "baseRevision": 1, "command": &link,
+	})
+	expectErrorCode(t, status, body, 400, "unsafe_content")
+
+	status, body = callJSON(t, f.handler, "POST", path, f.ownerToken, map[string]any{
+		"baseRevision": 1, "idempotencyKey": "human-link", "command": &link,
+	})
+	expectErrorCode(t, status, body, 400, "invalid_command")
+
+	link.Href = "HTTPS://example.test/?a=1&b=2"
+	request["idempotencyKey"] = "safe-link"
+	status, body = callJSON(t, f.handler, "POST", "/v1/agent/apply", f.agentToken, request)
+	if status != 200 || body["revision"] != float64(2) {
+		t.Fatalf("safe agent link was rejected or revision advanced on rejection: %d %v", status, body)
+	}
+}
+
 func TestProposalReviewRequiresExplicitHumanDecision(t *testing.T) {
 	f := setupAgent(t)
 	request := map[string]any{"documentId": f.document, "baseRevision": 1, "command": map[string]any{"type": document.CmdRead}}

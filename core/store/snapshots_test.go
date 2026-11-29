@@ -70,6 +70,87 @@ func TestInitialSnapshotsStoreTheBytesThatWereHashed(t *testing.T) {
 	}
 }
 
+func TestNewDocumentSnapshotRejectsUnsupportedContent(t *testing.T) {
+	st, tenant, actor, env := snapshotStoreFixture(t)
+	for _, tc := range []struct {
+		name   string
+		code   string
+		change func(*document.Envelope)
+	}{
+		{"node attribute", document.CodeInvalidSchema, func(e *document.Envelope) {
+			e.FindBlock("p1").Attrs["displayHint"] = "opaque"
+		}},
+		{"mark attribute", document.CodeInvalidSchema, func(e *document.Envelope) {
+			e.FindBlock("p1").Content[0].Marks = []document.Mark{{Type: document.MarkBold, Attrs: map[string]any{"label": "opaque"}}}
+		}},
+		{"marks on a block", document.CodeInvalidSchema, func(e *document.Envelope) {
+			e.FindBlock("p1").Marks = []document.Mark{{Type: document.MarkBold}}
+		}},
+		{"legacy-only link", document.CodeUnknownMark, func(e *document.Envelope) {
+			e.FindBlock("p1").Content[0].Marks = []document.Mark{{Type: document.MarkLink, Attrs: map[string]any{"href": "https:example.test"}}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := env.Clone()
+			tc.change(input)
+			_, err := st.CreateDocument(tenant, actor, "document", "new snapshot", nil, input)
+			var invalid *document.Error
+			if !errors.As(err, &invalid) || invalid.Code != tc.code {
+				t.Fatalf("new document error = %v, want %s", err, tc.code)
+			}
+		})
+	}
+}
+
+func TestStoredV1ContentAndRetrySurviveAuthoredPolicies(t *testing.T) {
+	st, tenant, actor, env := snapshotStoreFixture(t)
+	const href = "https:example.test"
+	p := env.FindBlock("p1")
+	p.Attrs["displayHint"] = "opaque"
+	p.Content[0].Marks = []document.Mark{{Type: document.MarkLink, Attrs: map[string]any{"href": href}}}
+	env.Content.Content = append(env.Content.Content, document.NewParagraph("p2"))
+	data, hash, err := document.EncodeSnapshot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := st.createSnapshotRecord(tenant, actor, "document", "stored v1", nil, initialSnapshot{
+		schema: document.SchemaName, version: document.SchemaVersion, data: data, hash: hash, source: "system",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, revision, err := st.HeadSnapshot(doc.ID)
+	if err != nil || revision != 1 {
+		t.Fatalf("historical head = %v at %d, %v", head, revision, err)
+	}
+	block := head.FindBlock("p1")
+	if block.Attrs["displayHint"] != "opaque" || block.Content[0].Marks[0].Attrs["href"] != href {
+		t.Fatalf("historical fields changed: %+v", block)
+	}
+	cmd := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p2"}, Text: "ordinary edit"}
+	accepted, err := st.SubmitCollaborativeCommand(doc.ID, actor, 1, "edit", cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block = accepted.Snapshot.FindBlock("p1")
+	if block.Attrs["displayHint"] != "opaque" || block.Content[0].Marks[0].Attrs["href"] != href {
+		t.Fatalf("unrelated edit changed historical fields: %+v", block)
+	}
+	policyError := errors.New("new submission rejected by ingress policy")
+	policy := func() error { return policyError }
+	replay, err := st.SubmitCollaborativeCommandWithPolicy(doc.ID, actor, 1, "edit", cmd, policy)
+	if err != nil || !replay.Replayed || replay.Revision != accepted.Revision || replay.Hash != accepted.Hash {
+		t.Fatalf("matching retry = %+v, %v; want revision %d with same hash", replay, err, accepted.Revision)
+	}
+	if _, err := st.SubmitCollaborativeCommandWithPolicy(doc.ID, actor, 2, "fresh", cmd, policy); !errors.Is(err, policyError) {
+		t.Fatalf("fresh request policy error = %v, want %v", err, policyError)
+	}
+	stored, err := st.GetVersion(doc.ID, 1)
+	if err != nil || stored.ContentHash != hash || !bytes.Equal(stored.Snapshot, data) {
+		t.Fatalf("historical bytes or recorded hash changed: %+v, %v", stored, err)
+	}
+}
+
 func TestMaterializingLegacySnapshotPreservesOffsetsAndHistory(t *testing.T) {
 	st, tenant, actor, env := snapshotStoreFixture(t)
 	doc, err := st.CreateDocument(tenant, actor, "document", "legacy", nil, env)

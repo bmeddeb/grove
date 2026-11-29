@@ -44,6 +44,25 @@ func TestHTMLImportPreservesMixedListItemsAndWrappedBlocks(t *testing.T) {
 	}
 }
 
+func TestHTMLImportKeepsOnlySupportedHTMLAndLinkAttributes(t *testing.T) {
+	src := `<p id="custom">Before<svg><foreignObject><p>Vector label</p></foreignObject></svg><math><mtext>Math label</mtext></math> <strong title="formatting">bold</strong> <a href="HTTPS://example.test" title="label">safe</a> <a xlink:href="https://example.test">plain</a> <a href="https://example.test/line&#127;break">label</a></p>`
+	env, err := ImportHTML(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := document.Validate(env); err != nil {
+		t.Fatalf("invalid imported snapshot: %v", err)
+	}
+	want := `<p>Before <strong>bold</strong> <a href="HTTPS://example.test">safe</a> plain label</p>`
+	if got := ExportHTML(env); got != want {
+		t.Fatalf("HTML = %q, want %q", got, want)
+	}
+	paragraph := env.Content.Content[0]
+	if len(paragraph.Attrs) != 1 || paragraph.ID() == "custom" {
+		t.Fatalf("import copied source paragraph attributes: %v", paragraph.Attrs)
+	}
+}
+
 func TestHTMLAndTextPreserveOrderedListStartsAfterJSONRoundTrip(t *testing.T) {
 	env, err := ImportHTML(`<ol start="5"><li>First</li><li>Second</li></ol><ol start="0"><li>Zero</li></ol><ol><li>Default</li></ol><ol start="-1"><li>Fallback</li></ol><ol start="9223372036854775807"><li>Out of range</li></ol>`)
 	if err != nil {

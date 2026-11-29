@@ -198,7 +198,7 @@ Command submission is intent-only: `baseRevision`, an idempotency key, and the c
 - Wire contract: the published OpenAPI 3.0 description served at `GET /v1/openapi.json` ([`core/service/openapi.go`](../../core/service/openapi.go)).
 - Document schema: [`grove.document@1` JSON Schema](../../core/document/schema_v1.json) and [snapshot persistence and versioning](DOCUMENT_SCHEMA.md). The binding Go/TypeScript command fixtures live in the [document conformance corpus](../../core/document/testdata/corpus.json).
 - Workbook schema: `grove.workbook@1` ([`core/workbook/model.go`](../../core/workbook/model.go)); the cell/range command contract and its binding conformance corpus live in [`core/workbook/testdata/corpus.json`](../../core/workbook/testdata/corpus.json). Both content types share the platform canonicalizer ([`core/canonical`](../../core/canonical/canonical.go)).
-- Document commands, revisions, and errors are described in the [command reference](DOCUMENT_COMMANDS.md). The content-safety allowlists are tracked by GROVE-8.
+- Document commands, revisions, and errors are described in the command reference. GROVE-8 defines the content safety rules. [Command reference](DOCUMENT_COMMANDS.md) · [Content safety](DOCUMENT_SCHEMA.md#content-safety)
 
 ## 5. Risks and decisions to resolve before implementation
 

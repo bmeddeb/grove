@@ -2,7 +2,6 @@ package service
 
 import (
 	"encoding/json"
-	"strings"
 	"sync"
 	"time"
 
@@ -50,20 +49,6 @@ func (rl *RateLimiter) Allow(principal string) bool {
 	return false
 }
 
-// ---- untrusted-content safety for agent-authored links ----
-
-func safeHref(href string) bool {
-	l := strings.ToLower(href)
-	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "mailto:")
-}
-
-func agentCommandSafe(cmd document.Command) bool {
-	if cmd.Type == document.CmdSetLink {
-		return safeHref(cmd.Href)
-	}
-	return true
-}
-
 type AgentResult = store.AgentSubmitResult
 
 func isAgent(kind string) bool { return kind == "agent" || kind == "service" }
@@ -81,7 +66,7 @@ func (s *Service) requireAgentWriter(docID, principal string) error {
 }
 
 func (s *Service) checkAgentWrite(principal string, cmd document.Command) error {
-	if !agentCommandSafe(cmd) {
+	if cmd.Type == document.CmdSetLink && !document.ValidLinkHref(cmd.Href) {
 		return &Error{Code: "unsafe_content", Message: "agent link href not in allowlist"}
 	}
 	if s.Limiter != nil && !s.Limiter.Allow(principal) {

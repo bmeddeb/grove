@@ -35,13 +35,33 @@ normalization removes empty runs and combines adjacent runs with equal marks.
 [Go model](../../core/document/model.go) · [Normalization](../../core/document/normalize.go)
 
 Use the JSON Schema for structural checks and the Go validator for acceptance.
-The runtime verifies that block IDs are unique across the tree and that links
-use HTTP, HTTPS, or mailto. Clipboard and file-import sanitization apply at
-their own boundaries. Attribute maps preserve the current v1 compatibility
-behavior of accepting additional keys. Only the documented attributes have
-defined meaning. The complete attribute allowlist and content-safety contract
-are tracked separately in GROVE-8.
+The runtime requires unique block IDs across the tree.
+
+### Content safety
+
+Grove validates the supported node and mark types, fields, and attributes when
+it creates a document from a supplied snapshot or an imported file.
+
+| Node or mark | Allowed attributes |
+| --- | --- |
+| Paragraph | `id` |
+| Heading | `id`, `level` |
+| Ordered list | `start` |
+| Link | `href` |
+| Document, bullet list, list item, text, bold, italic, code | None |
+
+The envelope's `metadata` object holds content metadata such as locale.
+Link commands, new snapshots, and HTML conversions share one URL allowlist.
+Grove accepts prefixes `http://`, `https://`, and `mailto:` regardless of case
+and rejects ASCII control characters U+0000 through U+001F and U+007F anywhere
+in a URL. The same rule governs clickable links in the editor and HTML export.
 [Runtime validation](../../core/document/schema.go) · [Conversion boundaries](IMPORT_EXPORT.md)
+
+Historical v1 snapshots can contain additional attribute keys and link
+addresses accepted by the earlier case-insensitive `http:`, `https:`, and
+`mailto:` checks. Grove treats additional keys as opaque data. The editor
+and HTML export present link labels as text when their addresses fail the
+current rule.
 
 ## Persistence and versioning
 

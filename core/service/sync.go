@@ -65,7 +65,6 @@ type syncBackend[Snapshot, Command, Selection any] struct {
 	submit           func(id, principal string, base int64, key string, command Command) (syncResult[Snapshot], error)
 	listPeers        func(id string) ([]store.SyncPeerFor[Selection], error)
 	upsertPeer       func(id string, peer store.SyncPeerFor[Selection]) error
-	validateCommand  func(Command) *Error
 	validSelection   func(*Selection) bool
 	humanWritersOnly bool
 	strictMessages   bool
@@ -125,7 +124,12 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 		authorize: s.authorize,
 		head:      s.Store.SyncHead,
 		submit: func(id, principal string, base int64, key string, cmd document.Command) (syncResult[document.Envelope], error) {
-			result, err := s.Store.SubmitCollaborativeCommand(id, principal, base, key, cmd)
+			result, err := s.Store.SubmitCollaborativeCommandWithPolicy(id, principal, base, key, cmd, func() error {
+				if cmd.Type == document.CmdSetLink && !document.ValidLinkHref(cmd.Href) {
+					return &Error{Code: "unsafe_content", Message: "link href not in allowlist"}
+				}
+				return nil
+			})
 			if err != nil {
 				return syncResult[document.Envelope]{}, err
 			}
@@ -133,12 +137,6 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 		},
 		listPeers:  s.Store.SyncPeers,
 		upsertPeer: s.Store.UpsertSyncPeer,
-		validateCommand: func(cmd document.Command) *Error {
-			if cmd.Type == document.CmdSetLink && !safeHref(cmd.Href) {
-				return &Error{Code: "unsafe_content", Message: "link href not in allowlist"}
-			}
-			return nil
-		},
 		validSelection: func(target *document.Target) bool {
 			return target.NodeID != "" && target.From >= 0 && target.To >= target.From
 		},
@@ -308,11 +306,6 @@ func (socket *syncSocket[Snapshot, Command, Selection]) handle(ctx context.Conte
 		}
 		if strings.TrimSpace(req.Key) == "" || len(req.Key) > 128 || req.BaseRevision < 1 || req.Command == nil {
 			return socket.sendError(ctx, req.Key, &Error{Code: "invalid_command", Message: "a key, positive base revision and command are required"})
-		}
-		if socket.backend.validateCommand != nil {
-			if err := socket.backend.validateCommand(*req.Command); err != nil {
-				return socket.sendError(ctx, req.Key, err)
-			}
 		}
 		result, err := socket.backend.submit(socket.docID, socket.peer.PrincipalID, req.BaseRevision, req.Key, *req.Command)
 		if err != nil {

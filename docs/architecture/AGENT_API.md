@@ -22,6 +22,12 @@ regular document command route use the same safety policy, rate limit, and
 audit transaction. Agent edits use those HTTP routes while the collaboration
 WebSocket accepts interactive human writes.
 
+Agents submit typed document commands. Grove interprets insertion and
+replacement strings as literal text. A link command must pass the document
+URL allowlist. Agent submissions that fail this check return
+`unsafe_content`.
+[Document content safety](DOCUMENT_SCHEMA.md#content-safety)
+
 Submit proposals at `POST /v1/agent/proposals`. A reviewer calls
 `POST /v1/agent/proposals/{id}/review` with an explicit boolean `approve`.
 Approval checks the original agent's write access and content policy again.

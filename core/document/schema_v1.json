@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:grove:schema:document:1",
   "title": "Grove document snapshot version 1",
-  "description": "The persisted grove.document@1 envelope. Grove's runtime also validates block ID uniqueness and link schemes.",
+  "description": "The persisted grove.document@1 envelope. Grove's runtime also validates block ID uniqueness and link schemes. Creation and import apply the authored content rules in the document schema reference.",
   "type": "object",
   "required": ["schema", "schemaVersion", "content"],
   "additionalProperties": false,
@@ -39,7 +39,7 @@
     },
     "attributes": {
       "type": "object",
-      "$comment": "Current Grove validators allow extra keys in attribute maps. Only the attributes named by the applicable node or mark have defined behavior."
+      "$comment": "Stored version 1 revisions may contain opaque attributes. New documents accept only attributes named by the applicable node or mark."
     },
     "blockId": {
       "type": "string",
@@ -152,7 +152,7 @@
                 "href": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "Grove's runtime requires an HTTP, HTTPS, or mailto scheme."
+                  "description": "Stored links use an HTTP, HTTPS, or mailto scheme. New links require an http://, https://, or mailto: prefix without ASCII control characters."
                 }
               }
             }

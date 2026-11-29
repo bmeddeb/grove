@@ -18,19 +18,25 @@ const maxRebaseRevisions = 128
 // SubmitCommand executes a command against the requested head. Existing HTTP
 // callers retain their strict revision and idempotency semantics.
 func (s *Store) SubmitCommand(docID, actor string, baseRevision int64, key string, cmd document.Command) (*SubmitResult, error) {
-	return s.submit(docID, actor, baseRevision, key, cmd, false)
+	return s.submit(docID, actor, baseRevision, key, cmd, false, nil)
 }
 
 // SubmitCollaborativeCommand rebases eligible stale commands. Each key belongs
 // to an actor and document and can identify only one original request.
 func (s *Store) SubmitCollaborativeCommand(docID, actor string, baseRevision int64, key string, cmd document.Command) (*SubmitResult, error) {
+	return s.SubmitCollaborativeCommandWithPolicy(docID, actor, baseRevision, key, cmd, nil)
+}
+
+// SubmitCollaborativeCommandWithPolicy applies the ingress policy only to a
+// fresh request. A matching retry returns its recorded result.
+func (s *Store) SubmitCollaborativeCommandWithPolicy(docID, actor string, baseRevision int64, key string, cmd document.Command, policy func() error) (*SubmitResult, error) {
 	if key == "" || len(key) > 128 || baseRevision < 1 {
 		return nil, &document.Error{Code: document.CodeInvalidCommand, Message: "a positive base revision and a key of 1 to 128 bytes are required"}
 	}
-	return s.submit(docID, actor, baseRevision, key, cmd, true)
+	return s.submit(docID, actor, baseRevision, key, cmd, true, policy)
 }
 
-func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd document.Command, collaborative bool) (*SubmitResult, error) {
+func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd document.Command, collaborative bool, policy func() error) (*SubmitResult, error) {
 	if !s.validID(docID) {
 		return nil, ErrNotFound
 	}
@@ -59,6 +65,11 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		replayed, err := replayCollaboration(tx, docID, actor, key, fingerprint)
 		if err != nil || replayed != nil {
 			return replayed, err
+		}
+		if policy != nil {
+			if err := policy(); err != nil {
+				return nil, err
+			}
 		}
 	} else if key != "" {
 		replayed, err := replayCommand(tx, docID, key)

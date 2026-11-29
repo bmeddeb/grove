@@ -2,11 +2,22 @@ package document
 
 import "strings"
 
-// ValidLinkHref reports whether href uses a declared safe scheme (http, https,
-// mailto), matching the editor paste allowlist. Grove applies this one policy to
-// link commands, loaded snapshots, and pasted content alike, rejecting other
-// schemes such as javascript:, ftp:, and data:.
+// ValidLinkHref reports whether Grove can author or render href. Use explicit
+// HTTP and HTTPS prefixes to avoid resolving a scheme-only value against the
+// browser's base URL.
 func ValidLinkHref(href string) bool {
+	if !(hasLinkPrefix(href, "http://") || hasLinkPrefix(href, "https://") || hasLinkPrefix(href, "mailto:")) {
+		return false
+	}
+	return strings.IndexFunc(href, func(r rune) bool { return r < ' ' || r == 0x7f }) < 0
+}
+
+func hasLinkPrefix(href, prefix string) bool {
+	return len(href) >= len(prefix) && strings.EqualFold(href[:len(prefix)], prefix)
+}
+
+// Preserve validation of links already stored under the original v1 contract.
+func validStoredLinkHref(href string) bool {
 	lower := strings.ToLower(href)
 	return strings.HasPrefix(lower, "http:") ||
 		strings.HasPrefix(lower, "https:") ||
@@ -171,11 +182,62 @@ func validateMark(m Mark) error {
 		return nil
 	case MarkLink:
 		href, _ := m.Attrs["href"].(string)
-		if !ValidLinkHref(href) {
+		if !validStoredLinkHref(href) {
 			return errf(CodeUnknownMark, "link mark requires an http, https, or mailto href")
 		}
 		return nil
 	default:
 		return errf(CodeUnknownMark, "unsupported mark %q", m.Type)
+	}
+}
+
+// validateAuthoredNode restricts attributes and fields on new content after
+// Validate has checked the tree. Existing revisions may contain opaque fields.
+func validateAuthoredNode(n *Node) error {
+	for key := range n.Attrs {
+		if !allowedNodeAttribute(n.Type, key) {
+			return errf(CodeInvalidSchema, "attribute %q is unsupported on %s", key, n.Type)
+		}
+	}
+	if n.Type == TypeText {
+		if len(n.Content) != 0 {
+			return errf(CodeInvalidSchema, "text nodes cannot contain child nodes")
+		}
+		for _, mark := range n.Marks {
+			for key := range mark.Attrs {
+				if mark.Type != MarkLink || key != "href" {
+					return errf(CodeInvalidSchema, "attribute %q is unsupported on %s marks", key, mark.Type)
+				}
+			}
+			if mark.Type == MarkLink {
+				href, _ := mark.Attrs["href"].(string)
+				if !ValidLinkHref(href) {
+					return errf(CodeUnknownMark, "link mark requires an http://, https://, or mailto: href without ASCII control characters")
+				}
+			}
+		}
+		return nil
+	}
+	if n.Text != "" || len(n.Marks) != 0 {
+		return errf(CodeInvalidSchema, "only text nodes can carry text and marks")
+	}
+	for _, child := range n.Content {
+		if err := validateAuthoredNode(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func allowedNodeAttribute(kind, key string) bool {
+	switch kind {
+	case TypeParagraph:
+		return key == "id"
+	case TypeHeading:
+		return key == "id" || key == "level"
+	case TypeOrderedList:
+		return key == "start"
+	default:
+		return false
 	}
 }

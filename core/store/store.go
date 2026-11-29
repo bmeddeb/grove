@@ -227,7 +227,7 @@ func (s *Store) ImportDocument(tenantID, creator, title string, env *document.En
 }
 
 func (s *Store) createDocument(tenantID, creator, kind, title string, metadata map[string]any, env *document.Envelope, source string) (*Document, error) {
-	snap, hash, err := document.EncodeSnapshot(env)
+	snap, hash, err := document.EncodeNewSnapshot(env)
 	if err != nil {
 		return nil, err
 	}

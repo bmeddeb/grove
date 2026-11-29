@@ -22,11 +22,6 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-func safeHref(href string) bool {
-	l := strings.ToLower(href)
-	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "mailto:")
-}
-
 var hardBreakHTML = strings.NewReplacer("\r\n", "<br>", "\r", "<br>", "\n", "<br>")
 
 // ---- export ----
@@ -89,7 +84,7 @@ func writeInlineHTML(b *strings.Builder, n *document.Node) {
 				s = "<code>" + s + "</code>"
 			case document.MarkLink:
 				href, _ := m.Attrs["href"].(string)
-				if safeHref(href) {
+				if document.ValidLinkHref(href) {
 					s = `<a href="` + stdhtml.EscapeString(href) + `">` + s + "</a>"
 				}
 			}
@@ -180,8 +175,14 @@ func ImportHTML(src string) (*document.Envelope, error) {
 	var body *html.Node
 	var find func(*html.Node)
 	find = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "body" {
-			body = n
+		if n.Type == html.ElementNode {
+			if n.Namespace != "" {
+				return
+			}
+			if n.Data == "body" {
+				body = n
+				return
+			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			find(c)
@@ -196,7 +197,7 @@ func ImportHTML(src string) (*document.Envelope, error) {
 	return env, nil
 }
 
-var dropTags = map[string]bool{"script": true, "style": true, "iframe": true, "object": true, "embed": true, "link": true, "meta": true, "template": true}
+var dropTags = map[string]bool{"script": true, "style": true, "iframe": true, "object": true, "embed": true, "link": true, "meta": true, "base": true, "title": true, "template": true}
 
 func para(content []*document.Node) *document.Node {
 	return &document.Node{Type: document.TypeParagraph, Attrs: map[string]any{"id": newID()}, Content: content}
@@ -266,7 +267,7 @@ func htmlListFrom(n *html.Node, marks []document.Mark) *document.Node {
 		}
 	}
 	for item := n.FirstChild; item != nil; item = item.NextSibling {
-		if item.Type != html.ElementNode || item.Data != "li" {
+		if item.Type != html.ElementNode || item.Namespace != "" || item.Data != "li" {
 			continue
 		}
 		blocks := htmlBlocksFrom(item, marks)
@@ -299,7 +300,7 @@ func walkHTML(n *html.Node, marks []document.Mark, addInline func(*document.Node
 		}
 		return
 	}
-	if n.Type != html.ElementNode || dropTags[n.Data] {
+	if n.Type != html.ElementNode || n.Namespace != "" || dropTags[n.Data] {
 		return
 	}
 	if n.Data == "br" {
@@ -318,7 +319,7 @@ func walkHTML(n *html.Node, marks []document.Mark, addInline func(*document.Node
 	case "code":
 		mark.Type = document.MarkCode
 	case "a":
-		if href := attr(n, "href"); safeHref(href) {
+		if href := attr(n, "href"); document.ValidLinkHref(href) {
 			mark = document.Mark{Type: document.MarkLink, Attrs: map[string]any{"href": href}}
 		}
 	}
@@ -332,7 +333,7 @@ func walkHTML(n *html.Node, marks []document.Mark, addInline func(*document.Node
 
 func attr(n *html.Node, key string) string {
 	for _, a := range n.Attr {
-		if a.Key == key {
+		if a.Namespace == "" && a.Key == key {
 			return a.Val
 		}
 	}

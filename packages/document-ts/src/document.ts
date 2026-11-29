@@ -62,10 +62,14 @@ const isBlock = (n: GNode | undefined) =>
 
 export const normalizeString = (s: string) => s.normalize("NFC");
 
-// validLinkHref is the single declared link-scheme policy (http, https, mailto),
-// shared by link commands, loaded-snapshot validation, and the paste allowlist.
-// Other schemes (javascript:, ftp:, data:, …) are rejected everywhere.
-export const validLinkHref = (href: string): boolean => /^(https?:|mailto:)/i.test(href);
+// Existing v1 snapshots retain their links. Go's original strings.ToLower
+// also matched the dotted capital I in the stored mailto scheme.
+export const validStoredLinkHref = (href: unknown): href is string =>
+  typeof href === "string" && /^(https?:|ma[i\u0130]lto:)/i.test(href);
+
+// New links and rendered HTML use the same scheme and character allowlist.
+export const validLinkHref = (href: unknown): href is string =>
+  typeof href === "string" && /^(https?:\/\/|mailto:)/i.test(href) && !/[\u0000-\u001f\u007f]/.test(href);
 
 // ---- marks helpers ----
 
@@ -239,7 +243,8 @@ function validateContainer(n: GNode): void {
 }
 
 function validateBlock(n: GNode): void {
-  if (!n.attrs?.id) throw err("invalid_schema", `block ${n.type} missing stable id`);
+  if (typeof n.attrs?.id !== "string" || !n.attrs.id)
+    throw err("invalid_schema", `block ${n.type} missing stable id`);
   if (n.type === "heading") {
     const level = n.attrs.level;
     if (!Number.isInteger(level) || level < 1 || level > 6)
@@ -269,7 +274,7 @@ function validateInline(n: GNode): void {
     if (m.type === "bold" || m.type === "italic" || m.type === "code") continue;
     if (m.type === "link") {
       const href = m.attrs?.href;
-      if (typeof href !== "string" || !validLinkHref(href))
+      if (!validStoredLinkHref(href))
         throw err("unknown_mark", "link mark requires an http, https, or mailto href");
       continue;
     }
@@ -447,8 +452,9 @@ function markTransform(cmd: Command, mid: Segment[]): (m: Mark[] | undefined) =>
       : (m) => removeMarkType(m, cmd.mark!);
   }
   if (cmd.type === "document.setLink") {
-    if (!validLinkHref(cmd.href ?? "")) throw err("invalid_command", "setLink requires an http, https, or mailto href");
-    const href = cmd.href!;
+    const href = cmd.href;
+    if (!validLinkHref(href))
+      throw err("invalid_command", "setLink requires an http://, https://, or mailto: href without ASCII control characters");
     return (m) => addMark(removeMarkType(m, "link"), { type: "link", attrs: { href } });
   }
   return (m) => removeMarkType(m, "link");

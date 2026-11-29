@@ -10,8 +10,23 @@ import (
 // EncodeSnapshot serializes a normalized copy of the current document schema
 // with JCS. It hashes the exact bytes it returns for immutable storage.
 func EncodeSnapshot(env *Envelope) (snapshot []byte, hash string, err error) {
+	return encodeSnapshot(env, false)
+}
+
+// EncodeNewSnapshot applies the content allowlist at document creation and
+// import. Existing revision reads and edits use the persisted v1 contract.
+func EncodeNewSnapshot(env *Envelope) (snapshot []byte, hash string, err error) {
+	return encodeSnapshot(env, true)
+}
+
+func encodeSnapshot(env *Envelope, authored bool) (snapshot []byte, hash string, err error) {
 	if err := Validate(env); err != nil {
 		return nil, "", err
+	}
+	if authored {
+		if err := validateAuthoredNode(env.Content); err != nil {
+			return nil, "", err
+		}
 	}
 	normalized := env.Clone()
 	Normalize(normalized)

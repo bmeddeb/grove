@@ -71,7 +71,7 @@ func markTransform(cmd Command, mid []segment) (func([]Mark) []Mark, error) {
 
 	case CmdSetLink:
 		if !ValidLinkHref(cmd.Href) {
-			return nil, errf(CodeInvalidCommand, "setLink requires an http, https, or mailto href")
+			return nil, errf(CodeInvalidCommand, "setLink requires an http://, https://, or mailto: href without ASCII control characters")
 		}
 		href := cmd.Href
 		return func(m []Mark) []Mark {

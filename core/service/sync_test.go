@@ -321,3 +321,27 @@ func TestSyncConflictReturnsCurrentSnapshot(t *testing.T) {
 	}
 	assertSyncText(t, conflict.Snapshot, "aXef")
 }
+
+func TestSyncUsesDocumentLinkPolicy(t *testing.T) {
+	f := setupSync(t)
+	opts := &websocket.DialOptions{Subprotocols: []string{syncProtocol, syncAuthPrefix + syncToken(t, f.tokens, f.editor)}}
+	conn := dialSync(t, f.urls[0], opts)
+	expectSyncSnapshot(t, conn, 1, "abcdef")
+
+	req := syncRequest{Type: "submit", BaseRevision: 1, Key: "invalid-link", Command: &document.Command{
+		Type: document.CmdSetLink, Target: document.Target{NodeID: "p1", To: 1}, Href: "https://example.test/line\nbreak",
+	}}
+	writeSyncRequest(t, conn, req)
+	rejected := expectSyncEvent(t, conn, func(e syncEvent) bool { return e.Type == "error" })
+	if rejected.Code != "unsafe_content" || rejected.Key != req.Key {
+		t.Fatalf("invalid link was not rejected at the socket boundary: %+v", rejected)
+	}
+
+	req.Key = "valid-link"
+	req.Command.Href = "HTTPS://example.test"
+	writeSyncRequest(t, conn, req)
+	accepted := expectSyncEvent(t, conn, func(e syncEvent) bool { return e.Type == "ack" })
+	if accepted.Key != req.Key || accepted.Revision != 2 || accepted.Snapshot == nil {
+		t.Fatalf("valid link did not append the next revision: %+v", accepted)
+	}
+}

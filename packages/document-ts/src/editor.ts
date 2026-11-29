@@ -103,7 +103,7 @@ export class GroveEditor {
     this.view?.updateState(this.state);
     if (submitted) {
       this.env = submitted;
-    } else {
+    } else if (tr.docChanged) {
       const rebuilt = { ...this.env, content: fromPM(this.state.doc).content };
       normalize(rebuilt);
       this.env = rebuilt;
@@ -122,7 +122,7 @@ export class GroveEditor {
     const result = this.submitCommand ? this.submitCommand(cmd) : apply(this.env, cmd);
     const pm = toPM(result);
     const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, pm.content);
-    this.dispatch(tr, this.submitCommand ? result : undefined);
+    this.dispatch(tr, result);
     return this.env;
   }
 
@@ -205,8 +205,7 @@ export class GroveEditor {
 
   // reset replaces the document and clears undo history (conflict refetch-and-reset).
   reset(env: Envelope): void {
-    this.env = env;
-    this.state = EditorState.create({
+    const state = EditorState.create({
       schema: groveSchema,
       doc: toPM(env),
       plugins: [
@@ -214,6 +213,8 @@ export class GroveEditor {
         keymap({ ...baseKeymap, "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
       ],
     });
+    this.env = env;
+    this.state = state;
     this.view?.updateState(this.state);
   }
 }

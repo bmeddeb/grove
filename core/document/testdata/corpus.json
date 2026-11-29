@@ -3795,6 +3795,219 @@
         },
         "hash": "3af964e7ac4a5907084d2eeaa66d2a1ac5bbc007894c5fe4ca0c5ce43e614259"
       }
+    },
+    {
+      "name": "setLink accepts mixed-case HTTPS",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Link"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setLink",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 1
+        },
+        "href": "HtTpS://example.test/guide"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "L",
+                    "marks": [
+                      {
+                        "type": "link",
+                        "attrs": {
+                          "href": "HtTpS://example.test/guide"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "text",
+                    "text": "ink"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "f55d47bc3e46edc5f4cc802a99808a677b03cf731c3e817c008cd54c00916fb4"
+      }
+    },
+    {
+      "name": "error setLink rejects previously stored HTTP syntax for new edits",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Link"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setLink",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 1
+        },
+        "href": "https:guide"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error setLink rejects an ASCII control in a URL",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Link"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setLink",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 1
+        },
+        "href": "https://example.test/ab"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "read retains a link under the historical URL rule",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Link",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "maİlto:guide@example.test"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Link",
+                    "marks": [
+                      {
+                        "type": "link",
+                        "attrs": {
+                          "href": "maİlto:guide@example.test"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "62d493215e24621accc83745a1e56575ed19bc2bd669568c15b864277f73b432"
+      }
     }
   ]
 }

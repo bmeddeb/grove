@@ -1,9 +1,13 @@
 import "./domsetup.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DOMParser as PMDOMParser, DOMSerializer } from "prosemirror-model";
 import { TextSelection } from "prosemirror-state";
 import { splitBlock } from "prosemirror-commands";
 import { createGroveEditor } from "./editor.js";
+import { fromPM, toPM } from "./convert.js";
+import { apply, canonicalJSON, validate, validLinkHref } from "./document.js";
+import { groveSchema } from "./schema.js";
 import { createToolbar } from "./toolbar.js";
 import { injectGroveStyles, groveCSS } from "./styles.js";
 import { sanitizeHTML } from "./paste.js";
@@ -69,6 +73,104 @@ test("paste sanitizes: drops scripts, keeps allowlisted marks and safe links", (
   assert.ok(inline.some((n) => n.text === "link" && n.marks?.some((m) => m.type === "link" && m.attrs?.href === "https://x.com")));
   const bad = inline.find((n) => n.text === "bad");
   assert.ok(bad && !bad.marks?.some((m) => m.type === "link"));
+});
+
+test("clipboard projects only supported HTML content and attributes", () => {
+  const nodes = sanitizeHTML([
+    '<title>document metadata</title>',
+    '<a href="HTTPS://grove.test/ref" title="private">reference</a>',
+    '<div><span class="opaque">label</span><svg><text>foreign text</text></svg>',
+    '<template><p>template text</p></template>',
+    '<a href="https:old.example/ref">legacy</a>',
+    '<a href="https://grove.test/a&#9;b">control</a></div>',
+    '<ol start="0" title="private"><li>first</li></ol>',
+  ].join(""));
+  assert.equal(nodes.length, 3);
+  assert.deepEqual(nodes[0].content, [
+    { type: "text", text: "reference", marks: [{ type: "link", attrs: { href: "HTTPS://grove.test/ref" } }] },
+  ]);
+  assert.deepEqual(nodes[1].content, [
+    { type: "text", text: "label" },
+    { type: "text", text: "legacy" },
+    { type: "text", text: "control" },
+  ]);
+  assert.deepEqual(nodes[2].attrs, { start: 0 });
+});
+
+test("legacy link attributes still validate and render as inert styled text", () => {
+  const legacy = structuredClone(base);
+  const block = legacy.content.content![0];
+  block.content![0].marks = [
+    { type: "bold" },
+    { type: "link", attrs: { href: "https:old.example/ref" } },
+  ];
+  validate(legacy);
+  assert.equal(canonicalJSON(fromPM(toPM(legacy))), canonicalJSON(legacy));
+  block.attrs!.class = "opaque";
+  block.content![0].marks[1].attrs!.title = "private";
+  const original = canonicalJSON(legacy);
+  const element = document.body.appendChild(document.createElement("div"));
+  const editor = createGroveEditor({ doc: legacy, element });
+  try {
+    assert.equal(editor.getEnvelope(), legacy);
+    assert.equal(element.querySelector("strong")?.textContent, "Hello");
+    assert.equal(element.querySelector("a"), null);
+    assert.equal(element.querySelector("p")?.getAttribute("class"), null);
+    assert.equal(element.querySelector("[title]"), null);
+    assert.equal(canonicalJSON(legacy), original);
+    editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2)));
+    assert.equal(editor.getEnvelope(), legacy);
+
+    const invalid = structuredClone(legacy);
+    invalid.content.content![0].content![0].marks![1].attrs!.href = "file:///notes.txt";
+    assert.throws(() => editor.reset(invalid), { code: "unknown_mark" });
+    assert.equal(editor.getEnvelope(), legacy);
+    assert.equal(element.querySelector("strong")?.textContent, "Hello");
+    const read = editor.apply({ type: "document.read", target: { nodeId: "p1", from: 0, to: 0 } });
+    assert.equal(canonicalJSON(read), original);
+  } finally {
+    editor.destroy();
+    element.remove();
+  }
+});
+
+test("new link commands accept declared schemes and reject legacy or control-bearing hrefs", () => {
+  const target = { nodeId: "p1", from: 0, to: 5 };
+  for (const href of ["HtTp://grove.test", "hTTps://grove.test/ref", "MAILTO:team@grove.test"]) {
+    const next = apply(base, { type: "document.setLink", target, href });
+    assert.deepEqual(next.content.content![0].content![0].marks, [{ type: "link", attrs: { href } }]);
+  }
+  for (const href of ["https:old.example/ref", "https://grove.test/a\u0009b", "mailto:team@grove.test\u007f", "file:///notes.txt"]) {
+    assert.throws(() => apply(base, { type: "document.setLink", target, href }), { code: "invalid_command" });
+  }
+  assert.equal(validLinkHref(["https://grove.test"]), false);
+  const invalid = structuredClone(base);
+  invalid.content.content![0].attrs!.id = 12;
+  assert.throws(() => toPM(invalid), { code: "invalid_schema" });
+});
+
+test("direct ProseMirror parsing and serialization use the rendered attribute allowlist", () => {
+  const html = document.createElement("div");
+  html.innerHTML = '<a href="HTTPS://grove.test/review">external</a> <a href="https:local">legacy</a>';
+  const parsed = PMDOMParser.fromSchema(groveSchema).parse(html);
+  const fromDOM = html.cloneNode(false) as HTMLElement;
+  const serializer = DOMSerializer.fromSchema(groveSchema);
+  fromDOM.appendChild(serializer.serializeFragment(parsed.content, { document }));
+  assert.deepEqual(Array.from(fromDOM.querySelectorAll("a"), (a) => a.getAttribute("href")), [
+    "HTTPS://grove.test/review",
+  ]);
+  assert.equal(fromDOM.textContent, "external legacy");
+
+  const native = groveSchema.node("doc", null, [
+    groveSchema.node("heading", { id: "heading", level: "custom" }, [
+      groveSchema.text("notes", [groveSchema.marks.link.create({ href: "file:///notes.txt" })]),
+    ]),
+  ]);
+  const fromNative = html.cloneNode(false) as HTMLElement;
+  fromNative.appendChild(serializer.serializeFragment(native.content, { document }));
+  assert.equal(fromNative.querySelector("h1")?.textContent, "notes");
+  assert.equal(fromNative.querySelector("a"), null);
+  assert.deepEqual(fromPM(native).content.content![0].content, [{ type: "text", text: "notes" }]);
 });
 
 test("styles inject once", () => {
