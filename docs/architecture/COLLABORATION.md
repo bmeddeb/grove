@@ -79,6 +79,12 @@ to start with an empty sheet. `GET /v1/workbooks/{id}` returns the `workbook`
 record, its confirmed `envelope`, and `revision`. Read immutable snapshots by
 revision with `GET /v1/workbooks/{id}/versions?after=0&limit=50`.
 
+The Go service can read and replay older workbook revisions that contain cells
+above the shared coordinate limit of 2^53−1. In-range edits can append new
+revisions while preserving those existing addresses. An edit that introduces
+a new out-of-range address returns `invalid_offset`. The TypeScript grid
+expects every cell address to be in range.
+
 Submit an intent over HTTP at `POST /v1/workbooks/{id}/commands` with
 `baseRevision`, `idempotencyKey`, and `command`. The result includes `revision`,
 `snapshot`, `hash`, and `replayed`. Access requires a verified Grove bearer

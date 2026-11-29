@@ -126,8 +126,11 @@ func (s *Store) SubmitWorkbookCommand(id, actor string, baseRev int64, key strin
 			return nil, err
 		}
 	}
-	result, err := workbook.Apply(base, cmd)
+	result, err := workbook.ApplyStored(base, cmd)
 	if err != nil {
+		return reject(err)
+	}
+	if err := validateWorkbookCoordinateChanges(base, result); err != nil {
 		return reject(err)
 	}
 	snapshot, hash, err := encodeWorkbookSnapshot(result)
@@ -150,9 +153,47 @@ func (s *Store) SubmitWorkbookCommand(id, actor string, baseRev int64, key strin
 	return &WorkbookSubmitResult{Revision: revision, Hash: hash, Snapshot: result}, nil
 }
 
-// Both callers supply a freshly normalized and recalculated Apply result.
+type workbookAddress struct {
+	sheetID  string
+	row, col int
+}
+
+// Only addresses already present at the head can stay outside the shared
+// coordinate limit. Canonical JSON may round a newly shifted legacy address.
+func validateWorkbookCoordinateChanges(base, result *workbook.Envelope) error {
+	legacy := legacyWorkbookAddresses(result)
+	if len(legacy) == 0 {
+		return nil
+	}
+	saved := legacyWorkbookAddresses(base)
+	for address := range legacy {
+		if _, ok := saved[address]; !ok {
+			return &workbook.Error{Code: workbook.CodeInvalidOffset, Message: "workbook edit would create an out-of-range cell address"}
+		}
+	}
+	return nil
+}
+
+func legacyWorkbookAddresses(env *workbook.Envelope) map[workbookAddress]struct{} {
+	var addresses map[workbookAddress]struct{}
+	for _, sheet := range env.Content.Sheets {
+		for _, cell := range sheet.Cells {
+			if workbook.ValidCoordinate(cell.Row) && workbook.ValidCoordinate(cell.Col) {
+				continue
+			}
+			if addresses == nil {
+				addresses = make(map[workbookAddress]struct{})
+			}
+			addresses[workbookAddress{sheet.ID, cell.Row, cell.Col}] = struct{}{}
+		}
+	}
+	return addresses
+}
+
+// Both callers supply a freshly normalized and recalculated snapshot.
+// Revisions of an existing workbook can retain legacy coordinates.
 func encodeWorkbookSnapshot(env *workbook.Envelope) ([]byte, string, error) {
-	if err := workbook.Validate(env); err != nil {
+	if err := workbook.ValidateStoredSnapshot(env); err != nil {
 		return nil, "", err
 	}
 	data, err := canonical.CanonicalJSON(env)
@@ -168,7 +209,7 @@ func decodeWorkbookSnapshot(data []byte) (*workbook.Envelope, error) {
 	if err := json.Unmarshal(data, &env); err != nil {
 		return nil, &workbook.Error{Code: workbook.CodeInvalidSchema, Message: fmt.Sprintf("decode workbook snapshot: %v", err)}
 	}
-	if err := workbook.Validate(&env); err != nil {
+	if err := workbook.ValidateStoredSnapshot(&env); err != nil {
 		return nil, err
 	}
 	return &env, nil
