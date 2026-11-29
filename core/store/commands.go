@@ -84,9 +84,19 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 			if err := recordCollaboration(tx, docID, actor, key, fingerprint, outcome, nil, code, message); err != nil {
 				return nil, err
 			}
-			if err := tx.Commit(); err != nil {
+		} else if key != "" {
+			rejected := commandRejection{BaseRevision: baseRevision, Command: cmd, Outcome: outcome}
+			if validation != nil {
+				rejected.Code, rejected.Message = validation.Code, validation.Message
+			}
+			if err := s.recordCommandRejection(tx, locked, actor, key, rejected); err != nil {
 				return nil, err
 			}
+		} else {
+			return nil, cause
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
 		}
 		return nil, cause
 	}
@@ -305,17 +315,50 @@ func recordCollaboration(tx *storeTx, docID, actor, key, fingerprint, outcome st
 	return err
 }
 
+type commandRejection struct {
+	BaseRevision int64            `json:"baseRevision"`
+	Command      document.Command `json:"command"`
+	Outcome      string           `json:"outcome"`
+	Code         string           `json:"errorCode,omitempty"`
+	Message      string           `json:"errorMessage,omitempty"`
+}
+
+func (s *Store) recordCommandRejection(tx *storeTx, head commandHead, actor, key string, rejected commandRejection) error {
+	payload, err := json.Marshal(rejected)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO document_operation (id, document_id, tenant_id, base_version_id, actor_id, operation_type, payload, idempotency_key, outcome, created_at)
+		VALUES (?, ?, ?, (SELECT id FROM document_version WHERE document_id=? AND revision=?), ?, ?, ?, ?, 'rejected', ?)`,
+		s.nextID(), head.documentID, head.tenantID, head.documentID, rejected.BaseRevision, actor, rejected.Command.Type, string(payload), key, time.Now())
+	return err
+}
+
 func replayCommand(tx *storeTx, docID, key string) (*SubmitResult, error) {
-	var resultingID string
-	err := tx.QueryRow("SELECT resulting_version_id FROM document_operation WHERE document_id=? AND idempotency_key=?", docID, key).
-		Scan(&resultingID)
+	var resultingID sql.NullString
+	var outcome, payload string
+	err := tx.QueryRow("SELECT resulting_version_id, outcome, payload FROM document_operation WHERE document_id=? AND idempotency_key=?", docID, key).
+		Scan(&resultingID, &outcome, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return replayVersion(tx.QueryRow("SELECT revision,content_hash,content_snapshot FROM document_version WHERE id=?", resultingID))
+	if outcome == "rejected" {
+		var rejected commandRejection
+		if err := json.Unmarshal([]byte(payload), &rejected); err != nil {
+			return nil, err
+		}
+		if rejected.Outcome == "conflict" {
+			return nil, ErrConflict
+		}
+		return nil, &document.Error{Code: rejected.Code, Message: rejected.Message}
+	}
+	if !resultingID.Valid {
+		return nil, errors.New("missing version for accepted document operation")
+	}
+	return replayVersion(tx.QueryRow("SELECT revision,content_hash,content_snapshot FROM document_version WHERE id=?", resultingID.String))
 }
 
 func replayVersion(row *sql.Row) (*SubmitResult, error) {

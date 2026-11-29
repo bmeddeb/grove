@@ -364,10 +364,11 @@ func (s *Store) ListOperations(docID string, afterID string, limit int) ([]Opera
 	var out []Operation
 	for rows.Next() {
 		var o Operation
-		var key sql.NullString
-		if err := rows.Scan(&o.ID, &o.DocumentID, &o.ActorID, &o.OperationType, &o.Outcome, &o.ResultingVersionID, &key); err != nil {
+		var resultID, key sql.NullString
+		if err := rows.Scan(&o.ID, &o.DocumentID, &o.ActorID, &o.OperationType, &o.Outcome, &resultID, &key); err != nil {
 			return nil, err
 		}
+		o.ResultingVersionID = resultID.String
 		o.IdempotencyKey = key.String
 		out = append(out, o)
 	}

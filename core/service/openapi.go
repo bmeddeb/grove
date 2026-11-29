@@ -14,7 +14,27 @@ const openapiSpec = `{
       "delete": { "summary": "Soft delete", "responses": { "204": { "description": "deleted" } } }
     },
     "/v1/documents/{id}/commands": {
-      "post": { "summary": "Submit intent-only command (CAS + idempotency)", "responses": { "200": { "description": "accepted/replayed" }, "409": { "$ref": "#/components/responses/Error" }, "400": { "$ref": "#/components/responses/Error" } } }
+      "post": {
+        "summary": "Submit a Grove document command",
+        "description": "Apply an intent against the document head. A keyed editor submission replays its stored outcome by document and key. Agents use document-scoped tokens and keys bound to their principal, document, and request. See docs/architecture/DOCUMENT_COMMANDS.md for the revision rules and examples.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Opaque document ID returned by Grove.", "schema": { "type": "string", "minLength": 1 } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DocumentCommandRequestV1" } } } },
+        "responses": {
+          "200": { "description": "Accepted command or replay of an accepted result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DocumentCommandResultV1" } } } },
+          "400": { "description": "Invalid command, snapshot, target range, or agent content", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "A valid bearer token is required", "headers": { "WWW-Authenticate": { "schema": { "type": "string", "enum": ["Bearer"] } } }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "Principal lacks document write permission or the required credential scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Document not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "conflict for a stale base revision, or idempotency_mismatch for a changed agent submission", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": {
+            "conflict": { "value": { "error": { "code": "conflict", "message": "base revision does not match head" } } },
+            "idempotencyMismatch": { "value": { "error": { "code": "idempotency_mismatch", "message": "the key already identifies a different submission" } } }
+          } } } },
+          "413": { "description": "Agent request exceeds the body limit", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "429": { "description": "Agent principal exceeds its write rate limit", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "500": { "description": "Internal service error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
     },
     "/v1/documents/{id}/versions": { "get": { "summary": "Cursor-paginated version history", "responses": { "200": { "description": "ok" } } } },
     "/v1/documents/{id}/sync": {
@@ -70,7 +90,7 @@ const openapiSpec = `{
     "securitySchemes": { "BearerAuth": { "type": "http", "scheme": "bearer" } },
     "responses": { "Error": { "description": "Typed error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } },
     "schemas": {
-      "Error": { "type": "object", "properties": { "error": { "type": "object", "properties": { "code": { "type": "string", "enum": ["not_found", "conflict", "unauthenticated", "permission_denied", "idempotency_mismatch", "invalid_schema", "invalid_command", "invalid_offset", "invalid_target", "invalid_format", "payload_too_large", "node_not_found", "unknown_node", "unknown_mark", "asset_referenced", "unknown_identity", "unsafe_content", "rate_limited", "proposal_not_pending", "internal"] }, "message": { "type": "string" } } } } },
+      "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string", "enum": ["not_found", "conflict", "unauthenticated", "permission_denied", "idempotency_mismatch", "invalid_schema", "invalid_command", "invalid_offset", "invalid_target", "invalid_format", "payload_too_large", "node_not_found", "unknown_node", "unknown_mark", "asset_referenced", "unknown_identity", "unsafe_content", "rate_limited", "proposal_not_pending", "internal"] }, "message": { "type": "string" } } } } },
       "HTMLImportRequest": {
         "type": "object", "additionalProperties": false, "required": ["tenantId", "data"],
         "properties": { "tenantId": { "type": "string" }, "title": { "type": "string" },
@@ -94,7 +114,103 @@ const openapiSpec = `{
         "type": "object", "additionalProperties": false, "required": ["format", "dataBase64"],
         "properties": { "format": { "type": "string", "enum": ["docx"] }, "dataBase64": { "type": "string", "format": "byte" } }
       },
-      "Command": { "type": "object", "properties": { "type": { "type": "string" }, "target": { "type": "object", "properties": { "nodeId": { "type": "string" }, "from": { "type": "integer" }, "to": { "type": "integer" } } }, "text": { "type": "string" } } }
+      "DocumentCommandRequestV1": {
+        "type": "object", "required": ["baseRevision", "command"],
+        "properties": {
+          "baseRevision": { "type": "integer", "format": "int64", "minimum": 1, "description": "The revision on which this intent is based." },
+          "idempotencyKey": { "type": "string", "description": "Reuse the key when retrying the same submission. Optional for editor commands. Agents require 1 to 128 Unicode characters, including a non-whitespace character, with no NUL." },
+          "command": { "$ref": "#/components/schemas/Command" }
+        },
+        "example": {
+          "baseRevision": 1, "idempotencyKey": "edit-31",
+          "command": { "type": "document.replaceText", "target": { "nodeId": "p-1", "from": 0, "to": 5 }, "text": "Welcome" }
+        }
+      },
+      "DocumentCommandResultV1": {
+        "type": "object", "required": ["revision", "hash", "snapshot", "replayed"],
+        "properties": {
+          "revision": { "type": "integer", "format": "int64", "minimum": 1, "description": "Revision created by the accepted command. A replay returns the original revision." },
+          "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 content hash of the normalized canonical snapshot, in hexadecimal." },
+          "snapshot": { "$ref": "#/components/schemas/DocumentSnapshotV1" },
+          "replayed": { "type": "boolean", "description": "True if this is the stored result of a prior submission." }
+        }
+      },
+      "DocumentSnapshotV1": {
+        "type": "object", "required": ["schema", "schemaVersion", "content"],
+        "description": "Grove document envelope. See core/document/schema_v1.json for its recursive structural constraints.",
+        "properties": {
+          "schema": { "type": "string", "enum": ["grove.document"] },
+          "schemaVersion": { "type": "integer", "enum": [1] },
+          "content": { "type": "object", "required": ["type"], "properties": {
+            "type": { "type": "string", "enum": ["doc"] },
+            "content": { "type": "array", "items": { "$ref": "#/components/schemas/DocumentNodeV1" } },
+            "attrs": { "type": "object" }
+          } },
+          "metadata": { "type": "object", "description": "Content-scoped metadata. Product metadata belongs to the document record." }
+        }
+      },
+      "DocumentNodeV1": {
+        "type": "object", "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "enum": ["paragraph", "heading", "bulletList", "orderedList", "listItem", "text"] },
+          "content": { "type": "array", "items": { "$ref": "#/components/schemas/DocumentNodeV1" } },
+          "attrs": { "type": "object" },
+          "text": { "type": "string" },
+          "marks": { "type": "array", "items": { "type": "object", "required": ["type"], "properties": {
+            "type": { "type": "string", "enum": ["bold", "italic", "code", "link"] }, "attrs": { "type": "object" }
+          } } }
+        }
+      },
+      "DocumentTargetV1": {
+        "type": "object",
+        "description": "Addresses one paragraph or heading by its stable block ID. Offsets count Unicode code points in the concatenated text runs, and the end offset is exclusive. Omitted offsets decode as zero. Block-only commands ignore unused offsets.",
+        "properties": { "nodeId": { "type": "string" }, "from": { "type": "integer" }, "to": { "type": "integer" } }
+      },
+      "DocumentBlockTargetV1": {
+        "allOf": [
+          { "$ref": "#/components/schemas/DocumentTargetV1" },
+          { "type": "object", "required": ["nodeId"], "properties": { "nodeId": { "type": "string", "minLength": 1 } } }
+        ]
+      },
+      "DocumentTextRangeV1": {
+        "allOf": [
+          { "$ref": "#/components/schemas/DocumentBlockTargetV1" },
+          { "type": "object", "properties": { "from": { "type": "integer", "minimum": 0 }, "to": { "type": "integer", "minimum": 0 } } }
+        ]
+      },
+      "DocumentNonemptyRangeV1": {
+        "allOf": [
+          { "$ref": "#/components/schemas/DocumentTextRangeV1" },
+          { "type": "object", "required": ["to"], "properties": { "to": { "type": "integer", "minimum": 1 } } }
+        ]
+      },
+      "Command": {
+        "type": "object", "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "enum": ["document.read", "document.insertText", "document.replaceText", "document.formatRange", "document.setLink", "document.removeLink", "document.setBlockType", "document.splitBlock", "document.mergeWithPrevious", "document.toggleList"] },
+          "target": { "$ref": "#/components/schemas/DocumentTargetV1" },
+          "text": { "type": "string", "default": "", "description": "Inserted or replacement text. Empty replacement text deletes the selected range." },
+          "mark": { "type": "string" },
+          "action": { "type": "string" },
+          "href": { "type": "string", "description": "Link URL. Use HTTP, HTTPS, or mailto. Agent HTTP and HTTPS links require // after the scheme." },
+          "blockType": { "type": "string" },
+          "level": { "type": "integer" },
+          "newId": { "type": "string", "description": "Fresh block ID for the trailing block created by a split." },
+          "listType": { "type": "string" }
+        },
+        "oneOf": [
+          { "type": "object", "properties": { "type": { "enum": ["document.read"] } } },
+          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.insertText", "document.replaceText"] }, "target": { "$ref": "#/components/schemas/DocumentTextRangeV1" } } },
+          { "type": "object", "required": ["target", "mark", "action"], "properties": { "type": { "enum": ["document.formatRange"] }, "target": { "$ref": "#/components/schemas/DocumentNonemptyRangeV1" }, "mark": { "enum": ["bold", "italic", "code"] }, "action": { "enum": ["add", "remove", "toggle"] } } },
+          { "type": "object", "required": ["target", "href"], "properties": { "type": { "enum": ["document.setLink"] }, "target": { "$ref": "#/components/schemas/DocumentNonemptyRangeV1" }, "href": { "type": "string", "minLength": 1 } } },
+          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeLink"] }, "target": { "$ref": "#/components/schemas/DocumentNonemptyRangeV1" } } },
+          { "type": "object", "required": ["target", "blockType"], "properties": { "type": { "enum": ["document.setBlockType"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" }, "blockType": { "enum": ["paragraph"] } } },
+          { "type": "object", "required": ["target", "blockType", "level"], "properties": { "type": { "enum": ["document.setBlockType"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" }, "blockType": { "enum": ["heading"] }, "level": { "type": "integer", "minimum": 1, "maximum": 6 } } },
+          { "type": "object", "required": ["target", "newId"], "properties": { "type": { "enum": ["document.splitBlock"] }, "target": { "allOf": [{ "$ref": "#/components/schemas/DocumentBlockTargetV1" }, { "type": "object", "properties": { "from": { "type": "integer", "minimum": 0 } } }] }, "newId": { "type": "string", "minLength": 1 } } },
+          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.mergeWithPrevious"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } },
+          { "type": "object", "required": ["target", "listType"], "properties": { "type": { "enum": ["document.toggleList"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" }, "listType": { "enum": ["bulletList", "orderedList"] } } }
+        ]
+      }
     }
   }
 }`
