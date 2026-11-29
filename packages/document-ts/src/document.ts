@@ -2,7 +2,8 @@
 // the authoritative Go core (core/document) and is conformance-tested against the
 // same shared corpus, so both implementations must produce identical canonical
 // snapshots and SHA-256 hashes.
-import { createHash } from "node:crypto";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 
 export const SCHEMA_NAME = "grove.document";
 export const SCHEMA_VERSION = 1;
@@ -190,7 +191,7 @@ export function canonicalJSON(v: any): string {
 export function contentHash(e: Envelope): string {
   const n = structuredClone(e);
   normalize(n);
-  return createHash("sha256").update(canonical(n), "utf8").digest("hex");
+  return bytesToHex(sha256(new TextEncoder().encode(canonical(n))));
 }
 
 // ---- validation ----
@@ -201,6 +202,24 @@ export function validate(e: Envelope): void {
   if (e.schemaVersion !== SCHEMA_VERSION) throw err("invalid_schema", "unsupported schemaVersion");
   if (!e.content || e.content.type !== "doc") throw err("invalid_schema", "content must be a doc node");
   validateContainer(e.content);
+  checkDuplicateIDs(e.content);
+}
+
+// checkDuplicateIDs rejects a document in which two blocks share a stable ID.
+function checkDuplicateIDs(n: GNode): void {
+  const seen = new Set<string>();
+  const walk = (node: GNode): void => {
+    for (const child of node.content ?? []) {
+      if (!child) continue;
+      if (isBlock(child)) {
+        const id = child.attrs?.id as string;
+        if (seen.has(id)) throw err("invalid_schema", `duplicate block id ${id}`);
+        seen.add(id);
+      }
+      if (isList(child.type) || child.type === "listItem") walk(child);
+    }
+  };
+  walk(n);
 }
 
 function validateContainer(n: GNode): void {
@@ -463,6 +482,16 @@ function removeChild(parent: GNode, child: GNode): void {
   parent.content = (parent.content ?? []).filter((c) => c !== child);
 }
 
+// lastBlock descends a list/listItem structure to its deepest last block, used to
+// find a schema-valid merge target at a list boundary. Returns null if none.
+function lastBlock(n: GNode | null | undefined): GNode | null {
+  if (!n) return null;
+  if (isBlock(n)) return n;
+  if ((isList(n.type) || n.type === "listItem") && (n.content ?? []).length > 0)
+    return lastBlock(n.content![n.content!.length - 1]);
+  return null;
+}
+
 function mergeWithPrevious(e: Envelope, cmd: Command): void {
   const loc = locateForList(e, cmd.target.nodeId);
   if (!loc) throw err("node_not_found", `no block with id ${cmd.target.nodeId}`);
@@ -470,7 +499,14 @@ function mergeWithPrevious(e: Envelope, cmd: Command): void {
   const content = loc.parent.content!;
   const prev = content[loc.idx - 1];
   const cur = content[loc.idx];
-  prev.content = [...(prev.content ?? []), ...(cur.content ?? [])];
+  // The merge target must be a block. When the previous sibling is a list, merge
+  // into the last block of its last listItem so the snapshot stays schema-valid.
+  let target: GNode | null = prev;
+  if (!isBlock(target)) {
+    target = lastBlock(target);
+    if (!target) throw err("invalid_command", `cannot merge into previous ${prev.type}: no block to merge into`);
+  }
+  target.content = [...(target.content ?? []), ...(cur.content ?? [])];
   loc.parent.content = [...content.slice(0, loc.idx), ...content.slice(loc.idx + 1)];
   if (loc.parent.type === "listItem" && (loc.parent.content ?? []).length === 0 && loc.list) {
     removeChild(loc.list, loc.parent);

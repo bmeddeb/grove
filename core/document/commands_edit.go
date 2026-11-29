@@ -147,7 +147,17 @@ func mergeWithPrevious(e *Envelope, cmd Command) error {
 	}
 	content := loc.parent.Content
 	prev, cur := content[loc.idx-1], content[loc.idx]
-	prev.Content = append(prev.Content, cur.Content...)
+	// The merge target must be a block. When the previous sibling is a list, merge
+	// into the last block of its last listItem so the snapshot stays schema-valid
+	// (a list may only contain listItem children, never bare inline text).
+	target := prev
+	if !target.IsBlock() {
+		target = lastBlock(target)
+		if target == nil {
+			return errf(CodeInvalidCommand, "cannot merge into previous %s: no block to merge into", prev.Type)
+		}
+	}
+	target.Content = append(target.Content, cur.Content...)
 	loc.parent.Content = append(content[:loc.idx], content[loc.idx+1:]...)
 
 	// Clean up an emptied listItem (and its list) so the schema stays valid.
@@ -168,6 +178,21 @@ func removeChild(parent, child *Node) {
 		}
 	}
 	parent.Content = out
+}
+
+// lastBlock descends a list/listItem structure to its deepest last block, used to
+// find a schema-valid merge target at a list boundary. It returns nil if none.
+func lastBlock(n *Node) *Node {
+	if n == nil {
+		return nil
+	}
+	if n.IsBlock() {
+		return n
+	}
+	if (IsList(n.Type) || n.Type == TypeListItem) && len(n.Content) > 0 {
+		return lastBlock(n.Content[len(n.Content)-1])
+	}
+	return nil
 }
 
 func newBlockLike(src *Node, id string) *Node {

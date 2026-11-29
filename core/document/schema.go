@@ -17,7 +17,39 @@ func Validate(e *Envelope) error {
 	if e.Content == nil || e.Content.Type != TypeDoc {
 		return errf(CodeInvalidSchema, "content must be a doc node")
 	}
-	return validateContainer(e.Content)
+	if err := validateContainer(e.Content); err != nil {
+		return err
+	}
+	return checkDuplicateIDs(e.Content)
+}
+
+// checkDuplicateIDs rejects a document in which two blocks share a stable ID.
+// Stable IDs must uniquely address a block; a duplicate (e.g. from a native split
+// that copied its source ID) would make commands target the wrong block.
+func checkDuplicateIDs(n *Node) error {
+	seen := map[string]bool{}
+	var walk func(*Node) error
+	walk = func(node *Node) error {
+		for _, child := range node.Content {
+			if child == nil {
+				continue
+			}
+			if child.IsBlock() {
+				id := child.ID()
+				if seen[id] {
+					return errf(CodeInvalidSchema, "duplicate block id %q", id)
+				}
+				seen[id] = true
+			}
+			if IsList(child.Type) || child.Type == TypeListItem {
+				if err := walk(child); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(n)
 }
 
 // validateContainer validates the children of a doc or listItem node: blocks and
