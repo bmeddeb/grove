@@ -1,0 +1,170 @@
+import type { ResolvedPos } from "prosemirror-model";
+import { TextSelection, type Selection, type Transaction } from "prosemirror-state";
+import type { CollaborationSession, CollaborationState } from "./collaboration.js";
+import { fromPM } from "./convert.js";
+import { apply, canonicalJSON, normalize, type Command, type Envelope, type Target } from "./document.js";
+import { createGroveEditor, type GroveEditor } from "./editor.js";
+
+export interface CollaborativeEditorOptions {
+  session: CollaborationSession;
+  element: HTMLElement;
+  onUnsupportedEdit?: (draft: Envelope) => void;
+}
+
+export interface CollaborativeEditor {
+  readonly editor: GroveEditor | undefined;
+  /** Last native edit that could not be represented as a Grove command. */
+  readonly unsupportedDraft: Envelope | null;
+  destroy(): void;
+}
+
+function point(pos: ResolvedPos): { nodeId: string; offset: number } | null {
+  if (!pos.parent.isTextblock || typeof pos.parent.attrs.id !== "string" || !pos.parent.attrs.id) return null;
+  return {
+    nodeId: pos.parent.attrs.id,
+    offset: Array.from(pos.parent.textContent.slice(0, pos.parentOffset)).length,
+  };
+}
+
+function selectedRange(selection: Selection): Target | null {
+  const from = point(selection.$from);
+  const to = point(selection.$to);
+  if (!from || !to || from.nodeId !== to.nodeId) return null;
+  return { nodeId: from.nodeId, from: from.offset, to: to.offset };
+}
+
+function newBlockID(): string {
+  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+    (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// ProseMirror step maps use UTF-16 offsets. Translate the original changed range
+// instead of guessing from matching text, which can be ambiguous in repeated runs.
+function commandFor(tr: Transaction): Command | null {
+  if (tr.mapping.maps.length !== 1) return null;
+  const ranges: Array<[number, number, number, number]> = [];
+  tr.mapping.maps[0].forEach((...range) => ranges.push(range));
+  if (ranges.length !== 1) return null;
+  const [oldStart, oldEnd, newStart, newEnd] = ranges[0];
+  const $from = tr.before.resolve(oldStart);
+  const $to = tr.before.resolve(oldEnd);
+  const $newFrom = tr.doc.resolve(newStart);
+  const $newTo = tr.doc.resolve(newEnd);
+  const from = point($from);
+  const to = point($to);
+  const nextFrom = point($newFrom);
+  const nextTo = point($newTo);
+  if (!from || !to || !nextFrom || !nextTo) return null;
+
+  if ($from.sameParent($to) && $newFrom.sameParent($newTo) && from.nodeId === nextFrom.nodeId) {
+    return {
+      type: oldStart === oldEnd ? "document.insertText" : "document.replaceText",
+      target: { nodeId: from.nodeId, from: from.offset, to: to.offset },
+      text: tr.doc.textBetween(newStart, newEnd),
+    };
+  }
+
+  if (oldStart === oldEnd && !$newFrom.sameParent($newTo)
+      && from.nodeId === nextFrom.nodeId && nextTo.nodeId === from.nodeId && nextTo.offset === 0) {
+    const newId = newBlockID();
+    // ProseMirror copies the old paragraph ID by default when splitting.
+    tr.setNodeMarkup($newTo.before(), undefined, { ...$newTo.parent.attrs, id: newId });
+    return { type: "document.splitBlock", target: { nodeId: from.nodeId, from: from.offset, to: from.offset }, newId };
+  }
+
+  if (newStart === newEnd && !$from.sameParent($to)
+      && $from.parentOffset === $from.parent.content.size && to.offset === 0) {
+    return { type: "document.mergeWithPrevious", target: { nodeId: to.nodeId, from: 0, to: 0 } };
+  }
+
+  return null;
+}
+
+function restoreSelection(editor: GroveEditor, selection: Target | null): void {
+  if (!selection || !editor.view) return;
+  let position: number | null = null;
+  let size = 0;
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isTextblock && node.attrs.id === selection.nodeId && position === null) {
+      const text = Array.from(node.textContent);
+      position = pos + 1 + text.slice(0, selection.from).join("").length;
+      size = text.slice(selection.from, selection.to).join("").length;
+    }
+  });
+  if (position !== null) {
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, position, position + size)));
+  }
+}
+
+// Mount the ProseMirror surface once the session has a snapshot. Session state
+// owns persistence and recovery; native transactions are sent as Grove intents.
+export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): CollaborativeEditor {
+  let editor: GroveEditor | undefined;
+  let submitting = false;
+  let applied: Envelope | null = null;
+  let unsupportedDraft: Envelope | null = null;
+
+  function submit(command: Command): Envelope {
+    submitting = true;
+    try {
+      opts.session.submit(command);
+      applied = opts.session.state.optimistic;
+      if (!applied) throw new Error("Collaborative document is unavailable");
+      return applied;
+    } finally {
+      submitting = false;
+    }
+  }
+
+  function submitTransaction(tr: Transaction): Envelope | false {
+    const base = editor!.getEnvelope();
+    if (!tr.docChanged) return base;
+    try {
+      const cmd = commandFor(tr);
+      const draft = { ...base, content: fromPM(tr.doc).content };
+      normalize(draft);
+      if (cmd && canonicalJSON(apply(base, cmd).content) === canonicalJSON(draft.content)) {
+        return submit(cmd);
+      }
+    } catch {
+      // Keep the draft when the transaction cannot be converted or the session
+      // is resolving a conflicting command.
+    }
+    const draft = { ...base, content: fromPM(tr.doc).content };
+    normalize(draft);
+    unsupportedDraft = draft;
+    opts.onUnsupportedEdit?.(draft);
+    return false;
+  }
+
+  function render({ optimistic }: CollaborationState): void {
+    if (submitting || !optimistic || optimistic === applied) return;
+    applied = optimistic;
+    if (!editor) {
+      editor = createGroveEditor({
+        doc: optimistic,
+        element: opts.element,
+        submitCommand: submit,
+        submitTransaction,
+        onSelection: (selection) => {
+          if (opts.session.state.connection !== "closed") opts.session.setSelection(selectedRange(selection));
+        },
+      });
+    } else if (canonicalJSON(editor.getEnvelope()) !== canonicalJSON(optimistic)) {
+      const selection = selectedRange(editor.state.selection);
+      editor.reset(optimistic);
+      restoreSelection(editor, selection);
+    }
+  }
+
+  const unsub = opts.session.subscribe(render);
+  return {
+    get editor() { return editor; },
+    get unsupportedDraft() { return unsupportedDraft; },
+    destroy() {
+      unsub();
+      if (opts.session.state.connection !== "closed") opts.session.setSelection(null);
+      editor?.destroy();
+    },
+  };
+}

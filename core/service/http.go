@@ -21,6 +21,8 @@ func statusFor(code string) int {
 		return http.StatusNotFound
 	case "conflict":
 		return http.StatusConflict
+	case "unauthenticated":
+		return http.StatusUnauthorized
 	case "permission_denied":
 		return http.StatusForbidden
 	case "rate_limited":
@@ -59,6 +61,7 @@ func (s *Service) principal(r *http.Request) string {
 
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/documents/{id}/sync", s.serveSync)
 
 	mux.HandleFunc("POST /v1/documents", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

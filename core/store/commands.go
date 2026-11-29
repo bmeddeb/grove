@@ -1,0 +1,298 @@
+package store
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/bmeddeb/grove/core/collaboration"
+	"github.com/bmeddeb/grove/core/document"
+)
+
+const maxRebaseRevisions = 128
+
+// SubmitCommand executes a command against the requested head. Existing HTTP
+// callers retain their strict revision and idempotency semantics.
+func (s *Store) SubmitCommand(docID, actor string, baseRevision int64, key string, cmd document.Command) (*SubmitResult, error) {
+	return s.submit(docID, actor, baseRevision, key, cmd, false)
+}
+
+// SubmitCollaborativeCommand rebases eligible stale commands. Each key belongs
+// to an actor and document and can identify only one original request.
+func (s *Store) SubmitCollaborativeCommand(docID, actor string, baseRevision int64, key string, cmd document.Command) (*SubmitResult, error) {
+	if key == "" || len(key) > 128 || baseRevision < 1 {
+		return nil, &document.Error{Code: document.CodeInvalidCommand, Message: "a positive base revision and a key of 1 to 128 bytes are required"}
+	}
+	return s.submit(docID, actor, baseRevision, key, cmd, true)
+}
+
+func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd document.Command, collaborative bool) (*SubmitResult, error) {
+	if !s.validID(docID) {
+		return nil, ErrNotFound
+	}
+	if !s.validID(actor) || actor == "" {
+		return nil, &document.Error{Code: document.CodeInvalidCommand, Message: "a valid command actor is required"}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// Serialize all writers, including legacy and agent submissions, with the
+	// same document row lock. SQLite takes the writer lock when beginning the tx.
+	query := "SELECT head_revision, tenant_id FROM document WHERE id=? AND deleted_at IS NULL"
+	if tx.postgres {
+		query += " FOR UPDATE"
+	}
+	var head int64
+	var tenantID string
+	if err := tx.QueryRow(query, docID).Scan(&head, &tenantID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
+	fingerprint := ""
+	if collaborative {
+		payload, err := json.Marshal(cmd)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(append([]byte(strconv.FormatInt(baseRevision, 10)+":"), payload...))
+		fingerprint = hex.EncodeToString(sum[:])
+		replayed, err := replayCollaboration(tx, docID, actor, key, fingerprint)
+		if err != nil || replayed != nil {
+			return replayed, err
+		}
+	} else if key != "" {
+		replayed, err := replayCommand(tx, docID, key)
+		if err != nil || replayed != nil {
+			return replayed, err
+		}
+	}
+
+	reject := func(cause error) (*SubmitResult, error) {
+		var outcome string
+		var code, message any
+		var validation *document.Error
+		switch {
+		case errors.Is(cause, ErrConflict), errors.Is(cause, collaboration.ErrConflict):
+			cause, outcome = ErrConflict, "conflict"
+		case errors.As(cause, &validation):
+			outcome, code, message = "rejected", validation.Code, validation.Message
+		default:
+			return nil, cause
+		}
+		if collaborative {
+			if err := recordCollaboration(tx, docID, actor, key, fingerprint, outcome, nil, code, message); err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+		}
+		return nil, cause
+	}
+
+	if baseRevision != head && (!collaborative || baseRevision > head || head-baseRevision > maxRebaseRevisions) {
+		return reject(ErrConflict)
+	}
+	baseID, base, err := loadRevision(tx, docID, head)
+	if err != nil {
+		return nil, err
+	}
+	if collaborative {
+		if baseRevision != head {
+			cmd, err = rebaseCommand(tx, docID, baseRevision, head, cmd)
+			if err != nil {
+				return reject(err)
+			}
+		}
+		if err := collaboration.ValidateTarget(cmd, base); err != nil {
+			return reject(err)
+		}
+	}
+	result, err := document.Apply(base, cmd)
+	if err != nil {
+		return reject(err)
+	}
+	if collaborative {
+		if err := document.Validate(result); err != nil {
+			return reject(err)
+		}
+	}
+
+	newSnap, err := document.CanonicalJSON(result)
+	if err != nil {
+		return nil, err
+	}
+	hash, err := document.ContentHash(result)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return nil, err
+	}
+
+	newRev := head + 1
+	verID, opID := s.nextID(), s.nextID()
+	now := time.Now()
+	_, err = tx.Exec(`INSERT INTO document_version (id,document_id,tenant_id,revision,parent_version_id,author_id,source,content_snapshot,content_hash,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, docID, tenantID, newRev, baseID, actor, "editor", string(newSnap), hash, now)
+	if err != nil {
+		return nil, err
+	}
+	var legacyKey any
+	if !collaborative && key != "" {
+		legacyKey = key
+	}
+	_, err = tx.Exec(`INSERT INTO document_operation (id,document_id,tenant_id,base_version_id,resulting_version_id,actor_id,operation_type,payload,idempotency_key,outcome,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, opID, docID, tenantID, baseID, verID, actor, cmd.Type, string(payload), legacyKey, "accepted", now)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := tx.Exec("UPDATE document SET head_revision=?, updated_at=? WHERE id=? AND head_revision=?", newRev, now, docID, head)
+	if err != nil {
+		return nil, err
+	}
+	n, err := updated.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 {
+		return nil, ErrConflict
+	}
+	if collaborative {
+		if err := recordCollaboration(tx, docID, actor, key, fingerprint, "accepted", newRev, nil, nil); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &SubmitResult{Revision: newRev, Hash: hash, Snapshot: result}, nil
+}
+
+func loadRevision(tx *storeTx, docID string, revision int64) (string, *document.Envelope, error) {
+	var id, snapshot string
+	if err := tx.QueryRow("SELECT id, content_snapshot FROM document_version WHERE document_id=? AND revision=?", docID, revision).
+		Scan(&id, &snapshot); err != nil {
+		return "", nil, err
+	}
+	var env document.Envelope
+	if err := json.Unmarshal([]byte(snapshot), &env); err != nil {
+		return "", nil, err
+	}
+	return id, &env, nil
+}
+
+func rebaseCommand(tx *storeTx, docID string, baseRevision, head int64, cmd document.Command) (document.Command, error) {
+	_, before, err := loadRevision(tx, docID, baseRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cmd, collaboration.ErrConflict
+	}
+	if err != nil {
+		return cmd, err
+	}
+	rows, err := tx.Query(`SELECT v.revision, v.content_snapshot, o.payload
+		FROM document_version v JOIN document_operation o ON o.resulting_version_id=v.id AND o.document_id=v.document_id
+		WHERE v.document_id=? AND v.revision>? AND v.revision<=? AND o.outcome='accepted' ORDER BY v.revision`,
+		docID, baseRevision, head)
+	if err != nil {
+		return cmd, err
+	}
+	defer rows.Close()
+	revision := baseRevision
+	for rows.Next() {
+		var next int64
+		var snapshot, payload string
+		if err := rows.Scan(&next, &snapshot, &payload); err != nil {
+			return cmd, err
+		}
+		if next != revision+1 {
+			return cmd, collaboration.ErrConflict
+		}
+		var after document.Envelope
+		if err := json.Unmarshal([]byte(snapshot), &after); err != nil {
+			return cmd, err
+		}
+		var committed document.Command
+		if err := json.Unmarshal([]byte(payload), &committed); err != nil {
+			return cmd, err
+		}
+		cmd, err = collaboration.Rebase(cmd, []collaboration.Transition{{Before: before, After: &after, Command: committed}})
+		if err != nil {
+			return cmd, err
+		}
+		before, revision = &after, next
+	}
+	if err := rows.Err(); err != nil {
+		return cmd, err
+	}
+	if revision != head {
+		return cmd, collaboration.ErrConflict
+	}
+	return cmd, nil
+}
+
+func replayCollaboration(tx *storeTx, docID, actor, key, fingerprint string) (*SubmitResult, error) {
+	var storedHash, outcome string
+	var revision sql.NullInt64
+	var code, message sql.NullString
+	err := tx.QueryRow(`SELECT request_hash, outcome, result_revision, error_code, error_message FROM collaboration_submission
+		WHERE document_id=? AND actor_id=? AND idempotency_key=?`, docID, actor, key).Scan(&storedHash, &outcome, &revision, &code, &message)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if storedHash != fingerprint {
+		return nil, ErrIdempotencyMismatch
+	}
+	if outcome == "conflict" {
+		return nil, ErrConflict
+	}
+	if outcome == "rejected" {
+		return nil, &document.Error{Code: code.String, Message: message.String}
+	}
+	return replayVersion(tx.QueryRow("SELECT revision,content_hash,content_snapshot FROM document_version WHERE document_id=? AND revision=?", docID, revision.Int64))
+}
+
+func recordCollaboration(tx *storeTx, docID, actor, key, fingerprint, outcome string, revision, code, message any) error {
+	_, err := tx.Exec(`INSERT INTO collaboration_submission (document_id,actor_id,idempotency_key,request_hash,outcome,result_revision,error_code,error_message)
+		VALUES (?,?,?,?,?,?,?,?)`, docID, actor, key, fingerprint, outcome, revision, code, message)
+	return err
+}
+
+func replayCommand(tx *storeTx, docID, key string) (*SubmitResult, error) {
+	var resultingID string
+	err := tx.QueryRow("SELECT resulting_version_id FROM document_operation WHERE document_id=? AND idempotency_key=?", docID, key).
+		Scan(&resultingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return replayVersion(tx.QueryRow("SELECT revision,content_hash,content_snapshot FROM document_version WHERE id=?", resultingID))
+}
+
+func replayVersion(row *sql.Row) (*SubmitResult, error) {
+	var snapshot string
+	res := SubmitResult{Snapshot: &document.Envelope{}, Replayed: true}
+	if err := row.Scan(&res.Revision, &res.Hash, &snapshot); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(snapshot), res.Snapshot); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}

@@ -6,6 +6,7 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"time"
 
 	"github.com/bmeddeb/grove/core/auth"
 	"github.com/bmeddeb/grove/core/document"
@@ -28,6 +29,8 @@ func wrap(err error) error {
 		return &Error{Code: "not_found", Message: "document not found"}
 	case store.ErrConflict:
 		return &Error{Code: "conflict", Message: "base revision does not match head"}
+	case store.ErrIdempotencyMismatch:
+		return &Error{Code: "idempotency_mismatch", Message: "the key already identifies a different submission"}
 	case store.ErrReferenced:
 		return &Error{Code: "asset_referenced", Message: "asset is pinned by a reference"}
 	}
@@ -42,6 +45,10 @@ type Service struct {
 	Tokens  *auth.TokenService
 	Objects ObjectStore
 	Limiter *RateLimiter
+	// SyncOrigins permits explicitly configured cross-origin WebSocket requests.
+	// Without patterns, browsers must connect from the same origin.
+	SyncOrigins      []string
+	SyncPollInterval time.Duration
 }
 
 func New(s *store.Store) *Service {

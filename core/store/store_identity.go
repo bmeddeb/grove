@@ -5,10 +5,23 @@ import (
 	"time"
 )
 
+// PrincipalActive reports whether a verified identity still names an enabled principal.
+func (s *Store) PrincipalActive(principalID string) (bool, error) {
+	if principalID == "" || !s.validID(principalID) {
+		return false, nil
+	}
+	var found int
+	err := s.db.QueryRow("SELECT 1 FROM principal WHERE id=? AND disabled_at IS NULL", principalID).Scan(&found)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // MapExternalIdentity links a host IdP issuer/subject pair to a Grove principal.
 func (s *Store) MapExternalIdentity(issuer, subject, principalID string) error {
 	_, err := s.db.Exec(`INSERT INTO external_identity (id,principal_id,issuer,subject,created_at) VALUES (?,?,?,?,?)`,
-		NewID(), principalID, issuer, subject, time.Now())
+		s.nextID(), principalID, issuer, subject, time.Now())
 	return err
 }
 

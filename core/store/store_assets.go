@@ -19,7 +19,7 @@ type Asset struct {
 }
 
 func (s *Store) CreateAsset(tenantID, storageKey, mediaType string, size int64, hash string) (*Asset, error) {
-	id := NewID()
+	id := s.nextID()
 	_, err := s.db.Exec(`INSERT INTO asset (id,tenant_id,storage_key,media_type,size_bytes,content_hash,created_at) VALUES (?,?,?,?,?,?,?)`,
 		id, tenantID, storageKey, mediaType, size, hash, time.Now())
 	if err != nil {
@@ -40,7 +40,7 @@ func (s *Store) GetAsset(id string) (*Asset, error) {
 
 func (s *Store) AddAssetReference(tenantID, docID, assetID, nodeID, usage string) error {
 	_, err := s.db.Exec(`INSERT INTO asset_reference (id,tenant_id,document_id,asset_id,node_id,usage) VALUES (?,?,?,?,?,?)`,
-		NewID(), tenantID, docID, assetID, nodeID, usage)
+		s.nextID(), tenantID, docID, assetID, nodeID, usage)
 	return err
 }
 

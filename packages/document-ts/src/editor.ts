@@ -2,7 +2,7 @@
 // the command executor; ProseMirror holds the document and provides the editing
 // surface, keymap, and undo/redo. Mounts into a DOM element when provided, or runs
 // headlessly (EditorState only) for tests and automation.
-import { EditorState, Transaction } from "prosemirror-state";
+import { EditorState, Transaction, type Selection } from "prosemirror-state";
 import { Slice } from "prosemirror-model";
 import { EditorView } from "prosemirror-view";
 import { history, undo, redo } from "prosemirror-history";
@@ -17,6 +17,9 @@ export interface GroveEditorOptions {
   doc: Envelope;
   element?: HTMLElement;
   onChange?: (env: Envelope, hash: string) => void;
+  submitCommand?: (command: Command) => Envelope;
+  submitTransaction?: (transaction: Transaction) => Envelope | false;
+  onSelection?: (selection: Selection) => void;
 }
 
 export class GroveEditor {
@@ -24,10 +27,16 @@ export class GroveEditor {
   view?: EditorView;
   private env: Envelope;
   private onChange?: (env: Envelope, hash: string) => void;
+  private submitCommand?: GroveEditorOptions["submitCommand"];
+  private submitTransaction?: GroveEditorOptions["submitTransaction"];
+  private onSelection?: GroveEditorOptions["onSelection"];
 
   constructor(opts: GroveEditorOptions) {
     this.env = opts.doc;
     this.onChange = opts.onChange;
+    this.submitCommand = opts.submitCommand;
+    this.submitTransaction = opts.submitTransaction;
+    this.onSelection = opts.onSelection;
     this.state = EditorState.create({
       schema: groveSchema,
       doc: toPM(opts.doc),
@@ -39,26 +48,42 @@ export class GroveEditor {
     if (opts.element) {
       this.view = new EditorView(opts.element, {
         state: this.state,
-        dispatchTransaction: (tr) => this.dispatch(tr),
+        dispatchTransaction: (tr) => this.dispatchNative(tr),
       });
     }
   }
 
-  private dispatch(tr: Transaction): void {
+  private dispatchNative(tr: Transaction): void {
+    const result = this.submitTransaction?.(tr);
+    if (result === false) {
+      this.view?.updateState(this.state);
+      return;
+    }
+    this.dispatch(tr, result);
+  }
+
+  private dispatch(tr: Transaction, submitted?: Envelope): void {
     this.state = this.state.apply(tr);
     this.view?.updateState(this.state);
-    this.env = fromPM(this.state.doc);
-    normalize(this.env);
-    this.onChange?.(this.env, contentHash(this.env));
+    if (submitted) {
+      this.env = submitted;
+    } else {
+      this.env = fromPM(this.state.doc);
+      normalize(this.env);
+    }
+    if (!this.submitTransaction || tr.docChanged) {
+      this.onChange?.(this.env, contentHash(this.env));
+    }
+    this.onSelection?.(this.state.selection);
   }
 
   // apply executes a Grove command via the conforming core and syncs the PM doc,
   // recording the change in PM history so undo/redo work.
   apply(cmd: Command): Envelope {
-    const result = apply(this.env, cmd);
+    const result = this.submitCommand ? this.submitCommand(cmd) : apply(this.env, cmd);
     const pm = toPM(result);
     const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, pm.content);
-    this.dispatch(tr);
+    this.dispatch(tr, this.submitCommand ? result : undefined);
     return this.env;
   }
 
@@ -87,7 +112,7 @@ export class GroveEditor {
   insertNodes(nodes: Envelope["content"][]): void {
     const pm = toPM({ schema: "grove.document", schemaVersion: 1, content: { type: "doc", content: nodes } });
     const tr = this.state.tr.replaceSelection(new Slice(pm.content, 0, 0));
-    this.dispatch(tr);
+    this.dispatchNative(tr);
   }
 
   // paste sanitizes clipboard HTML/plain text into Grove nodes and inserts them.
@@ -101,11 +126,11 @@ export class GroveEditor {
   }
 
   undo(): void {
-    undo(this.state, (tr) => this.dispatch(tr));
+    undo(this.state, (tr) => this.dispatchNative(tr));
   }
 
   redo(): void {
-    redo(this.state, (tr) => this.dispatch(tr));
+    redo(this.state, (tr) => this.dispatchNative(tr));
   }
 
   destroy(): void {
