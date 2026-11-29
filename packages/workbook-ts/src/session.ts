@@ -118,7 +118,17 @@ export async function createWorkbookSession(opts: SessionOptions): Promise<Workb
     lastError = false;
     if (!unacknowledged) {
       queue = coalesceCommands(queue);
-      unacknowledged = { command: queue.shift()!, base: baseRevision, key: globalThis.crypto.randomUUID() };
+      // Prepare the retry identity BEFORE removing the intent: if key generation
+      // fails, the head stays queued and recoverable for a later retry (GROVE-112).
+      let key: string;
+      try {
+        key = globalThis.crypto.randomUUID();
+      } catch {
+        lastError = true;
+        setState({ status: "pending", revision: baseRevision });
+        return Promise.resolve();
+      }
+      unacknowledged = { command: queue.shift()!, base: baseRevision, key };
     }
     const { command, base, key } = unacknowledged;
     const run = Promise.resolve().then(async () => {
@@ -157,7 +167,10 @@ export async function createWorkbookSession(opts: SessionOptions): Promise<Workb
   };
 
   const enqueue = (cmd: Command) => {
-    queue.push(cmd);
+    // Capture an independent deep copy at enqueue time so later mutation of the
+    // app's command object (nested target or range values) cannot change what the
+    // server receives versus what was shown optimistically (GROVE-112).
+    queue.push(structuredClone(cmd));
     setState({ status: "pending", revision: baseRevision });
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
@@ -194,7 +207,7 @@ export async function createWorkbookSession(opts: SessionOptions): Promise<Workb
         if (lastError || conflict) break;
       }
     },
-    pendingCommands: () => queue.map((c) => ({ ...c, target: { ...c.target } })),
+    pendingCommands: () => queue.map((c) => structuredClone(c)),
     destroy: () => {
       destroyed = true;
       if (timer) clearTimeout(timer);

@@ -8,6 +8,7 @@ import {
   apply,
   contentHash,
   findSheet,
+  normalize,
   type Command,
   type Envelope,
   type Sheet,
@@ -114,7 +115,12 @@ export class GroveGrid {
   private root?: HTMLElement;
 
   constructor(opts: GroveGridOptions) {
-    this.env = apply(opts.workbook, { type: "workbook.read", target: {} });
+    // Adopt the host snapshot as authoritative: normalize for canonical form but
+    // do NOT recalculate. Recomputing on mount could overwrite server-confirmed
+    // formula values with divergent local results (GROVE-109). Local recalculation
+    // happens only when an optimistic intent is applied.
+    this.env = structuredClone(opts.workbook);
+    normalize(this.env);
     this.element = opts.element;
     this.submitCommand = opts.submitCommand;
     this.onChange = opts.onChange;
@@ -277,8 +283,11 @@ export class GroveGrid {
   }
 
   // reset replaces the workbook and clears selection/editing (conflict refetch).
+  // The incoming envelope is authoritative: keep its confirmed values and hash
+  // rather than recomputing formulas locally (GROVE-109).
   reset(env: Envelope): void {
-    this.env = apply(env, { type: "workbook.read", target: {} });
+    this.env = structuredClone(env);
+    normalize(this.env);
     if (!findSheet(this.env, this.sheetId)) this.sheetId = this.env.content.sheets[0]?.id ?? "s1";
     this.active = { row: 0, col: 0 };
     this.anchor = { row: 0, col: 0 };

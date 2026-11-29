@@ -11,7 +11,7 @@ import {
   displayValue,
   parseEditInput,
 } from "./grid.js";
-import { apply, newEnvelope, type Command, type Envelope } from "./workbook.js";
+import { apply, contentHash, newEnvelope, type Command, type Envelope } from "./workbook.js";
 
 function gridWith(cells: Envelope["content"]["sheets"][0]["cells"] = []): {
   grid: GroveGrid;
@@ -120,10 +120,11 @@ test("clearSelection issues clearRange for a rectangle", () => {
 
 test("renders a grid into the DOM", () => {
   const wb = newEnvelope();
+  // Authoritative snapshot: formula cells carry their server-computed values.
   wb.content.sheets[0].cells = [
     { row: 0, col: 0, value: 5 },
-    { row: 0, col: 1, value: null, formula: "=A1*2" },
-    { row: 1, col: 0, value: null, formula: "=1/0" },
+    { row: 0, col: 1, value: 10, formula: "=A1*2" },
+    { row: 1, col: 0, value: "#DIV/0!", formula: "=1/0" },
   ];
   const el = document.createElement("div");
   document.body.appendChild(el);
@@ -338,5 +339,24 @@ test("confirming an unchanged cell preserves its literal type", () => {
   grid.commitEdit(false);
   assert.equal(cmds.length, 1);
   assert.equal(cmds[0].value, 123);
+  grid.destroy();
+});
+
+// GROVE-109: mount and reset adopt authoritative formula values instead of
+// recomputing them locally, even when local recalculation would diverge.
+test("mount and reset keep authoritative formula values", () => {
+  const wb = newEnvelope();
+  // Deliberately divergent: local recalculation of =1>0 would yield true.
+  wb.content.sheets[0].cells = [{ row: 0, col: 0, value: false, formula: "=1>0" }];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const grid = createGroveGrid({ workbook: wb, element: el });
+  assert.equal(grid.cellAt(0, 0)?.value, false); // authority, not local recalc
+  assert.equal(grid.hash(), contentHash(wb));
+  const other = newEnvelope();
+  other.content.sheets[0].cells = [{ row: 0, col: 0, value: true, formula: "=1>0" }];
+  grid.reset(other);
+  assert.equal(grid.cellAt(0, 0)?.value, true);
+  assert.equal(grid.hash(), contentHash(other));
   grid.destroy();
 });
