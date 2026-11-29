@@ -8,10 +8,11 @@ package document
 
 // Schema identifiers for the Grove document envelope.
 const (
-	SchemaName         = "grove.document"
-	SchemaVersion      = 1
-	TableSchemaVersion = 2
-	ImageSchemaVersion = 3
+	SchemaName             = "grove.document"
+	SchemaVersion          = 1
+	TableSchemaVersion     = 2
+	ImageSchemaVersion     = 3
+	PageSetupSchemaVersion = 4
 )
 
 // Supported block and inline node types.
@@ -67,6 +68,7 @@ type Envelope struct {
 	SchemaVersion int            `json:"schemaVersion"`
 	Content       *Node          `json:"content"`
 	Metadata      map[string]any `json:"metadata,omitempty"`
+	PageSetup     *PageSetup     `json:"pageSetup,omitempty"`
 }
 
 // NewEnvelope returns an empty document at the baseline schema version.
@@ -247,6 +249,10 @@ func (e *Envelope) Clone() *Envelope {
 	}
 	if e.Metadata != nil {
 		out.Metadata = cloneAttrs(e.Metadata)
+	}
+	if e.PageSetup != nil {
+		setup := *e.PageSetup
+		out.PageSetup = &setup
 	}
 	return out
 }

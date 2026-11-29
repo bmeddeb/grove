@@ -6,7 +6,7 @@ import { NodeSelection, TextSelection } from "prosemirror-state";
 import { splitBlock } from "prosemirror-commands";
 import { createGroveEditor } from "./editor.js";
 import { fromPM, toPM } from "./convert.js";
-import { apply, canonicalJSON, findBlock, IMAGE_SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, validLinkHref } from "./document.js";
+import { apply, canonicalJSON, defaultPageSetup, findBlock, IMAGE_SCHEMA_VERSION, PAGE_SETUP_SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, validLinkHref } from "./document.js";
 import { groveSchema } from "./schema.js";
 import { createToolbar } from "./toolbar.js";
 import { injectGroveStyles, groveCSS } from "./styles.js";
@@ -18,6 +18,89 @@ const base: Envelope = {
   schemaVersion: 1,
   content: { type: "doc", content: [{ type: "paragraph", attrs: { id: "p1" }, content: [{ type: "text", text: "Hello" }] }] },
 };
+
+test("page setup previews the paper and running text while preserving body editing and undo", (t) => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const editor = createGroveEditor({ doc: base, element: host });
+  t.after(() => { editor.destroy(); host.remove(); });
+  editor.view!.setProps({ handleScrollToSelection: () => true });
+  const setup = { ...defaultPageSetup(), widthTwips: 15840, heightTwips: 12240, header: "<strong>Heading</strong>\r\nSecond line", footer: "Footer" };
+  const position = 3;
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, position)));
+  editor.view!.focus();
+
+  const saved = editor.setPageSetup(setup);
+  assert.equal(saved.schemaVersion, PAGE_SETUP_SCHEMA_VERSION);
+  assert.equal(saved.pageSetup?.header, "<strong>Heading</strong>\nSecond line");
+  assert.equal(host.querySelector<HTMLElement>(".grove-page-preview")?.style.width, "792pt");
+  assert.equal(host.querySelector<HTMLElement>(".grove-page-preview")?.style.minHeight, "612pt");
+  assert.equal(host.querySelector<HTMLElement>(".grove-page-header")?.style.minHeight, "72pt");
+  assert.equal(host.querySelector(".grove-page-header")?.textContent, "<strong>Heading</strong>\nSecond line");
+  assert.equal(host.querySelector(".grove-page-footer")?.textContent, "Footer");
+  assert.equal(host.querySelector(".grove-page-header strong"), null);
+  assert.equal(editor.state.selection.from, position);
+  assert.equal(document.activeElement, editor.view!.dom);
+  assert.equal(canonicalJSON(fromPM(toPM(saved))), canonicalJSON(saved));
+
+  editor.undo();
+  assert.equal(editor.getEnvelope().pageSetup, undefined);
+  assert.equal(host.querySelector(".grove-page-preview"), null);
+  assert.equal(editor.getEnvelope().schemaVersion, PAGE_SETUP_SCHEMA_VERSION);
+  editor.redo();
+  assert.deepEqual(editor.getEnvelope().pageSetup, saved.pageSetup);
+  editor.view!.dispatch(editor.state.tr.insertText("Hi ", 1));
+  assert.equal(host.querySelector(".ProseMirror")?.textContent, "Hi Hello");
+  assert.deepEqual(editor.getEnvelope().pageSetup, saved.pageSetup);
+  assert.equal(editor.insertImage("asset-1").schemaVersion, PAGE_SETUP_SCHEMA_VERSION);
+  assert.equal(editor.insertTable(1, 1).schemaVersion, PAGE_SETUP_SCHEMA_VERSION);
+});
+
+test("page setup form submits intentional changes and keeps a draft when its opening setup changed", (t) => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const editor = createGroveEditor({ doc: base, element: host });
+  const container = document.body.appendChild(document.createElement("div"));
+  const toolbar = createToolbar(editor, container);
+  t.after(() => { toolbar.destroy(); editor.destroy(); host.remove(); container.remove(); });
+  const form = container.querySelector(".grove-page-setup") as HTMLFormElement;
+  const formOpen = toolbar.buttons.get("page-setup")!;
+  const submit = () => form.dispatchEvent(new document.defaultView!.Event("submit", { bubbles: true, cancelable: true }));
+  const editHeader = () => form.querySelectorAll("textarea")[0];
+
+  formOpen.click();
+  assert.equal(form.hidden, false);
+  submit();
+  assert.equal(form.hidden, true);
+  assert.deepEqual(editor.getEnvelope(), base);
+
+  formOpen.click();
+  const [paper, orientation] = form.querySelectorAll("select");
+  paper.value = "a4";
+  orientation.value = "landscape";
+  form.querySelectorAll("input")[0].value = "0.5";
+  editHeader().value = "First header";
+  submit();
+  assert.deepEqual(editor.getEnvelope().pageSetup, {
+    widthTwips: 16838, heightTwips: 11906,
+    marginTopTwips: 720, marginRightTwips: 1440, marginBottomTwips: 1440, marginLeftTwips: 1440,
+    header: "First header",
+  });
+
+  formOpen.click();
+  const current = editor.getEnvelope();
+  editor.reset({ ...current, pageSetup: { ...current.pageSetup!, header: "Peer header" } });
+  submit();
+  assert.equal(form.hidden, true);
+  assert.equal(editor.getEnvelope().pageSetup?.header, "Peer header");
+
+  formOpen.click();
+  editHeader().value = "Local draft";
+  editor.reset({ ...current, pageSetup: { ...current.pageSetup!, header: "Latest header" } });
+  submit();
+  assert.equal(form.hidden, false);
+  assert.match(form.querySelector("[role=alert]")?.textContent ?? "", /Page setup changed/);
+  assert.equal(editHeader().value, "Local draft");
+  assert.equal(editor.getEnvelope().pageSetup?.header, "Latest header");
+});
 
 test("inserts, renders and removes an image while retaining schema v3", async () => {
   const host = document.createElement("div");

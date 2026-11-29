@@ -9,8 +9,10 @@ export const SCHEMA_NAME = "grove.document";
 export const SCHEMA_VERSION = 1;
 export const TABLE_SCHEMA_VERSION = 2;
 export const IMAGE_SCHEMA_VERSION = 3;
+export const PAGE_SETUP_SCHEMA_VERSION = 4;
 export const MAX_TABLE_ROWS = 64;
 export const MAX_TABLE_COLS = 32;
+export const TWIPS_PER_INCH = 1440;
 
 export interface Mark {
   type: string;
@@ -30,6 +32,26 @@ export interface Envelope {
   schemaVersion: number;
   content: GNode;
   metadata?: Record<string, unknown>;
+  pageSetup?: PageSetup;
+}
+
+export interface PageSetup {
+  widthTwips: number;
+  heightTwips: number;
+  marginTopTwips?: number;
+  marginRightTwips?: number;
+  marginBottomTwips?: number;
+  marginLeftTwips?: number;
+  header?: string;
+  footer?: string;
+}
+
+export function defaultPageSetup(): PageSetup {
+  return {
+    widthTwips: 12240, heightTwips: 15840,
+    marginTopTwips: TWIPS_PER_INCH, marginRightTwips: TWIPS_PER_INCH,
+    marginBottomTwips: TWIPS_PER_INCH, marginLeftTwips: TWIPS_PER_INCH,
+  };
 }
 
 export interface Target {
@@ -53,6 +75,7 @@ export interface Command {
   cols?: number;
   assetId?: string;
   alt?: string;
+  pageSetup?: PageSetup | null;
 }
 
 export class GroveError extends Error {
@@ -170,7 +193,22 @@ export function normalize(e: Envelope): void {
   if (e?.content) {
     normalizeContainer(e.content);
     prune(e.content);
+    if (e.pageSetup != null) e.pageSetup = normalizePageSetup(e.pageSetup);
+    else delete e.pageSetup;
   }
+}
+
+function normalizePageSetup(setup: PageSetup): PageSetup {
+  const { widthTwips, heightTwips, marginTopTwips, marginRightTwips, marginBottomTwips, marginLeftTwips, header, footer } = setup;
+  // Keep running text representable in DOCX while preserving tabs and Unicode spelling.
+  const text = (value: string) => value.replace(/\r\n?/g, "\n").replace(LONE_SURROGATE, "\uFFFD")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "\uFFFD");
+  return {
+    widthTwips, heightTwips,
+    ...(marginTopTwips ? { marginTopTwips } : {}), ...(marginRightTwips ? { marginRightTwips } : {}),
+    ...(marginBottomTwips ? { marginBottomTwips } : {}), ...(marginLeftTwips ? { marginLeftTwips } : {}),
+    ...(header ? { header: text(header) } : {}), ...(footer ? { footer: text(footer) } : {}),
+  };
 }
 
 // prune mirrors Go's json omitempty: empty content/marks/attrs and empty text are
@@ -229,7 +267,8 @@ export function contentHash(e: Envelope): string {
 // ---- validation ----
 
 export function validSchemaVersion(version: unknown): boolean {
-  return version === SCHEMA_VERSION || version === TABLE_SCHEMA_VERSION || version === IMAGE_SCHEMA_VERSION;
+  return typeof version === "number" && Number.isInteger(version)
+    && version >= SCHEMA_VERSION && version <= PAGE_SETUP_SCHEMA_VERSION;
 }
 
 export function validate(e: Envelope): void {
@@ -238,8 +277,28 @@ export function validate(e: Envelope): void {
   if (!validSchemaVersion(e.schemaVersion))
     throw err("invalid_schema", "unsupported schemaVersion");
   if (!e.content || e.content.type !== "doc") throw err("invalid_schema", "content must be a doc node");
+  if (e.pageSetup != null) {
+    if (e.schemaVersion < PAGE_SETUP_SCHEMA_VERSION) throw err("invalid_schema", "pageSetup requires schema version 4");
+    validatePageSetup(e.pageSetup, "invalid_schema");
+  }
   validateContainer(e.content, e.schemaVersion);
   checkDuplicateIDs(e.content);
+}
+
+function validatePageSetup(setup: PageSetup, code: string): void {
+  const isDimension = (value: number) => Number.isInteger(value) && value >= TWIPS_PER_INCH && value <= 22 * TWIPS_PER_INCH;
+  if (typeof setup !== "object" || Array.isArray(setup) || !isDimension(setup.widthTwips) || !isDimension(setup.heightTwips)) {
+    throw err(code, "page dimensions must be integers from 1440 to 31680 twips");
+  }
+  const top = setup.marginTopTwips ?? 0, right = setup.marginRightTwips ?? 0;
+  const bottom = setup.marginBottomTwips ?? 0, left = setup.marginLeftTwips ?? 0;
+  if ([top, right, bottom, left].some((value) => !Number.isInteger(value) || value < 0)
+    || top + bottom >= setup.heightTwips || left + right >= setup.widthTwips) {
+    throw err(code, "page margins must leave space within the page dimensions");
+  }
+  if ((setup.header != null && typeof setup.header !== "string") || (setup.footer != null && typeof setup.footer !== "string")) {
+    throw err(code, "page header and footer must be text");
+  }
 }
 
 function* identifiedNodes(n: GNode): Iterable<GNode> {
@@ -481,6 +540,14 @@ export function apply(e: Envelope, cmd: Command): Envelope {
     case "document.removeImage":
       removeImage(out, cmd);
       break;
+    case "document.setPageSetup":
+      if (cmd.pageSetup == null) delete out.pageSetup;
+      else {
+        validatePageSetup(cmd.pageSetup, "invalid_command");
+        out.pageSetup = cmd.pageSetup;
+        out.schemaVersion = PAGE_SETUP_SCHEMA_VERSION;
+      }
+      break;
     default:
       throw err("invalid_command", `unknown command ${cmd.type}`);
   }
@@ -640,7 +707,7 @@ function insertImage(e: Envelope, cmd: Command): void {
   const blocks = e.content.content ?? [];
   const image: GNode = { type: "image", attrs: { id: newId, assetId, ...(alt ? { alt } : {}) } };
   e.content.content = [...blocks.slice(0, at), image, ...blocks.slice(at)];
-  e.schemaVersion = IMAGE_SCHEMA_VERSION;
+  e.schemaVersion = Math.max(e.schemaVersion, IMAGE_SCHEMA_VERSION);
 }
 
 function removeImage(e: Envelope, cmd: Command): void {

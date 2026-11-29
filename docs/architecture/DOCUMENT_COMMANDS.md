@@ -55,6 +55,7 @@ and a split uses `from`. The core checks ranges against the actual block text.
 | `document.removeTable` | `target.nodeId` identifies the table to remove, including its cells. |
 | `document.insertImage` | Fresh image `newId`, a raster `assetId` from the document's tenant, and optional `alt` text. Inserts after the root paragraph, heading, table, or image named by `target.nodeId`. An omitted or empty ID appends. |
 | `document.removeImage` | `target.nodeId` identifies the image to remove from the next revision. |
+| `document.setPageSetup` | Supply the complete `pageSetup` with dimensions, margins, and optional header and footer text. Omit it or send `null` to restore defaults. |
 
 Inserted and replacement text inherit the marks immediately before the start
 offset. At offset zero they inherit the first character's marks if the block
@@ -71,6 +72,10 @@ Image insertion and removal also require the current collaboration revision.
 Upload PNG, JPEG, GIF, or WebP bytes through `POST /v1/assets` before inserting
 the returned asset ID. Successful insertion pins the asset in the same
 transaction as the new revision. [Image model](../../core/document/image.go) · [Editor integration](DOCUMENT_FEATURES.md#document-images)
+
+Page setup is a document-wide edit and requires the current collaboration
+revision. A simultaneous body edit may still rebase through the settings
+change. [Page setup schema](DOCUMENT_SCHEMA.md)
 
 ## Revisions and retries
 

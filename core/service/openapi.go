@@ -302,16 +302,32 @@ const openapiSpec = `{
       },
       "DocumentSnapshotV1": {
         "type": "object", "required": ["schema", "schemaVersion", "content"],
-        "description": "Grove document envelope. Version 2 adds tables and version 3 adds images. See core/document/schema_v1.json through core/document/schema_v3.json for structural constraints.",
+        "description": "Grove document envelope. Versions 2, 3, and 4 add tables, images, and page setup respectively. See core/document/schema_v1.json through core/document/schema_v4.json for structural constraints.",
         "properties": {
           "schema": { "type": "string", "enum": ["grove.document"] },
-          "schemaVersion": { "type": "integer", "enum": [1, 2, 3] },
+          "schemaVersion": { "type": "integer", "enum": [1, 2, 3, 4] },
           "content": { "type": "object", "required": ["type"], "properties": {
             "type": { "type": "string", "enum": ["doc"] },
             "content": { "type": "array", "items": { "$ref": "#/components/schemas/DocumentNodeV1" } },
             "attrs": { "type": "object" }
           } },
-          "metadata": { "type": "object", "description": "Content-scoped metadata. Product metadata belongs to the document record." }
+          "metadata": { "type": "object", "description": "Content-scoped metadata. Product metadata belongs to the document record." },
+          "pageSetup": { "$ref": "#/components/schemas/DocumentPageSetup" }
+        }
+      },
+      "DocumentPageSetup": {
+        "type": "object", "nullable": true, "additionalProperties": false,
+        "description": "A document-wide page layout in twips (1,440 per inch). Opposing margins must leave room for the document body. Omitted margins are zero. Header and footer are plain text.",
+        "required": ["widthTwips", "heightTwips"],
+        "properties": {
+          "widthTwips": { "type": "integer", "minimum": 1440, "maximum": 31680 },
+          "heightTwips": { "type": "integer", "minimum": 1440, "maximum": 31680 },
+          "marginTopTwips": { "type": "integer", "minimum": 0, "maximum": 31679 },
+          "marginRightTwips": { "type": "integer", "minimum": 0, "maximum": 31679 },
+          "marginBottomTwips": { "type": "integer", "minimum": 0, "maximum": 31679 },
+          "marginLeftTwips": { "type": "integer", "minimum": 0, "maximum": 31679 },
+          "header": { "type": "string" },
+          "footer": { "type": "string" }
         }
       },
       "DocumentNodeV1": {
@@ -352,7 +368,7 @@ const openapiSpec = `{
       "Command": {
         "type": "object", "required": ["type"],
         "properties": {
-          "type": { "type": "string", "enum": ["document.read", "document.insertText", "document.replaceText", "document.formatRange", "document.setLink", "document.removeLink", "document.setBlockType", "document.splitBlock", "document.mergeWithPrevious", "document.toggleList", "document.insertTable", "document.removeTable", "document.insertImage", "document.removeImage"] },
+          "type": { "type": "string", "enum": ["document.read", "document.insertText", "document.replaceText", "document.formatRange", "document.setLink", "document.removeLink", "document.setBlockType", "document.splitBlock", "document.mergeWithPrevious", "document.toggleList", "document.insertTable", "document.removeTable", "document.insertImage", "document.removeImage", "document.setPageSetup"] },
           "target": { "$ref": "#/components/schemas/DocumentTargetV1" },
           "text": { "type": "string", "default": "", "description": "Inserted or replacement text. Empty replacement text deletes the selected range." },
           "mark": { "type": "string" },
@@ -365,7 +381,8 @@ const openapiSpec = `{
           "rows": { "type": "integer", "minimum": 1, "maximum": 64 },
           "cols": { "type": "integer", "minimum": 1, "maximum": 32 },
           "assetId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$", "description": "Identifier of an uploaded raster asset in the document's tenant." },
-          "alt": { "type": "string", "description": "Optional alternative text for the inserted image." }
+          "alt": { "type": "string", "description": "Optional alternative text for the inserted image." },
+          "pageSetup": { "$ref": "#/components/schemas/DocumentPageSetup" }
         },
         "oneOf": [
           { "type": "object", "properties": { "type": { "enum": ["document.read"] } } },
@@ -381,7 +398,8 @@ const openapiSpec = `{
           { "type": "object", "required": ["newId", "rows", "cols"], "properties": { "type": { "enum": ["document.insertTable"] }, "newId": { "type": "string", "minLength": 1 }, "target": { "description": "Insert after the target root text block, table, or image. An omitted or empty node ID appends the table." } } },
           { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeTable"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } },
           { "type": "object", "required": ["newId", "assetId"], "properties": { "type": { "enum": ["document.insertImage"] }, "newId": { "type": "string", "minLength": 1 }, "target": { "description": "Insert after the target root text block, table, or image. An omitted or empty node ID appends the image." } } },
-          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeImage"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } }
+          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeImage"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } },
+          { "type": "object", "description": "Replace the page setup. Omit pageSetup or send null to restore default settings.", "properties": { "type": { "enum": ["document.setPageSetup"] } } }
         ]
       }
     }

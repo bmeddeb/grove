@@ -15,6 +15,10 @@ func Normalize(e *Envelope) {
 		return
 	}
 	normalizeContainer(e.Content)
+	if e.PageSetup != nil {
+		e.PageSetup.Header = normalizePageText(e.PageSetup.Header)
+		e.PageSetup.Footer = normalizePageText(e.PageSetup.Footer)
+	}
 }
 
 func normalizeContainer(n *Node) {

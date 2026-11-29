@@ -11,8 +11,9 @@ import { baseKeymap } from "prosemirror-commands";
 import { groveSchema } from "./schema.js";
 import { toPM, fromPM, pmSchemaVersion } from "./convert.js";
 import { sanitizeHTML, plainTextNodes } from "./paste.js";
-import { apply, contentHash, GroveError, IMAGE_SCHEMA_VERSION, normalize, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, type Command, type Envelope } from "./document.js";
+import { apply, canonicalJSON, contentHash, GroveError, IMAGE_SCHEMA_VERSION, normalize, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, type Command, type Envelope, type PageSetup } from "./document.js";
 import { imageNodeView, type ImageAssetResolver } from "./image.js";
+import { PagePreview } from "./page-preview.js";
 
 export type { ImageAssetResolver } from "./image.js";
 
@@ -56,6 +57,7 @@ export class GroveEditor {
   private submitTransaction?: GroveEditorOptions["submitTransaction"];
   private onSelection?: GroveEditorOptions["onSelection"];
   private readonly retryImageLoads = new Set<(assetId: string) => void>();
+  private pagePreview?: PagePreview;
 
   constructor(opts: GroveEditorOptions) {
     this.env = opts.doc;
@@ -92,6 +94,8 @@ export class GroveEditor {
           return true;
         },
       });
+      this.pagePreview = new PagePreview(this.view);
+      this.pagePreview.update(this.env.pageSetup);
     }
   }
 
@@ -113,8 +117,10 @@ export class GroveEditor {
 
   private dispatch(tr: Transaction, submitted?: Envelope): void {
     if (!submitted && tr.docChanged) {
-      const { content, schemaVersion } = fromPM(tr.doc);
+      const { content, schemaVersion, pageSetup } = fromPM(tr.doc);
       const rebuilt = { ...this.env, schemaVersion, content };
+      if (pageSetup) rebuilt.pageSetup = pageSetup;
+      else delete rebuilt.pageSetup;
       normalize(rebuilt);
       if (schemaVersion >= TABLE_SCHEMA_VERSION) {
         try {
@@ -130,7 +136,10 @@ export class GroveEditor {
     }
     this.state = this.state.apply(tr);
     this.view?.updateState(this.state);
-    if (submitted) this.env = submitted;
+    if (submitted) {
+      this.env = submitted;
+      this.pagePreview?.update(this.env.pageSetup);
+    }
     // Only content changes trigger a save; selection-only transactions notify
     // onSelection but never onChange.
     if (tr.docChanged) {
@@ -144,9 +153,14 @@ export class GroveEditor {
   apply(cmd: Command): Envelope {
     const result = this.submitCommand ? this.submitCommand(cmd) : apply(this.env, cmd);
     const pm = toPM(result);
-    const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, pm.content);
+    const tr = this.state.tr;
+    // Keep the body selection and its native view nodes for layout-only edits.
+    if (cmd.type !== "document.setPageSetup" || !tr.doc.content.eq(pm.content))
+      tr.replaceWith(0, tr.doc.content.size, pm.content);
     if (tr.doc.attrs.schemaVersion !== result.schemaVersion)
       tr.setDocAttribute("schemaVersion", result.schemaVersion);
+    if (canonicalJSON(tr.doc.attrs.pageSetup) !== canonicalJSON(result.pageSetup))
+      tr.setDocAttribute("pageSetup", pm.attrs.pageSetup);
     if (cmd.type === "document.insertTable") {
       tr.doc.descendants((node, pos) => {
         if (node.type.name === "paragraph" && node.attrs.id === `${cmd.newId}:1`)
@@ -171,6 +185,12 @@ export class GroveEditor {
 
   getEnvelope(): Envelope {
     return this.env;
+  }
+
+  setPageSetup(pageSetup?: PageSetup | null): Envelope {
+    return this.apply({
+      type: "document.setPageSetup", target: { nodeId: "", from: 0, to: 0 }, pageSetup,
+    });
   }
 
   // Insert a rectangular table after the current top-level block or table.
@@ -295,6 +315,7 @@ export class GroveEditor {
 
   destroy(): void {
     this.view?.destroy();
+    this.pagePreview?.destroy();
   }
 
   // reset replaces the document and clears undo history (conflict refetch-and-reset).
@@ -310,6 +331,7 @@ export class GroveEditor {
     this.env = env;
     this.state = state;
     this.view?.updateState(this.state);
+    this.pagePreview?.update(env.pageSetup);
   }
 }
 

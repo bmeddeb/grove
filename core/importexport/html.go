@@ -31,6 +31,9 @@ func ExportHTML(e *document.Envelope) string {
 	for _, block := range e.Content.Content {
 		writeBlockHTML(&b, block)
 	}
+	if setup := e.PageSetup; setup != nil && document.ValidatePageSetup(setup) == nil {
+		return exportHTMLPage(b.String(), setup)
+	}
 	return b.String()
 }
 
@@ -150,6 +153,9 @@ func orderedListStart(n *document.Node) (int, bool) {
 
 func ExportText(e *document.Envelope) string {
 	var lines []string
+	if setup := e.PageSetup; setup != nil && setup.Header != "" {
+		lines = append(lines, setup.Header)
+	}
 	var walk func(n *document.Node, prefix string)
 	walk = func(n *document.Node, prefix string) {
 		switch n.Type {
@@ -182,6 +188,9 @@ func ExportText(e *document.Envelope) string {
 	}
 	for _, block := range e.Content.Content {
 		walk(block, "")
+	}
+	if setup := e.PageSetup; setup != nil && setup.Footer != "" {
+		lines = append(lines, setup.Footer)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -224,10 +233,15 @@ func ImportHTML(src string) (*document.Envelope, error) {
 	if body == nil {
 		body = doc
 	}
+	if content, setup := readHTMLPage(body); setup != nil {
+		body = content
+		env.PageSetup = setup
+		env.SchemaVersion = document.PageSetupSchemaVersion
+	}
 	env.Content.Content = htmlBlocksFrom(body, nil, true)
 	for _, node := range env.Content.Content {
 		if node.Type == document.TypeTable {
-			env.SchemaVersion = document.TableSchemaVersion
+			env.SchemaVersion = max(env.SchemaVersion, document.TableSchemaVersion)
 			break
 		}
 	}

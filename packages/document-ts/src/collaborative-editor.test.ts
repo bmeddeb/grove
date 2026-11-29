@@ -5,7 +5,7 @@ import { TextSelection } from "prosemirror-state";
 import { mountCollaborativeEditor } from "./collaborative-editor.js";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import { groveSchema } from "./schema.js";
-import { apply, IMAGE_SCHEMA_VERSION, type Command, type Envelope, type Target } from "./document.js";
+import { apply, defaultPageSetup, IMAGE_SCHEMA_VERSION, PAGE_SETUP_SCHEMA_VERSION, type Command, type Envelope, type Target } from "./document.js";
 import type { ImageAssetResolver } from "./editor.js";
 
 function snapshot(text: string): Envelope {
@@ -146,4 +146,26 @@ test("loads a newly confirmed image and submits native image deletion", async (t
   });
   assert.equal(element.querySelector("figure"), null);
   assert.equal(editor.getEnvelope().schemaVersion, IMAGE_SCHEMA_VERSION);
+});
+
+test("submits page setup and undo as intents and renders a peer's page setup", (t) => {
+  const { mounted, editor, commands, element, update } = stub();
+  t.after(() => { mounted.destroy(); element.remove(); });
+  const local = { ...defaultPageSetup(), header: "Local header" };
+  const emptyTarget = { nodeId: "", from: 0, to: 0 };
+  editor.setPageSetup(local);
+  assert.deepEqual(commands[0], { type: "document.setPageSetup", target: emptyTarget, pageSetup: local });
+  assert.equal(element.querySelector(".grove-page-header")?.textContent, "Local header");
+
+  editor.undo();
+  assert.deepEqual(commands[1], { type: "document.setPageSetup", target: emptyTarget, pageSetup: null });
+  assert.equal(element.querySelector(".grove-page-preview"), null);
+  assert.equal(editor.getEnvelope().schemaVersion, PAGE_SETUP_SCHEMA_VERSION);
+
+  const remote = apply(editor.getEnvelope(), {
+    type: "document.setPageSetup", target: emptyTarget, pageSetup: { ...defaultPageSetup(), footer: "Peer footer" },
+  });
+  update({ confirmed: { revision: 3, snapshot: remote }, optimistic: remote });
+  assert.equal(commands.length, 2);
+  assert.equal(element.querySelector(".grove-page-footer")?.textContent, "Peer footer");
 });

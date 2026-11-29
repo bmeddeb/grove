@@ -42,6 +42,13 @@ function newBlockID(): string {
 // ProseMirror step maps use UTF-16 offsets. Translate the original changed range
 // instead of guessing from matching text, which can be ambiguous in repeated runs.
 export function commandFor(tr: Transaction): Command | null {
+  if (tr.before.content.eq(tr.doc.content)
+    && canonicalJSON(tr.before.attrs.metadata) === canonicalJSON(tr.doc.attrs.metadata)
+    && canonicalJSON(tr.before.attrs.pageSetup) !== canonicalJSON(tr.doc.attrs.pageSetup)) {
+    return {
+      type: "document.setPageSetup", target: { nodeId: "", from: 0, to: 0 }, pageSetup: tr.doc.attrs.pageSetup,
+    };
+  }
   if (tr.mapping.maps.length !== 1) return null;
   const ranges: Array<[number, number, number, number]> = [];
   tr.mapping.maps[0].forEach((...range) => ranges.push(range));
@@ -141,8 +148,10 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
       const cmd = commandFor(tr);
       const draft = fromPM(tr.doc);
       normalize(draft);
-      if (cmd && canonicalJSON(apply(base, cmd).content) === canonicalJSON(draft.content)) {
-        return submit(cmd);
+      if (cmd) {
+        const result = apply(base, cmd);
+        if (canonicalJSON(result.content) === canonicalJSON(draft.content)
+          && canonicalJSON(result.pageSetup) === canonicalJSON(draft.pageSetup)) return submit(cmd);
       }
     } catch {
       // Keep the draft when the transaction cannot be converted or the session

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCollaborationSession, type CollaborationSocket } from "./collaboration.js";
-import { apply, findBlock, GroveError, type Command, type Envelope } from "./document.js";
+import { apply, defaultPageSetup, findBlock, GroveError, type Command, type Envelope } from "./document.js";
 
 function doc(text: string): Envelope {
   return {
@@ -163,6 +163,37 @@ test("accepts a version 3 image acknowledgement and sends a queued edit to the i
   assert.equal(session.state.confirmed?.revision, 3);
   assert.equal(textOf(session.state.confirmed?.snapshot ?? null), "AB");
   assert.deepEqual(session.state.confirmed?.snapshot.content.content?.[1], withImage.content.content?.[1]);
+});
+
+test("rebases queued page setup across body edits and retains the draft across a peer's layout change", (t) => {
+  const { session, sockets } = setup();
+  t.after(() => session.destroy());
+  const socket = sockets[0];
+  socket.snapshot(1, "A");
+  const layout = (header: string): Command => ({
+    type: "document.setPageSetup", target: { nodeId: "", from: 0, to: 0 },
+    pageSetup: { ...defaultPageSetup(), header },
+  });
+  const bodyKey = session.submit(insert(1, "B"));
+  const initialSetup = layout("Initial header");
+  const layoutKey = session.submit(initialSetup);
+  socket.ack(bodyKey, 3, "AB, with a peer edit");
+  assert.deepEqual(socket.sent[1], { type: "submit", key: layoutKey, baseRevision: 3, command: initialSetup });
+
+  const configured = apply(doc("AB, with a peer edit"), initialSetup);
+  socket.receive({ type: "ack", key: layoutKey, revision: 4, snapshot: configured });
+  assert.equal(session.state.confirmed?.snapshot.schemaVersion, 4);
+  assert.equal(session.state.optimistic?.pageSetup?.header, "Initial header");
+
+  const bodyEdit = insert(0, "!");
+  const blockingKey = session.submit(bodyEdit);
+  const draftKey = session.submit(layout("Local header"));
+  const changed = apply(apply(configured, bodyEdit), layout("Remote header"));
+  socket.receive({ type: "ack", key: blockingKey, revision: 6, snapshot: changed });
+  assert.equal(socket.sent.length, 3);
+  assert.deepEqual(session.state.pending.map(({ key, status }) => ({ key, status })), [{ key: draftKey, status: "conflict" }]);
+  assert.equal(session.state.optimistic?.pageSetup?.header, "Remote header");
+  assert.equal(session.state.draft?.pageSetup?.header, "Local header");
 });
 
 test("reconnects, replays the frozen request, and never rolls back a newer snapshot", () => {

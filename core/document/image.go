@@ -56,7 +56,7 @@ func insertImage(e *Envelope, cmd Command) error {
 		image.Attrs["alt"] = cmd.Alt
 	}
 	e.Content.Content = slices.Insert(e.Content.Content, insertAt, image)
-	e.SchemaVersion = ImageSchemaVersion
+	e.SchemaVersion = max(e.SchemaVersion, ImageSchemaVersion)
 	return nil
 }
 

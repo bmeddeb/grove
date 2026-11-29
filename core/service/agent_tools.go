@@ -18,18 +18,29 @@ func AgentTools() []map[string]any {
 	pos := map[string]any{"type": "integer", "minimum": 0}
 	revision := map[string]any{"type": "integer", "minimum": 1}
 	target := toolObject(map[string]any{"nodeId": id, "from": pos, "to": pos}, "nodeId", "from", "to")
+	pageDimension := map[string]any{"type": "integer", "minimum": 1440, "maximum": 31680}
+	pageMargin := map[string]any{"type": "integer", "minimum": 0, "maximum": 31679}
+	pageSetup := toolObject(map[string]any{
+		"widthTwips": pageDimension, "heightTwips": pageDimension,
+		"marginTopTwips": pageMargin, "marginRightTwips": pageMargin,
+		"marginBottomTwips": pageMargin, "marginLeftTwips": pageMargin,
+		"header": text, "footer": text,
+	}, "widthTwips", "heightTwips")
+	pageSetup["type"] = []string{"object", "null"}
+	pageSetup["description"] = "Replace document-wide dimensions, margins, and plain-text running header and footer. Omit pageSetup or use null to restore defaults."
 	command := toolObject(map[string]any{
 		"type": map[string]any{"type": "string", "enum": []string{
 			document.CmdRead, document.CmdInsertText, document.CmdReplaceText, document.CmdFormatRange,
 			document.CmdSetLink, document.CmdRemoveLink, document.CmdSetBlockType, document.CmdSplitBlock,
 			document.CmdMergeWithPrevious, document.CmdToggleList, document.CmdInsertTable, document.CmdRemoveTable,
-			document.CmdInsertImage, document.CmdRemoveImage,
+			document.CmdInsertImage, document.CmdRemoveImage, document.CmdSetPageSetup,
 		}},
 		"target": target, "text": text, "mark": text, "action": text, "href": text,
 		"blockType": text, "level": map[string]any{"type": "integer"}, "newId": id, "listType": text,
 		"rows":    map[string]any{"type": "integer", "minimum": 1, "maximum": document.MaxTableRows},
 		"cols":    map[string]any{"type": "integer", "minimum": 1, "maximum": document.MaxTableCols},
 		"assetId": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "alt": text,
+		"pageSetup": pageSetup,
 	}, "type")
 	tool := func(name, description, method, path string, schema map[string]any) map[string]any {
 		return map[string]any{"name": name, "description": description, "method": method, "path": path, "inputSchema": schema}

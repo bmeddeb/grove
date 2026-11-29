@@ -3,11 +3,13 @@
 // original Grove envelope.
 import { Node as PMNode } from "prosemirror-model";
 import { groveSchema } from "./schema.js";
-import { IMAGE_SCHEMA_VERSION, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validStoredLinkHref, validate, type Envelope, type GNode, type Mark } from "./document.js";
+import { IMAGE_SCHEMA_VERSION, PAGE_SETUP_SCHEMA_VERSION, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validSchemaVersion, validStoredLinkHref, validate, type Envelope, type GNode, type Mark } from "./document.js";
 
 export function toPM(env: Envelope): PMNode {
   validate(env);
-  return groveSchema.node("doc", { metadata: env.metadata, schemaVersion: env.schemaVersion }, (env.content.content ?? []).map(nodeToPM));
+  return groveSchema.node("doc", {
+    metadata: env.metadata, schemaVersion: env.schemaVersion, pageSetup: env.pageSetup && { ...env.pageSetup },
+  }, (env.content.content ?? []).map(nodeToPM));
 }
 
 function nodeToPM(n: GNode): PMNode {
@@ -32,9 +34,10 @@ function nodeToPM(n: GNode): PMNode {
 
 export function pmSchemaVersion(doc: PMNode): number {
   const current = doc.attrs.schemaVersion;
-  let version = current === TABLE_SCHEMA_VERSION || current === IMAGE_SCHEMA_VERSION ? current : SCHEMA_VERSION;
+  let version = validSchemaVersion(current) ? Number(current) : SCHEMA_VERSION;
+  if (doc.attrs.pageSetup != null) version = PAGE_SETUP_SCHEMA_VERSION;
   doc.forEach((node) => {
-    if (node.type.name === "image") version = IMAGE_SCHEMA_VERSION;
+    if (node.type.name === "image") version = Math.max(version, IMAGE_SCHEMA_VERSION);
     else if (node.type.name === "table") version = Math.max(version, TABLE_SCHEMA_VERSION);
   });
   return version;
@@ -43,6 +46,7 @@ export function pmSchemaVersion(doc: PMNode): number {
 export function fromPM(doc: PMNode): Envelope {
   const env: Envelope = { schema: SCHEMA_NAME, schemaVersion: pmSchemaVersion(doc), content: nodeFromPM(doc) };
   if (doc.attrs.metadata != null) env.metadata = doc.attrs.metadata;
+  if (doc.attrs.pageSetup != null) env.pageSetup = { ...doc.attrs.pageSetup };
   return env;
 }
 

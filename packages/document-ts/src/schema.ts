@@ -8,6 +8,7 @@ export const groveSchema = new Schema({
     doc: { content: "(block | table | image)*", attrs: {
       metadata: { default: null },
       schemaVersion: { default: SCHEMA_VERSION },
+      pageSetup: { default: null },
     } },
     paragraph: {
       content: "inline*",

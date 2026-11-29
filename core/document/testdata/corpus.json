@@ -5675,6 +5675,575 @@
         },
         "hash": "b50ead6198d7a666a88f59ba3220d61fef9458a92f66d2da36d328ac4283a4fb"
       }
+    },
+    {
+      "name": "set page setup upgrades legacy revision and normalizes running text",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc"
+        }
+      },
+      "command": {
+        "type": "document.setPageSetup",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": 720,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 900,
+          "marginLeftTwips": 1080,
+          "header": "Café\r\nSummary\rDraft\tNotes\u0000\b\u000b\f\u000e\u001f",
+          "footer": "Internal ⛺￾￿"
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 4,
+          "content": {
+            "type": "doc"
+          },
+          "pageSetup": {
+            "widthTwips": 15840,
+            "heightTwips": 12240,
+            "marginTopTwips": 720,
+            "marginRightTwips": 1800,
+            "marginBottomTwips": 900,
+            "marginLeftTwips": 1080,
+            "header": "Café\nSummary\nDraft\tNotes������",
+            "footer": "Internal ⛺��"
+          }
+        },
+        "hash": "ca4fa78cdd1b8597d4b2f86b5b6baf1e65a4f7cc8a700ec6722029f7bc4ab69b"
+      }
+    },
+    {
+      "name": "configure a document with an existing v3 image",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "intro"
+              }
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "garden_1",
+                "id": "photo"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.setPageSetup",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": 720,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 900,
+          "marginLeftTwips": 1080,
+          "header": "Café\r\nSummary\rDraft",
+          "footer": "Internal ⛺"
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 4,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "intro"
+                }
+              },
+              {
+                "type": "image",
+                "attrs": {
+                  "assetId": "garden_1",
+                  "id": "photo"
+                }
+              }
+            ]
+          },
+          "pageSetup": {
+            "widthTwips": 15840,
+            "heightTwips": 12240,
+            "marginTopTwips": 720,
+            "marginRightTwips": 1800,
+            "marginBottomTwips": 900,
+            "marginLeftTwips": 1080,
+            "header": "Café\nSummary\nDraft",
+            "footer": "Internal ⛺"
+          }
+        },
+        "hash": "be6749a43c76bc5388ab4d80963b39c44d82c380d6dbd563f7cde40bc32bf131"
+      }
+    },
+    {
+      "name": "reset page setup preserves v4 and images",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 4,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "intro"
+              }
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "garden_1",
+                "id": "photo"
+              }
+            }
+          ]
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": 720,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 900,
+          "marginLeftTwips": 1080,
+          "header": "Café\r\nSummary\rDraft",
+          "footer": "Internal ⛺"
+        }
+      },
+      "command": {
+        "type": "document.setPageSetup",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 4,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "intro"
+                }
+              },
+              {
+                "type": "image",
+                "attrs": {
+                  "assetId": "garden_1",
+                  "id": "photo"
+                }
+              }
+            ]
+          }
+        },
+        "hash": "1f88aa0bc0ab5814490bb18645e232afcfcc34eeb4a9bcaefd3dc5345a6066e8"
+      }
+    },
+    {
+      "name": "reset page setup at default leaves v1 unchanged",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc"
+        }
+      },
+      "command": {
+        "type": "document.setPageSetup",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 1,
+          "content": {
+            "type": "doc"
+          }
+        },
+        "hash": "cb2235ae2aadd748bce5df346eeadcca30e38b3b70887e16d8455b4a1acb3d75"
+      }
+    },
+    {
+      "name": "reading v4 retains a zero margin layout",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 4,
+        "content": {
+          "type": "doc"
+        },
+        "pageSetup": {
+          "widthTwips": 1440,
+          "heightTwips": 31680
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 4,
+          "content": {
+            "type": "doc"
+          },
+          "pageSetup": {
+            "widthTwips": 1440,
+            "heightTwips": 31680
+          }
+        },
+        "hash": "3cf54c1ed88f15bef650b92b5ceb17c5950552546d8078008ad6c9b9c5326635"
+      }
+    },
+    {
+      "name": "adding an image preserves v4 and page setup",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 4,
+        "content": {
+          "type": "doc"
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": 720,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 900,
+          "marginLeftTwips": 1080,
+          "header": "Café\r\nSummary\rDraft",
+          "footer": "Internal ⛺"
+        }
+      },
+      "command": {
+        "type": "document.insertImage",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "photo",
+        "assetId": "garden_1"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 4,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "image",
+                "attrs": {
+                  "assetId": "garden_1",
+                  "id": "photo"
+                }
+              }
+            ]
+          },
+          "pageSetup": {
+            "widthTwips": 15840,
+            "heightTwips": 12240,
+            "marginTopTwips": 720,
+            "marginRightTwips": 1800,
+            "marginBottomTwips": 900,
+            "marginLeftTwips": 1080,
+            "header": "Café\nSummary\nDraft",
+            "footer": "Internal ⛺"
+          }
+        },
+        "hash": "47509cbeca7358e7de8cc1df7f1e1b6a1a24fd287ef1f0c6991c8bc79e98e072"
+      }
+    },
+    {
+      "name": "adding a table preserves v4 and page setup",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 4,
+        "content": {
+          "type": "doc"
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": 720,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 900,
+          "marginLeftTwips": 1080,
+          "header": "Café\r\nSummary\rDraft",
+          "footer": "Internal ⛺"
+        }
+      },
+      "command": {
+        "type": "document.insertTable",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "budget",
+        "rows": 1,
+        "cols": 2
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 4,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "table",
+                "attrs": {
+                  "id": "budget"
+                },
+                "content": [
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "budget:1"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "budget:2"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "pageSetup": {
+            "widthTwips": 15840,
+            "heightTwips": 12240,
+            "marginTopTwips": 720,
+            "marginRightTwips": 1800,
+            "marginBottomTwips": 900,
+            "marginLeftTwips": 1080,
+            "header": "Café\nSummary\nDraft",
+            "footer": "Internal ⛺"
+          }
+        },
+        "hash": "39821a7dd588231ff3a607a173d5958fe27021dcd39f176d032ce5ecc8dd988f"
+      }
+    },
+    {
+      "name": "set page setup rejects undersized dimensions",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc"
+        }
+      },
+      "command": {
+        "type": "document.setPageSetup",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "pageSetup": {
+          "widthTwips": 1439,
+          "heightTwips": 15840
+        }
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "set page setup rejects negative margin",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc"
+        }
+      },
+      "command": {
+        "type": "document.setPageSetup",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": -1,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 900,
+          "marginLeftTwips": 1080,
+          "header": "Café\r\nSummary\rDraft",
+          "footer": "Internal ⛺"
+        }
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "set page setup rejects margins consuming the page",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc"
+        }
+      },
+      "command": {
+        "type": "document.setPageSetup",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": 720,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 900,
+          "marginLeftTwips": 14040,
+          "header": "Café\r\nSummary\rDraft",
+          "footer": "Internal ⛺"
+        }
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "read rejects a page setup stored on v3",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "intro"
+              }
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "garden_1",
+                "id": "photo"
+              }
+            }
+          ]
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": 720,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 900,
+          "marginLeftTwips": 1080,
+          "header": "Café\r\nSummary\rDraft",
+          "footer": "Internal ⛺"
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "invalid_schema"
+      }
+    },
+    {
+      "name": "read rejects invalid page geometry",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 4,
+        "content": {
+          "type": "doc"
+        },
+        "pageSetup": {
+          "widthTwips": 15840,
+          "heightTwips": 12240,
+          "marginTopTwips": 720,
+          "marginRightTwips": 1800,
+          "marginBottomTwips": 12240,
+          "marginLeftTwips": 1080,
+          "header": "Café\r\nSummary\rDraft",
+          "footer": "Internal ⛺"
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "invalid_schema"
+      }
     }
   ]
 }

@@ -80,7 +80,7 @@ interface Pending {
   error?: CollaborationProblem;
 }
 
-type EditBasis = { block?: GNode } | { content: string };
+type EditBasis = { block?: GNode } | { content: string } | { pageSetup: string };
 
 type Incoming =
   | ({ type: "snapshot" } & CollaborationRevision)
@@ -190,6 +190,7 @@ function editBasis(command: Command, env: Envelope): EditBasis {
   // Text drafts retain only the affected block, which keeps a disconnected
   // typing queue from holding a copy of every other block for every keystroke.
   if (textCommands.has(command.type)) return { block: uniqueBlock(env, command.target.nodeId) };
+  if (command.type === "document.setPageSetup") return { pageSetup: canonicalJSON(env.pageSetup) };
   return { content: canonicalJSON(env.content) };
 }
 
@@ -210,6 +211,7 @@ function inheritedStyle(tokens: readonly string[], offset: number): string {
 
 function retarget(command: Command, basis: EditBasis, head: Envelope): Command | undefined {
   if ("content" in basis) return basis.content === canonicalJSON(head.content) ? command : undefined;
+  if ("pageSetup" in basis) return basis.pageSetup === canonicalJSON(head.pageSetup) ? command : undefined;
 
   const { nodeId, from, to } = command.target;
   const oldBlock = basis.block;
@@ -375,7 +377,8 @@ class Session implements CollaborationSession {
     if (!key || this.#queue.some((item) => item.key === key)) {
       throw new GroveError("invalid_command", "Collaboration submission keys must be unique");
     }
-    if (!isTarget(command.target)) throw new GroveError("invalid_offset", "Invalid command target");
+    if (command.type !== "document.setPageSetup" && !isTarget(command.target))
+      throw new GroveError("invalid_offset", "Invalid command target");
     return { key, command: structuredClone(command), basis: editBasis(command, basis) };
   }
 

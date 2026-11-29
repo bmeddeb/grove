@@ -67,6 +67,27 @@ func TestRebaseImageCommands(t *testing.T) {
 	}
 }
 
+func TestRebasePageSetupCommands(t *testing.T) {
+	base := snapshot(paragraph("p", "draft"))
+	setup := document.DefaultPageSetup()
+	setup.Header = "Review"
+	pageSetup := document.Command{
+		Type: document.CmdSetPageSetup, PageSetup: &setup,
+		Target: document.Target{NodeID: "p"}, // Setup does not address a text block.
+	}
+	updated := accepted(t, base, pageSetup)
+	pending := textCommand(document.CmdInsertText, "p", 0, 0, "final ")
+	got, err := Rebase(pending, []Transition{updated})
+	if err != nil || got != pending {
+		t.Fatalf("page setup changed text command: %+v, %v", got, err)
+	}
+	edited := accepted(t, base, pending)
+	got, err = Rebase(pageSetup, []Transition{edited})
+	if !errors.Is(err, ErrConflict) || got != pageSetup {
+		t.Fatalf("stale page setup = %+v, %v, want conflict with original command", got, err)
+	}
+}
+
 func TestRebaseTextBoundaries(t *testing.T) {
 	tests := []struct {
 		name       string

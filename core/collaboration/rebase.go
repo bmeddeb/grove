@@ -26,7 +26,7 @@ type Transition struct {
 // there are no intervening revisions. document.Apply validates command payloads,
 // offset bounds, and missing targets.
 func ValidateTarget(cmd document.Command, base *document.Envelope) error {
-	if cmd.Type == document.CmdRead || cmd.Target.NodeID == "" {
+	if cmd.Type == document.CmdRead || cmd.Type == document.CmdSetPageSetup || cmd.Target.NodeID == "" {
 		return nil
 	}
 	if _, ambiguous := findBlock(base, cmd.Target.NodeID); ambiguous {
@@ -47,7 +47,8 @@ func Rebase(cmd document.Command, transitions []Transition) (document.Command, e
 	if !isTextCommand(cmd.Type) && !isMarkCommand(cmd.Type) {
 		switch cmd.Type {
 		case document.CmdSetBlockType, document.CmdSplitBlock, document.CmdMergeWithPrevious, document.CmdToggleList,
-			document.CmdInsertTable, document.CmdRemoveTable, document.CmdInsertImage, document.CmdRemoveImage:
+			document.CmdInsertTable, document.CmdRemoveTable, document.CmdInsertImage, document.CmdRemoveImage,
+			document.CmdSetPageSetup:
 			return cmd, conflict("structural command needs a current revision")
 		default:
 			return cmd, &document.Error{Code: document.CodeInvalidCommand, Message: "unknown command"}
@@ -144,7 +145,7 @@ func transformTarget(pending document.Command, before, after inline, accepted do
 	// Commands aimed elsewhere can still modify this block, for example a merge
 	// with the preceding block or normalization of a noncanonical snapshot.
 	if accepted.Target.NodeID != target.NodeID || accepted.Type == document.CmdRead ||
-		accepted.Type == document.CmdInsertTable || accepted.Type == document.CmdInsertImage {
+		accepted.Type == document.CmdInsertTable || accepted.Type == document.CmdInsertImage || accepted.Type == document.CmdSetPageSetup {
 		if !slices.Equal(before.text, after.text) || !equalMarks(before, 0, after, 0, len(before.text)) {
 			return target, conflict("another command changed the target block")
 		}

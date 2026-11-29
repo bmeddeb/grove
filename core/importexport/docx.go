@@ -90,18 +90,23 @@ func ExportDOCX(e *document.Envelope) ([]byte, error) {
 			}
 		}
 	}
-	docXML := docxHeader + `<w:document ` + wNS + `><w:body>` + body.String() + `<w:sectPr/></w:body></w:document>`
+	page, err := makeDOCXPage(e.PageSetup)
+	if err != nil {
+		return nil, err
+	}
+	docXML := docxHeader + `<w:document ` + wNS + `><w:body>` + body.String() + page.section + `</w:body></w:document>`
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	parts := []struct{ name, xml string }{
-		{"[Content_Types].xml", docxContentTypes},
+	parts := []docxPart{
+		{"[Content_Types].xml", page.contentTypes},
 		{"_rels/.rels", docxMainRels},
 		{"word/document.xml", docXML},
-		{"word/_rels/document.xml.rels", docxDocumentRels},
+		{"word/_rels/document.xml.rels", page.relationships},
 		{"word/styles.xml", stylesXML()},
 		{"word/numbering.xml", numberingXML(lists)},
 	}
+	parts = append(parts, page.runningParts...)
 	for _, part := range parts {
 		w, err := zw.Create(part.name)
 		if err != nil {
@@ -200,6 +205,11 @@ func writeDOCXRun(b *strings.Builder, text string, marks docxMarks) {
 		b.WriteString("</w:rPr>")
 	}
 	text = document.NormalizeString(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+	writeDOCXRunText(b, text)
+	b.WriteString("</w:r>")
+}
+
+func writeDOCXRunText(b *strings.Builder, text string) {
 	for text != "" {
 		idx := strings.IndexAny(text, "\n\t")
 		if idx == -1 {
@@ -220,7 +230,6 @@ func writeDOCXRun(b *strings.Builder, text string, marks docxMarks) {
 		}
 		text = text[idx+1:]
 	}
-	b.WriteString("</w:r>")
 }
 
 func stylesXML() string {
@@ -312,6 +321,7 @@ func (p *docxPackage) readXML(name string, dst any) (bool, error) {
 }
 
 type docxRelationship struct {
+	ID     string `xml:"Id,attr"`
 	Type   string `xml:"Type,attr"`
 	Target string `xml:"Target,attr"`
 	Mode   string `xml:"TargetMode,attr"`
@@ -323,21 +333,29 @@ type docxRelationships struct {
 
 func (r docxRelationships) part(source, kind string) string {
 	for _, rel := range r.Items {
-		if (rel.Type == docxRelNamespace+kind || rel.Type == docxStrictRelNS+kind) && !strings.EqualFold(rel.Mode, "External") {
-			u, err := url.Parse(rel.Target)
-			if err != nil || u.Scheme != "" || u.Host != "" || u.RawQuery != "" || u.Fragment != "" || u.Path == "" || strings.Contains(u.Path, "\\") {
-				continue
-			}
-			target := path.Clean(strings.TrimPrefix(u.Path, "/"))
-			if !strings.HasPrefix(u.Path, "/") {
-				target = path.Join(path.Dir(source), u.Path)
-			}
-			if target != "." && target != ".." && !strings.HasPrefix(target, "../") && !strings.HasPrefix(target, "/") {
-				return target
-			}
+		if target := rel.part(source, kind); target != "" {
+			return target
 		}
 	}
 	return ""
+}
+
+func (rel docxRelationship) part(source, kind string) string {
+	if (rel.Type != docxRelNamespace+kind && rel.Type != docxStrictRelNS+kind) || strings.EqualFold(rel.Mode, "External") {
+		return ""
+	}
+	u, err := url.Parse(rel.Target)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.RawQuery != "" || u.Fragment != "" || u.Path == "" || strings.Contains(u.Path, "\\") {
+		return ""
+	}
+	target := path.Clean(strings.TrimPrefix(u.Path, "/"))
+	if !strings.HasPrefix(u.Path, "/") {
+		target = path.Join(path.Dir(source), u.Path)
+	}
+	if target == "." || target == ".." || strings.HasPrefix(target, "../") || strings.HasPrefix(target, "/") {
+		return ""
+	}
+	return target
 }
 
 type docxAttr struct {
@@ -354,9 +372,10 @@ type docxNumPr struct {
 }
 
 type docxPPr struct {
-	Style   docxAttr  `xml:"pStyle"`
-	Outline *docxInt  `xml:"outlineLvl"`
-	Num     docxNumPr `xml:"numPr"`
+	Style   docxAttr     `xml:"pStyle"`
+	Outline *docxInt     `xml:"outlineLvl"`
+	Num     docxNumPr    `xml:"numPr"`
+	Section *docxSection `xml:"sectPr"`
 }
 
 type docxStyle struct {
@@ -397,6 +416,10 @@ func docxToggle(v *docxAttr) bool {
 // wordChildren walks a Word element, letting the caller select which wrappers
 // are transparent and skipping all other subtrees.
 func wordChildren(d *xml.Decoder, visit func(xml.StartElement) (bool, error)) error {
+	return walkWordChildren(d, func(child xml.StartElement, _ int) (bool, error) { return visit(child) })
+}
+
+func walkWordChildren(d *xml.Decoder, visit func(xml.StartElement, int) (bool, error)) error {
 	for depth := 1; depth > 0; {
 		token, err := d.Token()
 		if err != nil {
@@ -412,7 +435,7 @@ func wordChildren(d *xml.Decoder, visit func(xml.StartElement) (bool, error)) er
 				}
 				continue
 			}
-			descend, err := visit(token)
+			descend, err := visit(token, depth)
 			if err != nil {
 				return err
 			}
@@ -426,21 +449,35 @@ func wordChildren(d *xml.Decoder, visit func(xml.StartElement) (bool, error)) er
 
 type docxBody struct {
 	Paragraphs []docxParagraph
+	Section    docxSection
 }
 
 func (b *docxBody) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	if start.Name.Space != wordNamespace && start.Name.Space != strictWordNS {
 		return errors.New("DOCX body must use a WordprocessingML namespace")
 	}
-	return wordChildren(d, func(child xml.StartElement) (bool, error) {
+	var preceding docxSection
+	return walkWordChildren(d, func(child xml.StartElement, depth int) (bool, error) {
 		switch child.Name.Local {
 		case "p":
 			var p docxParagraph
 			if err := d.DecodeElement(&p, &child); err != nil {
 				return false, err
 			}
+			if p.Props.Section != nil {
+				preceding = p.Props.Section.inheritDefaultStories(preceding)
+			}
 			b.Paragraphs = append(b.Paragraphs, p)
 			return false, nil
+		case "sectPr":
+			if depth == 1 {
+				if err := d.DecodeElement(&b.Section, &child); err != nil {
+					return false, err
+				}
+				b.Section = b.Section.inheritDefaultStories(preceding)
+				return false, nil
+			}
+			return false, d.Skip()
 		case "sdt", "sdtContent", "customXml", "ins", "moveTo":
 			return true, nil
 		default:
@@ -776,6 +813,14 @@ func ImportDOCX(data []byte) (*document.Envelope, error) {
 		return nil, err
 	}
 	env := docxEnvelope(main.Body.Paragraphs, numbering.resolve(legacy), resolveDOCXStyles(sheet.Styles))
+	setup, err := main.Body.Section.pageSetup(pkg, mainPart, rels)
+	if err != nil {
+		return nil, err
+	}
+	if setup != nil {
+		env.PageSetup = setup
+		env.SchemaVersion = document.PageSetupSchemaVersion
+	}
 	document.Normalize(env)
 	return env, nil
 }

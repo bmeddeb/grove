@@ -2,8 +2,9 @@
 
 Grove supports schema [version 1](../../core/document/schema_v1.json) for
 text and lists, [version 2](../../core/document/schema_v2.json) for tables,
-and [version 3](../../core/document/schema_v3.json) for images. The schemas
-use JSON Schema draft 2020-12.
+[version 3](../../core/document/schema_v3.json) for images, and
+[version 4](../../core/document/schema_v4.json) for page setup. The schemas use
+JSON Schema draft 2020-12.
 
 ```json
 {
@@ -46,6 +47,18 @@ unique stable `id`, the uploaded asset's `assetId`, and optional `alt` text.
 Grove preserves the authored alt text. The snapshot stores the reference and
 description, while the object store holds the raster bytes.
 
+Version 4 adds the optional envelope field `pageSetup`. `widthTwips` and
+`heightTwips` specify paper dimensions from 1,440 through 31,680 twips, with
+1,440 twips per inch. The four `marginTopTwips`, `marginRightTwips`,
+`marginBottomTwips`, and `marginLeftTwips` fields default to zero within an
+explicit setup. Opposing margins must leave space for the body. Optional
+`header` and `footer` contain document-wide plain text. Grove stores their
+line breaks as LF and preserves Unicode spelling. Characters that XML cannot
+represent are stored as U+FFFD so the text survives DOCX export.
+
+An absent `pageSetup` uses the default Letter page with one-inch margins and
+empty running text. [Editor settings](DOCUMENT_FEATURES.md#page-setup)
+
 ### Content safety
 
 Grove validates the supported node and mark types, fields, and attributes when
@@ -80,8 +93,9 @@ current rule.
   `schemaVersion` identifies the content format. The document revision is a
   separate counter maintained by the service. The first table insertion or
   an import containing a table uses at least version 2. Inserting an image
-  upgrades the document to version 3. Later revisions retain the upgraded
-  schema even after the last table or image is removed.
+  uses at least version 3. Applying a page setup upgrades the document to
+  version 4. Later revisions retain the upgraded schema after content or
+  page setup is removed.
 - The unit row owns the title, product metadata, and head revision. The
   optional `metadata` object in the snapshot is for content-scoped data such
   as locale. The head read returns the document record, snapshot `envelope`,
@@ -94,7 +108,7 @@ current rule.
   hash of their RFC 8785 canonical JSON. PostgreSQL can reformat JSONB on read.
 - Historical reads and accepted retries return the snapshot in its original
   schema version with its recorded hash. A document can have snapshots from
-  all three schema versions in its immutable revision history. Each image
+  all four schema versions in its immutable revision history. Each image
   reference pins the asset for its historical revisions.
 
 [Persistence model](ERD.md) · [Base schema](../../migrations/0001_init.sql) · [Unit migration](../../migrations/0004_units.sql) · [Hash implementation](../../core/document/canonical.go) · [Conformance fixtures](../../core/document/testdata/corpus.json)

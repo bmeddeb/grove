@@ -7,6 +7,7 @@ multiple active editors can opt into the separate collaboration session.
 | Area | Supported capability | Boundary |
 | --- | --- | --- |
 | Document content | Paragraphs, headings 1–6, text, nested bullet and ordered lists, rectangular tables, and uploaded raster images. | Top-level tables use schema version 2 or later. Top-level images use version 3. [Document schema](DOCUMENT_SCHEMA.md) |
+| Page setup | Document-wide paper dimensions, four margins, and plain-text header and footer. | Schema version 4. The browser displays a flowing page preview. DOCX uses one page setup for the entire document. [Page setup](#page-setup) |
 | Formatting | Bold, italic, inline code, and links. Commands set or clear links, toggle marks on a text range, switch paragraphs and headings, and wrap or unwrap lists. | A text range targets one block by `nodeId` using Unicode code-point offsets. The inline toolbar clamps a selection to its first block. Links use the allowed HTTP, HTTPS, and mailto schemes. [Commands](../../core/document/command.go) · [Editor selection](../../packages/document-ts/src/editor.ts) |
 | Editing and clipboard | Type or replace text, split and merge blocks, use the toolbar, undo and redo local edits, and paste sanitized HTML or plain text. | The command-backed adapters persist edits they can represent as Grove commands. The host can receive an unsupported-edit draft when a native transaction has no matching command. [Editor](../../packages/document-ts/src/editor.ts) · [REST session](../../packages/document-ts/src/session.ts) |
 | File conversion | Import HTML or the supported DOCX subset. Export HTML, plain text, or DOCX. | Plain-text file export flattens formatting. The DOCX subset covers basic text, headings, marks, and lists. [Format fidelity and limits](IMPORT_EXPORT.md) |
@@ -48,6 +49,26 @@ Standalone editors and collaborative mounts accept `resolveImage`, which
 receives the asset ID and an abort signal. Wrap `readImage` with the document ID
 to supply it there. The editor manages temporary URLs for blobs and displays
 the image description while the asset is unavailable.
+
+## Page setup
+
+Use Page setup in the toolbar to change paper and margins or edit header and
+footer text. Embedded hosts can use the same command through the editor SDK.
+
+```ts
+editor.setPageSetup({
+  ...defaultPageSetup(),
+  widthTwips: 11906,
+  heightTwips: 16838,
+  header: "Release notes",
+  footer: "Grove",
+})
+```
+
+`defaultPageSetup` returns Letter dimensions and one-inch margins. Call
+`editor.setPageSetup(null)` to clear custom settings. In the browser the body
+flows downward within the page width. Use DOCX for pagination with repeating
+header and footer text.
 
 Workbook editing uses a separate schema and command model. The Phase 7 workbook
 core and its planned integrations are documented independently of this document

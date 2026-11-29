@@ -26,7 +26,7 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
 | Bullet / ordered list | ✔ | ✔ | ✔ (prefixed) | ✔ | ✔ |
 | Rectangular tables | ✔ | ✔ | Cell content | ✘ | Cell content |
 | Images             | ✘ | Alt text | Alt text | ✘ | Alt text |
-| Page layout / headers/footers | ✘ | ✘ | ✘ | ✘ | ✘ |
+| Page layout / headers/footers | Grove page wrapper | Flowing page preview | Header/footer text | Final section | Running header/footer |
 
 ## Round-trip guarantees
 
@@ -43,8 +43,13 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
   contribute their readable content. Text and DOCX exports emit cell content
   in row order.
 - Document image exports emit the authored description as text. Binary image
-  conversion, page layout, headers/footers (GROVE-40), and comments/suggestions
-  (GROVE-41) are future work.
+  conversion and comments/suggestions (GROVE-41) are future work.
+- DOCX uses one page setup and plain-text running header/footer. Import uses
+  the final section's supported dimensions, margins, and default running
+  text, including defaults inherited from earlier sections. Alternating and
+  first-page variants are outside this subset. HTML
+  restores page setup from Grove's own page wrapper. Plain-text export places
+  the header and footer once around the body.
 - DOCX import keeps hyperlink labels as text. The DOCX subset supports lists
   one level deep and the formatting shown in the feature matrix.
 - HTML import preserves non-negative ordered-list starts within the JavaScript

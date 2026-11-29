@@ -162,7 +162,7 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
   };
 
   const enqueue = (cmd: Command) => {
-    queue.push(cmd);
+    queue.push(structuredClone(cmd));
     setState({ status: "pending", revision: baseRevision });
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
@@ -184,8 +184,10 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
       const cmd = commandFor(tr);
       const draft = fromPM(tr.doc);
       normalize(draft);
-      if (cmd && canonicalJSON(apply(base, cmd).content) === canonicalJSON(draft.content)) {
-        return submitCommand(cmd);
+      if (cmd) {
+        const result = apply(base, cmd);
+        if (canonicalJSON(result.content) === canonicalJSON(draft.content)
+          && canonicalJSON(result.pageSetup) === canonicalJSON(draft.pageSetup)) return submitCommand(cmd);
       }
     } catch {
       // fall through to unsupported

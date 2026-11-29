@@ -26,8 +26,8 @@ func validStoredLinkHref(href string) bool {
 
 // Validate checks that the envelope conforms to the Grove document schema:
 // schema identifiers, supported node and mark types, stable block IDs, heading
-// levels, link hrefs, and list, table, and image structure. It returns a typed Error
-// on the first violation.
+// levels, link hrefs, block structure, and page setup. It returns a typed Error on
+// the first violation.
 func Validate(e *Envelope) error {
 	if e == nil {
 		return errf(CodeInvalidSchema, "nil envelope")
@@ -35,11 +35,19 @@ func Validate(e *Envelope) error {
 	if e.Schema != SchemaName {
 		return errf(CodeInvalidSchema, "schema must be %q, got %q", SchemaName, e.Schema)
 	}
-	if e.SchemaVersion < SchemaVersion || e.SchemaVersion > ImageSchemaVersion {
+	if e.SchemaVersion < SchemaVersion || e.SchemaVersion > PageSetupSchemaVersion {
 		return errf(CodeInvalidSchema, "unsupported schemaVersion %d", e.SchemaVersion)
 	}
 	if e.Content == nil || e.Content.Type != TypeDoc {
 		return errf(CodeInvalidSchema, "content must be a doc node")
+	}
+	if e.PageSetup != nil {
+		if e.SchemaVersion < PageSetupSchemaVersion {
+			return errf(CodeInvalidSchema, "page setup requires schemaVersion %d", PageSetupSchemaVersion)
+		}
+		if err := ValidatePageSetup(e.PageSetup); err != nil {
+			return err
+		}
 	}
 	if err := validateContainer(e.Content, e.SchemaVersion); err != nil {
 		return err

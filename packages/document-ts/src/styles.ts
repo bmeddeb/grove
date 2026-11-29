@@ -16,9 +16,18 @@ export const groveCSS = `
 .grove-editor .grove-doc-image { margin: 0.5em 0 1em; }
 .grove-editor .grove-doc-image img { display: block; max-width: 100%; height: auto; }
 .grove-editor .grove-doc-image.ProseMirror-selectednode { outline: 2px solid #2563eb; }
+.grove-page-preview { display: flex; flex-direction: column; box-sizing: border-box; max-width: 100%; margin-inline: auto; border: 1px solid #d4d7dc; background: #fff; }
+.grove-page-preview > .ProseMirror { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.grove-page-header, .grove-page-footer { display: flex; align-items: center; box-sizing: border-box; white-space: pre-wrap; overflow-wrap: anywhere; color: #525963; font: 0.875rem/1.4 system-ui, sans-serif; }
 .grove-toolbar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
 .grove-toolbar button { font: inherit; padding: 2px 8px; border: 1px solid #d4d7dc; background: #fff; border-radius: 4px; cursor: pointer; }
 .grove-toolbar button:hover { background: #f2f3f5; }
+.grove-page-setup { flex-basis: 100%; max-width: 36rem; }
+.grove-page-setup fieldset { border: 1px solid #d4d7dc; display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.75rem; padding: 0.75rem; }
+.grove-page-setup label { display: grid; gap: 0.25rem; font-size: 0.875rem; }
+.grove-page-setup :is(input,select,textarea) { box-sizing: border-box; width: 100%; padding: 0.3rem; font: inherit; }
+.grove-page-setup-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.grove-page-setup [role=alert] { font-size: 0.875rem; color: #a02720; }
 `;
 
 export function injectGroveStyles(doc: Document = document): void {

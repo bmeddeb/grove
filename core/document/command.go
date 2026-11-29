@@ -16,6 +16,7 @@ const (
 	CmdRemoveTable       = "document.removeTable"
 	CmdInsertImage       = "document.insertImage"
 	CmdRemoveImage       = "document.removeImage"
+	CmdSetPageSetup      = "document.setPageSetup"
 )
 
 // Format actions for document.formatRange.
@@ -38,20 +39,21 @@ type Target struct {
 // snapshot; clients never submit resulting snapshots. Optional fields carry the
 // parameters of specific command types and are omitted otherwise.
 type Command struct {
-	Type      string `json:"type"`
-	Target    Target `json:"target"`
-	Text      string `json:"text,omitempty"`
-	Mark      string `json:"mark,omitempty"`      // formatRange: bold|italic|code
-	Action    string `json:"action,omitempty"`    // formatRange: add|remove|toggle
-	Href      string `json:"href,omitempty"`      // setLink
-	BlockType string `json:"blockType,omitempty"` // setBlockType: paragraph|heading
-	Level     int    `json:"level,omitempty"`     // setBlockType heading level
-	NewID     string `json:"newId,omitempty"`     // stable ID of the new block, table, or image
-	ListType  string `json:"listType,omitempty"`  // toggleList: bulletList|orderedList
-	Rows      int    `json:"rows,omitempty"`      // insertTable: row count
-	Cols      int    `json:"cols,omitempty"`      // insertTable: column count
-	AssetID   string `json:"assetId,omitempty"`   // insertImage: opaque stored asset ID
-	Alt       string `json:"alt,omitempty"`       // insertImage: alternative text
+	Type      string     `json:"type"`
+	Target    Target     `json:"target"`
+	Text      string     `json:"text,omitempty"`
+	Mark      string     `json:"mark,omitempty"`      // formatRange: bold|italic|code
+	Action    string     `json:"action,omitempty"`    // formatRange: add|remove|toggle
+	Href      string     `json:"href,omitempty"`      // setLink
+	BlockType string     `json:"blockType,omitempty"` // setBlockType: paragraph|heading
+	Level     int        `json:"level,omitempty"`     // setBlockType heading level
+	NewID     string     `json:"newId,omitempty"`     // stable ID of the new block, table, or image
+	ListType  string     `json:"listType,omitempty"`  // toggleList: bulletList|orderedList
+	Rows      int        `json:"rows,omitempty"`      // insertTable: row count
+	Cols      int        `json:"cols,omitempty"`      // insertTable: column count
+	AssetID   string     `json:"assetId,omitempty"`   // insertImage: opaque stored asset ID
+	Alt       string     `json:"alt,omitempty"`       // insertImage: alternative text
+	PageSetup *PageSetup `json:"pageSetup,omitempty"` // setPageSetup: nil resets the page setup
 }
 
 // Apply validates the base envelope, executes the command on a copy, normalizes
@@ -112,6 +114,16 @@ func Apply(e *Envelope, cmd Command) (*Envelope, error) {
 	case CmdRemoveImage:
 		if err := removeImage(out, cmd); err != nil {
 			return nil, err
+		}
+	case CmdSetPageSetup:
+		out.PageSetup = nil
+		if cmd.PageSetup != nil {
+			if err := validatePageSetup(cmd.PageSetup, CodeInvalidCommand); err != nil {
+				return nil, err
+			}
+			setup := *cmd.PageSetup
+			out.PageSetup = &setup
+			out.SchemaVersion = max(out.SchemaVersion, PageSetupSchemaVersion)
 		}
 	default:
 		return nil, errf(CodeInvalidCommand, "unknown command %q", cmd.Type)
