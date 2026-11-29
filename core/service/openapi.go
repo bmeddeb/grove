@@ -46,6 +46,58 @@ const openapiSpec = `{
       }
     },
     "/v1/documents/{id}/operations": { "get": { "summary": "Cursor-paginated audit log", "responses": { "200": { "description": "ok" } } } },
+    "/v1/workbooks": { "post": {
+      "summary": "Create a workbook at revision 1",
+      "description": "Requires a human principal with tenant write access. Omit the envelope to create a blank workbook. The request limit is 32 MiB.",
+      "security": [{ "BearerAuth": [] }],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object", "additionalProperties": false, "required": ["tenantId"],
+        "properties": { "tenantId": { "type": "string" }, "title": { "type": "string" }, "metadata": { "type": "object" }, "envelope": { "$ref": "#/components/schemas/WorkbookEnvelope" } }
+      } } } },
+      "responses": { "201": { "description": "Workbook created" }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "413": { "$ref": "#/components/responses/Error" } }
+    } },
+    "/v1/workbooks/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/WorkbookId" }],
+      "get": {
+        "summary": "Read a workbook and its confirmed head revision",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Workbook head", "content": { "application/json": { "schema": {
+          "type": "object", "required": ["workbook", "envelope", "revision"],
+          "properties": { "workbook": { "type": "object" }, "envelope": { "$ref": "#/components/schemas/WorkbookEnvelope" }, "revision": { "type": "integer", "minimum": 1 } }
+        } } } }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/v1/workbooks/{id}/versions": {
+      "parameters": [{ "$ref": "#/components/parameters/WorkbookId" }],
+      "get": { "summary": "Read immutable workbook revision history", "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "after", "in": "query", "schema": { "type": "integer", "minimum": 0 } }, { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1 } }],
+        "responses": { "200": { "description": "Workbook revisions" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/v1/workbooks/{id}/commands": {
+      "parameters": [{ "$ref": "#/components/parameters/WorkbookId" }],
+      "post": {
+        "summary": "Submit a workbook intent with a base revision and retry key",
+        "description": "Requires a human editor. A stale intent may be rebased if the changes are disjoint and unambiguous. Retries must resend the original request with the same key.",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "additionalProperties": false, "required": ["baseRevision", "idempotencyKey", "command"],
+          "properties": { "baseRevision": { "type": "integer", "minimum": 1 }, "idempotencyKey": { "type": "string", "minLength": 1, "description": "Nonblank retry key of at most 128 UTF-8 bytes. NUL is disallowed." }, "command": { "$ref": "#/components/schemas/WorkbookCommand" } }
+        } } } },
+        "responses": { "200": { "description": "Accepted workbook revision", "content": { "application/json": { "schema": {
+          "type": "object", "required": ["revision", "hash", "snapshot", "replayed"],
+          "properties": { "revision": { "type": "integer", "minimum": 1 }, "hash": { "type": "string" }, "snapshot": { "$ref": "#/components/schemas/WorkbookEnvelope" }, "replayed": { "type": "boolean" } }
+        } } } }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" }, "413": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/v1/workbooks/{id}/sync": {
+      "parameters": [{ "$ref": "#/components/parameters/WorkbookId" }],
+      "get": {
+        "summary": "Open a Grove workbook collaboration WebSocket",
+        "description": "Upgrade with grove.sync.v1 and a verified Grove token. The socket sends workbook snapshots and accepts workbook commands and range presence.",
+        "responses": { "101": { "description": "WebSocket upgrade" }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
     "/v1/auth/exchange": { "post": {
       "summary": "Exchange a host-verified assertion for a Grove token",
       "requestBody": { "required": true, "content": { "application/json": { "schema": {
@@ -88,9 +140,40 @@ const openapiSpec = `{
   },
   "components": {
     "securitySchemes": { "BearerAuth": { "type": "http", "scheme": "bearer" } },
+    "parameters": { "WorkbookId": { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } },
     "responses": { "Error": { "description": "Typed error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } },
     "schemas": {
-      "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string", "enum": ["not_found", "conflict", "unauthenticated", "permission_denied", "idempotency_mismatch", "invalid_schema", "invalid_command", "invalid_offset", "invalid_target", "invalid_format", "payload_too_large", "node_not_found", "unknown_node", "unknown_mark", "asset_referenced", "unknown_identity", "unsafe_content", "rate_limited", "proposal_not_pending", "internal"] }, "message": { "type": "string" } } } } },
+      "WorkbookEnvelope": {
+        "type": "object", "required": ["schema", "schemaVersion", "content"],
+        "properties": {
+          "schema": { "type": "string", "enum": ["grove.workbook"] },
+          "schemaVersion": { "type": "integer", "enum": [1] },
+          "metadata": { "type": "object" },
+          "content": { "type": "object", "required": ["sheets"], "properties": {
+            "sheets": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["id", "name", "cells"], "properties": {
+              "id": { "type": "string" }, "name": { "type": "string" },
+              "cells": { "type": "array", "items": { "type": "object", "required": ["row", "col", "value"], "properties": {
+                "row": { "type": "integer", "minimum": 0 }, "col": { "type": "integer", "minimum": 0 },
+                "value": { "description": "JSON scalar, including null" }, "formula": { "type": "string" }
+              } } }
+            } } }
+          } }
+        }
+      },
+      "WorkbookCommand": {
+        "type": "object", "additionalProperties": false, "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "enum": ["workbook.read", "workbook.setCell", "workbook.clearCell", "workbook.setRange", "workbook.clearRange", "workbook.insertRows", "workbook.deleteRows", "workbook.insertCols", "workbook.deleteCols", "workbook.addSheet", "workbook.removeSheet", "workbook.renameSheet"] },
+          "target": { "type": "object", "additionalProperties": false, "properties": {
+            "sheetId": { "type": "string" }, "row": { "type": "integer", "minimum": 0 }, "col": { "type": "integer", "minimum": 0 },
+            "toRow": { "type": "integer", "minimum": 0 }, "toCol": { "type": "integer", "minimum": 0 }, "count": { "type": "integer", "minimum": 1 }
+          } },
+          "value": { "description": "JSON scalar, including null" },
+          "values": { "type": "array", "items": { "type": "array", "items": { "description": "JSON scalar, including null" } } },
+          "name": { "type": "string" }, "newId": { "type": "string" }
+        }
+      },
+      "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string", "enum": ["not_found", "conflict", "unauthenticated", "permission_denied", "idempotency_mismatch", "invalid_schema", "invalid_command", "invalid_offset", "invalid_target", "invalid_value", "invalid_format", "payload_too_large", "node_not_found", "unknown_node", "unknown_mark", "asset_referenced", "unknown_identity", "unsafe_content", "rate_limited", "proposal_not_pending", "internal"] }, "message": { "type": "string" } } } } },
       "HTMLImportRequest": {
         "type": "object", "additionalProperties": false, "required": ["tenantId", "data"],
         "properties": { "tenantId": { "type": "string" }, "title": { "type": "string" },

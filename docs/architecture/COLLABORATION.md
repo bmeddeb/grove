@@ -71,6 +71,34 @@ Messages are JSON objects. Selection offsets and command ranges count Unicode co
 
 The server sends a head snapshot on each connection. A submission key binds the actor, document, original base revision, and command. A retry must resend the same request. A successful replay returns the original accepted revision and hash, even after other edits. Conflicts and document validation failures are replayed as errors. A new attempt after resolution needs a new key. The client advances its confirmed revision monotonically, including when an acknowledgement arrives for an older revision.
 
+## Workbook collaboration
+
+Create a workbook at `POST /v1/workbooks` with `tenantId` and optional `title`,
+`metadata`, and `envelope`. The latter is a `grove.workbook@1` snapshot. Omit it
+to start with an empty sheet. `GET /v1/workbooks/{id}` returns the `workbook`
+record, its confirmed `envelope`, and `revision`. Read immutable snapshots by
+revision with `GET /v1/workbooks/{id}/versions?after=0&limit=50`.
+
+Submit an intent over HTTP at `POST /v1/workbooks/{id}/commands` with
+`baseRevision`, `idempotencyKey`, and `command`. The result includes `revision`,
+`snapshot`, `hash`, and `replayed`. Access requires a verified Grove bearer
+token. Creation requires tenant write access, and command submissions require
+a human principal with workbook write access. Keep the original command,
+base revision, and key together when retrying.
+
+Connect to `GET /v1/workbooks/{id}/sync` with the same `grove.sync.v1` and
+authentication rules as document sync. The `submit`, `snapshot`, `ack`, and
+`error` messages use workbook commands and snapshots on this endpoint.
+Presence accepts `selection: null` or a rectangle with `sheetId`, `row`, `col`,
+`toRow`, and `toCol`. All coordinates are zero-based, with inclusive ends.
+Workbook revisions and presence are isolated by workbook ID and schema.
+
+The Go service rebases unambiguous, disjoint stale edits and returns a conflict
+with the current head on the socket when it cannot preserve the intent. Workbook
+creation, revisions, and retry outcomes use the existing persistence tables.
+Upgrade all replicas before enabling workbook creation so every replica applies
+the content-schema check to the document routes.
+
 ## Run across service replicas
 
 Use `store.Open` for local SQLite. For multi-host service replicas, apply [the base migration](../../migrations/0001_init.sql), [the collaboration migration](../../migrations/0002_collaboration.sql), and [the agent-submission migration](../../migrations/0003_agent_submissions.sql) to the same PostgreSQL primary, then initialize each Go service with `store.OpenPostgres(dsn)`. Configure all replicas with the same token issuer and origin policy, and route the WebSocket endpoint through an upgrade-capable load balancer. Connections can rejoin on any replica.

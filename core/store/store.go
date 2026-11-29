@@ -36,6 +36,7 @@ type Document struct {
 	TenantID     string
 	CreatedBy    string
 	Kind         string
+	SchemaID     string `json:"-"`
 	Title        string
 	HeadRevision int64
 	Status       string
@@ -230,7 +231,28 @@ func (s *Store) createDocument(tenantID, creator, kind, title string, metadata m
 	if err != nil {
 		return nil, err
 	}
-	meta, _ := json.Marshal(metadata)
+	return s.createSnapshotRecord(tenantID, creator, kind, title, metadata, initialSnapshot{
+		schema: document.SchemaName, version: document.SchemaVersion, data: snap, hash: hash,
+		source: source, grantOwner: source == "import",
+	})
+}
+
+type initialSnapshot struct {
+	schema     string
+	version    int
+	data       []byte
+	hash       string
+	source     string
+	grantOwner bool
+}
+
+// createSnapshotRecord writes the shared product and revision records together.
+// The content-specific caller validates and encodes the snapshot first.
+func (s *Store) createSnapshotRecord(tenantID, creator, kind, title string, metadata map[string]any, initial initialSnapshot) (*Document, error) {
+	meta, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, err
+	}
 	docID, verID := s.nextID(), s.nextID()
 	now := time.Now()
 	tx, err := s.db.Begin()
@@ -240,16 +262,16 @@ func (s *Store) createDocument(tenantID, creator, kind, title string, metadata m
 	defer tx.Rollback()
 	_, err = tx.Exec(`INSERT INTO document (id,tenant_id,created_by,kind,title,schema_id,schema_version,head_revision,status,metadata,created_at,updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		docID, tenantID, creator, kind, title, document.SchemaName, document.SchemaVersion, 1, "active", string(meta), now, now)
+		docID, tenantID, creator, kind, title, initial.schema, initial.version, 1, "active", string(meta), now, now)
 	if err != nil {
 		return nil, err
 	}
 	_, err = tx.Exec(`INSERT INTO document_version (id,document_id,tenant_id,revision,parent_version_id,author_id,source,content_snapshot,content_hash,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, docID, tenantID, 1, nil, creator, source, string(snap), hash, now)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, docID, tenantID, 1, nil, creator, initial.source, string(initial.data), initial.hash, now)
 	if err != nil {
 		return nil, err
 	}
-	if source == "import" {
+	if initial.grantOwner {
 		if _, err := tx.Exec("INSERT INTO document_permission (document_id,principal_id,role,granted_by) VALUES (?,?,?,?)",
 			docID, creator, "owner", creator); err != nil {
 			return nil, err
@@ -258,7 +280,7 @@ func (s *Store) createDocument(tenantID, creator, kind, title string, metadata m
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &Document{ID: docID, TenantID: tenantID, CreatedBy: creator, Kind: kind, Title: title, HeadRevision: 1, Status: "active", Metadata: metadata}, nil
+	return &Document{ID: docID, TenantID: tenantID, CreatedBy: creator, Kind: kind, SchemaID: initial.schema, Title: title, HeadRevision: 1, Status: "active", Metadata: metadata}, nil
 }
 
 func (s *Store) GetDocument(id string) (*Document, error) {
@@ -268,8 +290,8 @@ func (s *Store) GetDocument(id string) (*Document, error) {
 	d := &Document{}
 	var meta string
 	var deleted sql.NullTime
-	err := s.db.QueryRow(`SELECT id,tenant_id,created_by,kind,title,head_revision,status,metadata,deleted_at FROM document WHERE id=?`, id).
-		Scan(&d.ID, &d.TenantID, &d.CreatedBy, &d.Kind, &d.Title, &d.HeadRevision, &d.Status, &meta, &deleted)
+	err := s.db.QueryRow(`SELECT id,tenant_id,created_by,kind,schema_id,title,head_revision,status,metadata,deleted_at FROM document WHERE id=?`, id).
+		Scan(&d.ID, &d.TenantID, &d.CreatedBy, &d.Kind, &d.SchemaID, &d.Title, &d.HeadRevision, &d.Status, &meta, &deleted)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -289,6 +311,18 @@ func (s *Store) HeadSnapshot(id string) (*document.Envelope, int64, error) {
 
 // SyncHead returns a snapshot only when the caller has not seen the head.
 func (s *Store) SyncHead(id string, after int64) (*document.Envelope, int64, error) {
+	data, rev, err := s.snapshotHead(id, after, document.SchemaName)
+	if err != nil || data == nil {
+		return nil, rev, err
+	}
+	env, err := document.DecodeSnapshot(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	return env, rev, nil
+}
+
+func (s *Store) snapshotHead(id string, after int64, schema string) ([]byte, int64, error) {
 	if !s.validID(id) {
 		return nil, 0, ErrNotFound
 	}
@@ -296,7 +330,7 @@ func (s *Store) SyncHead(id string, after int64) (*document.Envelope, int64, err
 	var rev int64
 	err := s.db.QueryRow(`SELECT CASE WHEN v.revision <> ? THEN v.content_snapshot END, v.revision
 		FROM document d JOIN document_version v ON v.document_id=d.id AND v.revision=d.head_revision
-		WHERE d.id=? AND d.deleted_at IS NULL`, after, id).Scan(&snap, &rev)
+		WHERE d.id=? AND d.schema_id=? AND d.deleted_at IS NULL`, after, id, schema).Scan(&snap, &rev)
 	if err == sql.ErrNoRows {
 		return nil, 0, ErrNotFound
 	}
@@ -306,11 +340,7 @@ func (s *Store) SyncHead(id string, after int64) (*document.Envelope, int64, err
 	if !snap.Valid {
 		return nil, rev, nil
 	}
-	env, err := document.DecodeSnapshot([]byte(snap.String))
-	if err != nil {
-		return nil, 0, err
-	}
-	return env, rev, nil
+	return []byte(snap.String), rev, nil
 }
 
 func (s *Store) PatchDocument(id, title string, metadata map[string]any, status string) error {

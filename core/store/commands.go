@@ -55,8 +55,7 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		if err != nil {
 			return nil, err
 		}
-		sum := sha256.Sum256(append([]byte(strconv.FormatInt(baseRevision, 10)+":"), payload...))
-		fingerprint = hex.EncodeToString(sum[:])
+		fingerprint = collaborationFingerprint(baseRevision, payload)
 		replayed, err := replayCollaboration(tx, docID, actor, key, fingerprint)
 		if err != nil || replayed != nil {
 			return replayed, err
@@ -151,6 +150,11 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 	return written, nil
 }
 
+func collaborationFingerprint(baseRevision int64, payload []byte) string {
+	sum := sha256.Sum256(append([]byte(strconv.FormatInt(baseRevision, 10)+":"), payload...))
+	return hex.EncodeToString(sum[:])
+}
+
 type commandHead struct {
 	documentID string
 	tenantID   string
@@ -160,12 +164,16 @@ type commandHead struct {
 // lockCommandHead serializes command writers per document. SQLite acquires
 // the writer lock when opening the transaction.
 func lockCommandHead(tx *storeTx, docID string) (commandHead, error) {
-	query := "SELECT head_revision, tenant_id FROM document WHERE id=? AND deleted_at IS NULL"
+	return lockSnapshotHead(tx, docID, document.SchemaName)
+}
+
+func lockSnapshotHead(tx *storeTx, docID, schema string) (commandHead, error) {
+	query := "SELECT head_revision, tenant_id FROM document WHERE id=? AND schema_id=? AND deleted_at IS NULL"
 	if tx.postgres {
 		query += " FOR UPDATE"
 	}
 	head := commandHead{documentID: docID}
-	err := tx.QueryRow(query, docID).Scan(&head.revision, &head.tenantID)
+	err := tx.QueryRow(query, docID, schema).Scan(&head.revision, &head.tenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return commandHead{}, ErrNotFound
 	}
@@ -193,47 +201,75 @@ func (s *Store) writeCommand(tx *storeTx, w commandWrite) (*SubmitResult, string
 	if err != nil {
 		return nil, "", err
 	}
+	revision, operationID, err := s.appendCommand(tx, acceptedCommand{
+		head: w.head, baseID: w.baseID, actor: w.actor, source: w.source, key: w.key,
+		kind: w.command.Type, payload: payload, snapshot: snapshot, hash: hash,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return &SubmitResult{Revision: revision, Hash: hash, Snapshot: w.snapshot}, operationID, nil
+}
 
+type acceptedCommand struct {
+	head                       commandHead
+	baseID, actor, source, key string
+	kind                       string
+	payload, snapshot          []byte
+	hash                       string
+}
+
+// appendCommand records an already validated, canonical change under the
+// locked product head. All content types share the same atomic CAS and audit.
+func (s *Store) appendCommand(tx *storeTx, w acceptedCommand) (int64, string, error) {
 	revision := w.head.revision + 1
 	versionID, operationID := s.nextID(), s.nextID()
 	now := time.Now()
 	if _, err := tx.Exec(`INSERT INTO document_version (id,document_id,tenant_id,revision,parent_version_id,author_id,source,content_snapshot,content_hash,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`, versionID, w.head.documentID, w.head.tenantID, revision, w.baseID, w.actor, w.source, string(snapshot), hash, now); err != nil {
-		return nil, "", err
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, versionID, w.head.documentID, w.head.tenantID, revision, w.baseID, w.actor, w.source, string(w.snapshot), w.hash, now); err != nil {
+		return 0, "", err
 	}
 	var key any
 	if w.key != "" {
 		key = w.key
 	}
 	if _, err := tx.Exec(`INSERT INTO document_operation (id,document_id,tenant_id,base_version_id,resulting_version_id,actor_id,operation_type,payload,idempotency_key,outcome,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, operationID, w.head.documentID, w.head.tenantID, w.baseID, versionID, w.actor, w.command.Type, string(payload), key, "accepted", now); err != nil {
-		return nil, "", err
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, operationID, w.head.documentID, w.head.tenantID, w.baseID, versionID, w.actor, w.kind, string(w.payload), key, "accepted", now); err != nil {
+		return 0, "", err
 	}
 	updated, err := tx.Exec("UPDATE document SET head_revision=?, updated_at=? WHERE id=? AND head_revision=?", revision, now, w.head.documentID, w.head.revision)
 	if err != nil {
-		return nil, "", err
+		return 0, "", err
 	}
 	n, err := updated.RowsAffected()
 	if err != nil {
-		return nil, "", err
+		return 0, "", err
 	}
 	if n != 1 {
-		return nil, "", ErrConflict
+		return 0, "", ErrConflict
 	}
-	return &SubmitResult{Revision: revision, Hash: hash, Snapshot: w.snapshot}, operationID, nil
+	return revision, operationID, nil
 }
 
 func loadRevision(tx *storeTx, docID string, revision int64) (string, *document.Envelope, error) {
+	id, data, err := loadRevisionSnapshot(tx, docID, revision)
+	if err != nil {
+		return "", nil, err
+	}
+	env, err := document.DecodeSnapshot(data)
+	if err != nil {
+		return "", nil, err
+	}
+	return id, env, nil
+}
+
+func loadRevisionSnapshot(tx *storeTx, docID string, revision int64) (string, []byte, error) {
 	var id, snapshot string
 	if err := tx.QueryRow("SELECT id, content_snapshot FROM document_version WHERE document_id=? AND revision=?", docID, revision).
 		Scan(&id, &snapshot); err != nil {
 		return "", nil, err
 	}
-	env, err := document.DecodeSnapshot([]byte(snapshot))
-	if err != nil {
-		return "", nil, err
-	}
-	return id, env, nil
+	return id, []byte(snapshot), nil
 }
 
 func rebaseCommand(tx *storeTx, docID string, baseRevision, head int64, cmd document.Command) (document.Command, error) {
@@ -244,12 +280,31 @@ func rebaseCommand(tx *storeTx, docID string, baseRevision, head int64, cmd docu
 	if err != nil {
 		return cmd, err
 	}
+	err = walkCommittedCommands(tx, docID, baseRevision, head, func(snapshot, payload []byte) error {
+		after, err := document.DecodeSnapshot(snapshot)
+		if err != nil {
+			return err
+		}
+		var committed document.Command
+		if err := json.Unmarshal(payload, &committed); err != nil {
+			return err
+		}
+		cmd, err = collaboration.Rebase(cmd, []collaboration.Transition{{Before: before, After: after, Command: committed}})
+		before = after
+		return err
+	})
+	return cmd, err
+}
+
+// walkCommittedCommands requires an accepted operation for each intervening
+// version, so neither content type can rebase against an incomplete log.
+func walkCommittedCommands(tx *storeTx, docID string, baseRevision, head int64, visit func(snapshot, payload []byte) error) error {
 	rows, err := tx.Query(`SELECT v.revision, v.content_snapshot, o.payload
 		FROM document_version v JOIN document_operation o ON o.resulting_version_id=v.id AND o.document_id=v.document_id
 		WHERE v.document_id=? AND v.revision>? AND v.revision<=? AND o.outcome='accepted' ORDER BY v.revision`,
 		docID, baseRevision, head)
 	if err != nil {
-		return cmd, err
+		return err
 	}
 	defer rows.Close()
 	revision := baseRevision
@@ -257,35 +312,43 @@ func rebaseCommand(tx *storeTx, docID string, baseRevision, head int64, cmd docu
 		var next int64
 		var snapshot, payload string
 		if err := rows.Scan(&next, &snapshot, &payload); err != nil {
-			return cmd, err
+			return err
 		}
 		if next != revision+1 {
-			return cmd, collaboration.ErrConflict
+			return collaboration.ErrConflict
 		}
-		after, err := document.DecodeSnapshot([]byte(snapshot))
-		if err != nil {
-			return cmd, err
+		if err := visit([]byte(snapshot), []byte(payload)); err != nil {
+			return err
 		}
-		var committed document.Command
-		if err := json.Unmarshal([]byte(payload), &committed); err != nil {
-			return cmd, err
-		}
-		cmd, err = collaboration.Rebase(cmd, []collaboration.Transition{{Before: before, After: after, Command: committed}})
-		if err != nil {
-			return cmd, err
-		}
-		before, revision = after, next
+		revision = next
 	}
 	if err := rows.Err(); err != nil {
-		return cmd, err
+		return err
 	}
 	if revision != head {
-		return cmd, collaboration.ErrConflict
+		return collaboration.ErrConflict
 	}
-	return cmd, nil
+	return nil
 }
 
 func replayCollaboration(tx *storeTx, docID, actor, key, fingerprint string) (*SubmitResult, error) {
+	record, err := readCollaborationSubmission(tx, docID, actor, key, fingerprint)
+	if err != nil || record == nil {
+		return nil, err
+	}
+	if record.rejected {
+		return nil, &document.Error{Code: record.code, Message: record.message}
+	}
+	return replayVersion(tx.QueryRow("SELECT revision,content_hash,content_snapshot FROM document_version WHERE document_id=? AND revision=?", docID, record.revision))
+}
+
+type recordedSubmission struct {
+	revision      int64
+	rejected      bool
+	code, message string
+}
+
+func readCollaborationSubmission(tx *storeTx, docID, actor, key, fingerprint string) (*recordedSubmission, error) {
 	var storedHash, outcome string
 	var revision sql.NullInt64
 	var code, message sql.NullString
@@ -300,13 +363,17 @@ func replayCollaboration(tx *storeTx, docID, actor, key, fingerprint string) (*S
 	if storedHash != fingerprint {
 		return nil, ErrIdempotencyMismatch
 	}
-	if outcome == "conflict" {
+	switch outcome {
+	case "conflict":
 		return nil, ErrConflict
+	case "rejected":
+		return &recordedSubmission{rejected: true, code: code.String, message: message.String}, nil
+	case "accepted":
+		if revision.Valid {
+			return &recordedSubmission{revision: revision.Int64}, nil
+		}
 	}
-	if outcome == "rejected" {
-		return nil, &document.Error{Code: code.String, Message: message.String}
-	}
-	return replayVersion(tx.QueryRow("SELECT revision,content_hash,content_snapshot FROM document_version WHERE document_id=? AND revision=?", docID, revision.Int64))
+	return nil, errors.New("invalid recorded collaboration outcome")
 }
 
 func recordCollaboration(tx *storeTx, docID, actor, key, fingerprint, outcome string, revision, code, message any) error {

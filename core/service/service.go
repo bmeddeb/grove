@@ -12,6 +12,7 @@ import (
 	"github.com/bmeddeb/grove/core/auth"
 	"github.com/bmeddeb/grove/core/document"
 	"github.com/bmeddeb/grove/core/store"
+	"github.com/bmeddeb/grove/core/workbook"
 )
 
 type Error struct {
@@ -42,6 +43,9 @@ func wrap(err error) error {
 	}
 	if de, ok := err.(*document.Error); ok {
 		return &Error{Code: de.Code, Message: de.Message}
+	}
+	if we, ok := err.(*workbook.Error); ok {
+		return &Error{Code: we.Code, Message: we.Message}
 	}
 	return &Error{Code: "internal", Message: err.Error()}
 }
@@ -75,9 +79,17 @@ func canRead(role string) bool {
 }
 func canWrite(role string) bool { return role == roleOwner || role == roleEditor }
 
-// authorize resolves the effective role (per-document override, else tenant
-// membership) and checks read/write access.
 func (s *Service) authorize(docID, principal string, write bool) (*store.Document, error) {
+	return s.authorizeSchema(docID, principal, document.SchemaName, write)
+}
+
+func (s *Service) authorizeWorkbook(id, principal string, write bool) (*store.Document, error) {
+	return s.authorizeSchema(id, principal, workbook.SchemaName, write)
+}
+
+// authorizeSchema resolves the effective role for a record in the selected
+// content schema. Kind is product metadata and can overlap across schemas.
+func (s *Service) authorizeSchema(docID, principal, schema string, write bool) (*store.Document, error) {
 	active, err := s.Store.PrincipalActive(principal)
 	if err != nil {
 		return nil, wrap(err)
@@ -88,6 +100,9 @@ func (s *Service) authorize(docID, principal string, write bool) (*store.Documen
 	doc, err := s.Store.GetDocument(docID)
 	if err != nil {
 		return nil, wrap(err)
+	}
+	if doc.SchemaID != schema {
+		return nil, wrap(store.ErrNotFound)
 	}
 	role, err := s.Store.PermissionRole(docID, principal)
 	if err != nil {

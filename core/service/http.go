@@ -52,6 +52,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/documents/{id}/sync", s.serveSync)
+	s.registerWorkbookRoutes(mux)
 
 	mux.HandleFunc("POST /v1/documents", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

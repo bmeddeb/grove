@@ -1,8 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"reflect"
 	"sort"
@@ -25,24 +28,62 @@ const (
 	syncWriteTimeout    = 5 * time.Second
 )
 
-type syncRequest struct {
-	Type         string            `json:"type"`
-	Key          string            `json:"key,omitempty"`
-	BaseRevision int64             `json:"baseRevision,omitempty"`
-	Command      *document.Command `json:"command,omitempty"`
-	Selection    *document.Target  `json:"selection"`
+type syncRequestFor[Command, Selection any] struct {
+	Type         string     `json:"type"`
+	Key          string     `json:"key,omitempty"`
+	BaseRevision int64      `json:"baseRevision,omitempty"`
+	Command      *Command   `json:"command,omitempty"`
+	Selection    *Selection `json:"selection"`
 }
 
-type syncEvent struct {
-	Type     string             `json:"type"`
-	Key      string             `json:"key,omitempty"`
-	Revision int64              `json:"revision,omitempty"`
-	Snapshot *document.Envelope `json:"snapshot,omitempty"`
-	Hash     string             `json:"hash,omitempty"`
-	Replayed bool               `json:"replayed,omitempty"`
-	Code     string             `json:"code,omitempty"`
-	Message  string             `json:"message,omitempty"`
-	Peers    *[]store.SyncPeer  `json:"peers,omitempty"`
+type syncEventFor[Snapshot, Selection any] struct {
+	Type     string                          `json:"type"`
+	Key      string                          `json:"key,omitempty"`
+	Revision int64                           `json:"revision,omitempty"`
+	Snapshot *Snapshot                       `json:"snapshot,omitempty"`
+	Hash     string                          `json:"hash,omitempty"`
+	Replayed bool                            `json:"replayed,omitempty"`
+	Code     string                          `json:"code,omitempty"`
+	Message  string                          `json:"message,omitempty"`
+	Peers    *[]store.SyncPeerFor[Selection] `json:"peers,omitempty"`
+}
+
+type syncRequest = syncRequestFor[document.Command, document.Target]
+type syncEvent = syncEventFor[document.Envelope, document.Target]
+
+type syncResult[Snapshot any] struct {
+	Snapshot *Snapshot
+	Revision int64
+	Hash     string
+	Replayed bool
+}
+
+// syncBackend binds one content model to the shared authenticated socket loop.
+type syncBackend[Snapshot, Command, Selection any] struct {
+	authorize        func(id, principal string, write bool) (*store.Document, error)
+	head             func(id string, after int64) (*Snapshot, int64, error)
+	submit           func(id, principal string, base int64, key string, command Command) (syncResult[Snapshot], error)
+	listPeers        func(id string) ([]store.SyncPeerFor[Selection], error)
+	upsertPeer       func(id string, peer store.SyncPeerFor[Selection]) error
+	validateCommand  func(Command) *Error
+	validSelection   func(*Selection) bool
+	humanWritersOnly bool
+	strictMessages   bool
+}
+
+func decodeSyncMessage(raw []byte, target any, strict bool) error {
+	if !strict {
+		return json.Unmarshal(raw, target)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return errors.New("expected a single collaboration message")
+	}
+	return nil
 }
 
 // Browsers can offer subprotocols but cannot add an Authorization header. Only
@@ -80,6 +121,31 @@ func syncAuthError() *Error {
 }
 
 func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
+	serveCollaboration(s, w, r, syncBackend[document.Envelope, document.Command, document.Target]{
+		authorize: s.authorize,
+		head:      s.Store.SyncHead,
+		submit: func(id, principal string, base int64, key string, cmd document.Command) (syncResult[document.Envelope], error) {
+			result, err := s.Store.SubmitCollaborativeCommand(id, principal, base, key, cmd)
+			if err != nil {
+				return syncResult[document.Envelope]{}, err
+			}
+			return syncResult[document.Envelope]{Snapshot: result.Snapshot, Revision: result.Revision, Hash: result.Hash, Replayed: result.Replayed}, nil
+		},
+		listPeers:  s.Store.SyncPeers,
+		upsertPeer: s.Store.UpsertSyncPeer,
+		validateCommand: func(cmd document.Command) *Error {
+			if cmd.Type == document.CmdSetLink && !safeHref(cmd.Href) {
+				return &Error{Code: "unsafe_content", Message: "link href not in allowlist"}
+			}
+			return nil
+		},
+		validSelection: func(target *document.Target) bool {
+			return target.NodeID != "" && target.From >= 0 && target.To >= target.From
+		},
+	})
+}
+
+func serveCollaboration[Snapshot, Command, Selection any](s *Service, w http.ResponseWriter, r *http.Request, backend syncBackend[Snapshot, Command, Selection]) {
 	versionOffered, credential := syncHandshake(r.Header)
 	if !versionOffered {
 		writeErr(w, &Error{Code: "invalid_command", Message: "offer " + syncProtocol + " to connect"})
@@ -94,11 +160,12 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 		writeSyncUnauthorized(w)
 		return
 	}
-	socket := &syncSocket{
+	socket := &syncSocket[Snapshot, Command, Selection]{
 		service:    s,
+		backend:    backend,
 		docID:      r.PathValue("id"),
 		credential: credential,
-		peer:       store.SyncPeer{ID: store.NewID(), PrincipalID: principal},
+		peer:       store.SyncPeerFor[Selection]{ID: store.NewID(), PrincipalID: principal},
 	}
 	if err := socket.authorize(false); err != nil {
 		if err.Code == "unauthenticated" {
@@ -126,17 +193,18 @@ func writeSyncUnauthorized(w http.ResponseWriter) {
 	writeErr(w, syncAuthError())
 }
 
-type syncSocket struct {
+type syncSocket[Snapshot, Command, Selection any] struct {
 	service    *Service
+	backend    syncBackend[Snapshot, Command, Selection]
 	conn       *websocket.Conn
 	docID      string
 	credential string
-	peer       store.SyncPeer
+	peer       store.SyncPeerFor[Selection]
 	revision   int64
-	peers      []store.SyncPeer
+	peers      []store.SyncPeerFor[Selection]
 }
 
-func (socket *syncSocket) authorize(write bool) *Error {
+func (socket *syncSocket[Snapshot, Command, Selection]) authorize(write bool) *Error {
 	svc := socket.service
 	principal, err := svc.Tokens.Verify(socket.credential)
 	if err != nil || principal != socket.peer.PrincipalID {
@@ -149,7 +217,7 @@ func (socket *syncSocket) authorize(write bool) *Error {
 	if !active {
 		return syncAuthError()
 	}
-	_, err = svc.authorize(socket.docID, principal, write)
+	_, err = socket.backend.authorize(socket.docID, principal, write)
 	return syncPublicError(err)
 }
 
@@ -163,16 +231,16 @@ func syncPublicError(err error) *Error {
 	return &Error{Code: "internal", Message: "collaboration is temporarily unavailable"}
 }
 
-func (socket *syncSocket) send(ctx context.Context, event syncEvent) error {
+func (socket *syncSocket[Snapshot, Command, Selection]) send(ctx context.Context, event syncEventFor[Snapshot, Selection]) error {
 	ctx, cancel := context.WithTimeout(ctx, syncWriteTimeout)
 	defer cancel()
 	return wsjson.Write(ctx, socket.conn, event)
 }
 
-func (socket *syncSocket) sendError(ctx context.Context, key string, err *Error) error {
-	event := syncEvent{Type: "error", Key: key, Code: err.Code, Message: err.Message}
+func (socket *syncSocket[Snapshot, Command, Selection]) sendError(ctx context.Context, key string, err *Error) error {
+	event := syncEventFor[Snapshot, Selection]{Type: "error", Key: key, Code: err.Code, Message: err.Message}
 	if err.Code == "conflict" {
-		if snapshot, revision, headErr := socket.service.Store.SyncHead(socket.docID, 0); headErr == nil {
+		if snapshot, revision, headErr := socket.backend.head(socket.docID, 0); headErr == nil {
 			event.Snapshot = snapshot
 			event.Revision = revision
 		}
@@ -184,29 +252,29 @@ func (socket *syncSocket) sendError(ctx context.Context, key string, err *Error)
 	return nil
 }
 
-func (socket *syncSocket) refresh(ctx context.Context) error {
+func (socket *syncSocket[Snapshot, Command, Selection]) refresh(ctx context.Context) error {
 	if err := socket.authorize(false); err != nil {
 		_ = socket.sendError(ctx, "", err)
 		return err
 	}
-	snapshot, revision, err := socket.service.Store.SyncHead(socket.docID, socket.revision)
+	snapshot, revision, err := socket.backend.head(socket.docID, socket.revision)
 	if err != nil {
 		_ = socket.sendError(ctx, "", syncPublicError(wrap(err)))
 		return err
 	}
 	if snapshot != nil {
-		if err := socket.send(ctx, syncEvent{Type: "snapshot", Revision: revision, Snapshot: snapshot}); err != nil {
+		if err := socket.send(ctx, syncEventFor[Snapshot, Selection]{Type: "snapshot", Revision: revision, Snapshot: snapshot}); err != nil {
 			return err
 		}
 		socket.revision = revision
 	}
 
-	online, err := socket.service.Store.SyncPeers(socket.docID)
+	online, err := socket.backend.listPeers(socket.docID)
 	if err != nil {
 		_ = socket.sendError(ctx, "", syncPublicError(wrap(err)))
 		return err
 	}
-	peers := make([]store.SyncPeer, 0, len(online))
+	peers := make([]store.SyncPeerFor[Selection], 0, len(online))
 	for _, peer := range online {
 		if peer.ID != socket.peer.ID {
 			peers = append(peers, peer)
@@ -214,7 +282,7 @@ func (socket *syncSocket) refresh(ctx context.Context) error {
 	}
 	sort.Slice(peers, func(i, j int) bool { return peers[i].ID < peers[j].ID })
 	if !reflect.DeepEqual(peers, socket.peers) {
-		if err := socket.send(ctx, syncEvent{Type: "presence", Peers: &peers}); err != nil {
+		if err := socket.send(ctx, syncEventFor[Snapshot, Selection]{Type: "presence", Peers: &peers}); err != nil {
 			return err
 		}
 		socket.peers = peers
@@ -222,7 +290,7 @@ func (socket *syncSocket) refresh(ctx context.Context) error {
 	return nil
 }
 
-func (socket *syncSocket) handle(ctx context.Context, req syncRequest) error {
+func (socket *syncSocket[Snapshot, Command, Selection]) handle(ctx context.Context, req syncRequestFor[Command, Selection]) error {
 	switch req.Type {
 	case "submit":
 		if err := socket.authorize(true); err != nil {
@@ -232,20 +300,25 @@ func (socket *syncSocket) handle(ctx context.Context, req syncRequest) error {
 		if err != nil {
 			return socket.sendError(ctx, req.Key, syncPublicError(wrap(err)))
 		}
+		if socket.backend.humanWritersOnly && kind != "human" {
+			return socket.sendError(ctx, req.Key, &Error{Code: "permission_denied", Message: "workbook collaboration requires a human writer"})
+		}
 		if isAgent(kind) {
 			return socket.sendError(ctx, req.Key, &Error{Code: "permission_denied", Message: "agent edits require a document-scoped command endpoint"})
 		}
 		if strings.TrimSpace(req.Key) == "" || len(req.Key) > 128 || req.BaseRevision < 1 || req.Command == nil {
 			return socket.sendError(ctx, req.Key, &Error{Code: "invalid_command", Message: "a key, positive base revision and command are required"})
 		}
-		if req.Command.Type == document.CmdSetLink && !safeHref(req.Command.Href) {
-			return socket.sendError(ctx, req.Key, &Error{Code: "unsafe_content", Message: "link href not in allowlist"})
+		if socket.backend.validateCommand != nil {
+			if err := socket.backend.validateCommand(*req.Command); err != nil {
+				return socket.sendError(ctx, req.Key, err)
+			}
 		}
-		result, err := socket.service.Store.SubmitCollaborativeCommand(socket.docID, socket.peer.PrincipalID, req.BaseRevision, req.Key, *req.Command)
+		result, err := socket.backend.submit(socket.docID, socket.peer.PrincipalID, req.BaseRevision, req.Key, *req.Command)
 		if err != nil {
 			return socket.sendError(ctx, req.Key, syncPublicError(wrap(err)))
 		}
-		if err := socket.send(ctx, syncEvent{Type: "ack", Key: req.Key, Revision: result.Revision, Snapshot: result.Snapshot, Hash: result.Hash, Replayed: result.Replayed}); err != nil {
+		if err := socket.send(ctx, syncEventFor[Snapshot, Selection]{Type: "ack", Key: req.Key, Revision: result.Revision, Snapshot: result.Snapshot, Hash: result.Hash, Replayed: result.Replayed}); err != nil {
 			return err
 		}
 		socket.revision = max(socket.revision, result.Revision)
@@ -253,14 +326,14 @@ func (socket *syncSocket) handle(ctx context.Context, req syncRequest) error {
 		if err := socket.authorize(false); err != nil {
 			return socket.sendError(ctx, "", err)
 		}
-		if target := req.Selection; target != nil && (target.NodeID == "" || target.From < 0 || target.To < target.From) {
+		if target := req.Selection; target != nil && !socket.backend.validSelection(target) {
 			return socket.sendError(ctx, "", &Error{Code: "invalid_offset", Message: "invalid presence selection"})
 		}
 		if reflect.DeepEqual(req.Selection, socket.peer.Selection) {
 			return nil
 		}
 		socket.peer.Selection = req.Selection
-		if err := socket.service.Store.UpsertSyncPeer(socket.docID, socket.peer); err != nil {
+		if err := socket.backend.upsertPeer(socket.docID, socket.peer); err != nil {
 			return socket.sendError(ctx, "", syncPublicError(wrap(err)))
 		}
 	default:
@@ -269,7 +342,7 @@ func (socket *syncSocket) handle(ctx context.Context, req syncRequest) error {
 	return nil
 }
 
-func (socket *syncSocket) run() {
+func (socket *syncSocket[Snapshot, Command, Selection]) run() {
 	// The upgraded connection has its own lifetime, independent of the HTTP request.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
@@ -277,7 +350,7 @@ func (socket *syncSocket) run() {
 		_ = socket.conn.CloseNow()
 		_ = socket.service.Store.RemoveSyncPeer(socket.docID, socket.peer.ID)
 	}()
-	if err := socket.service.Store.UpsertSyncPeer(socket.docID, socket.peer); err != nil {
+	if err := socket.backend.upsertPeer(socket.docID, socket.peer); err != nil {
 		_ = socket.sendError(ctx, "", syncPublicError(wrap(err)))
 		return
 	}
@@ -323,8 +396,8 @@ func (socket *syncSocket) run() {
 			if !ok {
 				return
 			}
-			var req syncRequest
-			if err := json.Unmarshal(raw, &req); err != nil {
+			var req syncRequestFor[Command, Selection]
+			if err := decodeSyncMessage(raw, &req, socket.backend.strictMessages); err != nil {
 				if err := socket.sendError(ctx, "", &Error{Code: "invalid_command", Message: "invalid collaboration JSON message"}); err != nil {
 					return
 				}
@@ -338,7 +411,7 @@ func (socket *syncSocket) run() {
 				return
 			}
 		case <-renew.C:
-			if err := socket.service.Store.UpsertSyncPeer(socket.docID, socket.peer); err != nil {
+			if err := socket.backend.upsertPeer(socket.docID, socket.peer); err != nil {
 				_ = socket.sendError(ctx, "", syncPublicError(wrap(err)))
 				return
 			}
