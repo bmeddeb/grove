@@ -84,13 +84,67 @@ test("formula literal set clears formula", () => {
 });
 
 test("formula invalid syntax rejected", () => {
-  for (const f of ["=1+", "=SUM(", "=A1:", "=)", "=*2"]) {
+  for (const f of ["=1+", "=SUM(", "=A1:", "=)", "=*2", '="abc', '="a""']) {
     assert.throws(
       () => apply(newEnvelope(), { type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: f }),
       (e: unknown) => e instanceof GroveError && e.code === "invalid_command",
       f,
     );
   }
+});
+
+// GROVE-132: string literals (with "" escaping) and bare TRUE/FALSE boolean literals,
+// mirroring TestFormulaStringAndBoolLiterals in core/workbook/formula_test.go.
+test("formula string and bool literals", () => {
+  const cases: Array<[string, any]> = [
+    ['="hello"', "hello"],
+    ['=""', ""],
+    ['="say ""hi"""', 'say "hi"'],
+    ["=TRUE", true],
+    ["=FALSE", false],
+    ["=true", true],
+    ["=False", false],
+    ['="a"="a"', true],
+    ['="a"<>"b"', true],
+    ['="a"<"b"', true],
+    ['="b">="a"', true],
+    ["=TRUE<>FALSE", true],
+    ["=TRUE=1", false],
+    ['="1"=1', false],
+    ["=TRUE<FALSE", "#VALUE!"],
+    ['="2"+3', 5],
+    ["=TRUE+1", 2],
+    ["=FALSE*5", 0],
+    ['="abc"+1', "#VALUE!"],
+    ['=-"3"', -3],
+    ['=IF(1>0,"yes","no")', "yes"],
+    ['=IF(1<0,"yes","no")', "no"],
+    ["=IF(0,TRUE,FALSE)", false],
+    ["=IF(TRUE,TRUE,FALSE)", true],
+    ["=TRUE()", "#NAME?"],
+    ["=FALSE(1)", "#NAME?"],
+    ['=SUM("2",3)', 3],
+    ['=COUNT("2",TRUE,3)', 1],
+  ];
+  for (const [f, want] of cases) assert.equal(evalFormula(f), want, f);
+});
+
+// GROVE-132: literals are leaves under structural reference rewriting; doubled-quote
+// escaping renders byte-identically after a shift.
+test("formula literals survive structural shift", () => {
+  const e = newEnvelope();
+  e.content.sheets[0].cells = [
+    { row: 0, col: 0, value: 5 },
+    { row: 0, col: 1, value: null, formula: '=IF(A1>0,"say ""hi""","no")' },
+    { row: 0, col: 2, value: null, formula: "=TRUE" },
+  ];
+  const out = apply(e, { type: "workbook.insertRows", target: { sheetId: "s1", row: 0, count: 1 } });
+  const b2 = out.content.sheets[0].cells.find((c) => c.row === 1 && c.col === 1)!;
+  assert.equal(b2.formula, '=IF((A2>0),"say ""hi""","no")');
+  assert.equal(b2.value, 'say "hi"');
+  const c2 = out.content.sheets[0].cells.find((c) => c.row === 1 && c.col === 2)!;
+  assert.equal(c2.formula, "=TRUE");
+  assert.equal(c2.value, true);
 });
 
 // GROVE-97: range-valued and non-finite results stay within the scalar contract and

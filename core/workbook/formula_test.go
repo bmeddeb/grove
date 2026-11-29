@@ -135,8 +135,90 @@ func TestFormulaLiteralSetClearsFormula(t *testing.T) {
 	}
 }
 
+// TestFormulaStringAndBoolLiterals covers the GROVE-132 grammar extension: quoted
+// string literals (with "" escaping) and bare TRUE/FALSE boolean literals, including
+// their coercion and comparison semantics.
+func TestFormulaStringAndBoolLiterals(t *testing.T) {
+	cases := []struct {
+		formula string
+		want    any
+	}{
+		{`="hello"`, "hello"},
+		{`=""`, ""},
+		{`="say ""hi"""`, `say "hi"`},
+		{"=TRUE", true},
+		{"=FALSE", false},
+		{"=true", true},
+		{"=False", false},
+		{`="a"="a"`, true},
+		{`="a"<>"b"`, true},
+		{`="a"<"b"`, true},
+		{`="b">="a"`, true},
+		{"=TRUE<>FALSE", true},
+		{"=TRUE=1", false},
+		{`="1"=1`, false},
+		{"=TRUE<FALSE", "#VALUE!"},
+		{`="2"+3`, float64(5)},
+		{"=TRUE+1", float64(2)},
+		{"=FALSE*5", float64(0)},
+		{`="abc"+1`, "#VALUE!"},
+		{`=-"3"`, float64(-3)},
+		{`=IF(1>0,"yes","no")`, "yes"},
+		{`=IF(1<0,"yes","no")`, "no"},
+		{"=IF(0,TRUE,FALSE)", false},
+		{"=IF(TRUE,TRUE,FALSE)", true},
+		{"=TRUE()", "#NAME?"},
+		{"=FALSE(1)", "#NAME?"},
+		{`=SUM("2",3)`, float64(3)},
+		{`=COUNT("2",TRUE,3)`, float64(1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.formula, func(t *testing.T) {
+			got := evalFormula(t, tc.formula)
+			if got != tc.want {
+				t.Fatalf("%s = %v (%T), want %v (%T)", tc.formula, got, got, tc.want, tc.want)
+			}
+		})
+	}
+}
+
+// TestFormulaLiteralsSurviveStructuralShift checks that string/bool literals are
+// leaves under reference rewriting: a row insert shifts the references but renders
+// the literals byte-identically (including doubled-quote escaping).
+func TestFormulaLiteralsSurviveStructuralShift(t *testing.T) {
+	e := workbook.NewEnvelope()
+	e.Content.Sheets[0].Cells = []*workbook.Cell{
+		{Row: 0, Col: 0, Value: 5},
+		{Row: 0, Col: 1, Formula: `=IF(A1>0,"say ""hi""","no")`},
+		{Row: 0, Col: 2, Formula: "=TRUE"},
+	}
+	out, err := workbook.Apply(e, workbook.Command{
+		Type:   workbook.CmdInsertRows,
+		Target: workbook.Target{SheetID: "s1", Row: 0, Count: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]struct {
+		formula string
+		value   any
+	}{
+		1: {`=IF((A2>0),"say ""hi""","no")`, "say \"hi\""},
+		2: {"=TRUE", true},
+	}
+	for _, c := range out.Content.Sheets[0].Cells {
+		if c.Col == 0 {
+			continue
+		}
+		w := want[c.Col]
+		if c.Formula != w.formula || c.Value != w.value {
+			t.Fatalf("col %d: formula %q value %v, want %q / %v", c.Col, c.Formula, c.Value, w.formula, w.value)
+		}
+	}
+}
+
 func TestFormulaInvalidSyntaxRejected(t *testing.T) {
-	for _, f := range []string{"=1+", "=SUM(", "=A1:", "=)", "=*2"} {
+	for _, f := range []string{"=1+", "=SUM(", "=A1:", "=)", "=*2", `="abc`, `="a""`} {
 		_, err := workbook.Apply(workbook.NewEnvelope(), workbook.Command{
 			Type:   workbook.CmdSetCell,
 			Target: workbook.Target{SheetID: "s1", Row: 0, Col: 0},

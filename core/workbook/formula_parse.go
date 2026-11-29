@@ -9,6 +9,8 @@ import (
 // AST node types for a parsed formula expression.
 type (
 	numberLit struct{ v float64 }
+	stringLit struct{ v string }
+	boolLit   struct{ v bool }
 	cellRef   struct{ row, col int }
 	rangeRef  struct{ r1, c1, r2, c2 int }
 	unaryExpr struct {
@@ -35,6 +37,7 @@ type tokKind int
 const (
 	tEOF tokKind = iota
 	tNumber
+	tString
 	tCell
 	tIdent
 	tOp
@@ -85,6 +88,28 @@ func lexFormula(s string) ([]token, error) {
 			}
 			toks = append(toks, token{kind: tNumber, num: f, text: s[i:j]})
 			i = j
+		case ch == '"':
+			// A string literal runs to the next unescaped quote; a doubled quote ("")
+			// is an embedded literal quote. The token text holds the decoded value.
+			j := i + 1
+			var sb strings.Builder
+			for j < len(s) {
+				if s[j] == '"' {
+					if j+1 < len(s) && s[j+1] == '"' {
+						sb.WriteByte('"')
+						j += 2
+						continue
+					}
+					break
+				}
+				sb.WriteByte(s[j])
+				j++
+			}
+			if j >= len(s) {
+				return nil, fmt.Errorf("unterminated string literal")
+			}
+			toks = append(toks, token{kind: tString, text: sb.String()})
+			i = j + 1
 		case ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z':
 			j := i
 			for j < len(s) && (s[j] >= 'A' && s[j] <= 'Z' || s[j] >= 'a' && s[j] <= 'z') {
@@ -220,6 +245,9 @@ func (p *parser) parsePrimary() (node, error) {
 	case tNumber:
 		p.next()
 		return numberLit{v: t.num}, nil
+	case tString:
+		p.next()
+		return stringLit{v: t.text}, nil
 	case tCell:
 		p.next()
 		row, col, ok := parseA1(t.text)
@@ -243,6 +271,14 @@ func (p *parser) parsePrimary() (node, error) {
 	case tIdent:
 		p.next()
 		if !p.isOp("(") {
+			// Bare TRUE/FALSE are boolean literals; a name followed by "(" stays a
+			// function call (so TRUE() is still an unknown function, #NAME?).
+			switch t.text {
+			case "TRUE":
+				return boolLit{v: true}, nil
+			case "FALSE":
+				return boolLit{v: false}, nil
+			}
 			return nil, fmt.Errorf("unknown name %q", t.text)
 		}
 		p.next()

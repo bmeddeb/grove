@@ -99,6 +99,8 @@ export function colName(col: number): string {
 
 type Node =
   | { kind: "num"; v: number }
+  | { kind: "str"; v: string }
+  | { kind: "bool"; v: boolean }
   | { kind: "cell"; row: number; col: number }
   | { kind: "range"; r1: number; c1: number; r2: number; c2: number }
   | { kind: "unary"; op: string; x: Node }
@@ -106,7 +108,7 @@ type Node =
   | { kind: "call"; name: string; args: Node[] }
   | { kind: "referr" };
 
-type TokKind = "eof" | "number" | "cell" | "ident" | "op" | "referr";
+type TokKind = "eof" | "number" | "string" | "cell" | "ident" | "op" | "referr";
 interface Token {
   kind: TokKind;
   text: string;
@@ -141,6 +143,26 @@ function lexFormula(s: string): Token[] {
       if (!Number.isFinite(f) || !/^(\d+\.?\d*|\.\d+)$/.test(text)) throw new Error(`invalid number "${text}"`);
       toks.push({ kind: "number", text, num: f });
       i = j;
+    } else if (ch === '"') {
+      // A string literal runs to the next unescaped quote; a doubled quote ("") is
+      // an embedded literal quote. The token text holds the decoded value.
+      let j = i + 1;
+      let val = "";
+      while (j < s.length) {
+        if (s[j] === '"') {
+          if (j + 1 < s.length && s[j + 1] === '"') {
+            val += '"';
+            j += 2;
+            continue;
+          }
+          break;
+        }
+        val += s[j];
+        j++;
+      }
+      if (j >= s.length) throw new Error("unterminated string literal");
+      toks.push({ kind: "string", text: val, num: 0 });
+      i = j + 1;
     } else if (isLetter(ch)) {
       let j = i;
       while (j < s.length && isLetter(s[j])) j++;
@@ -243,6 +265,10 @@ class Parser {
       this.next();
       return { kind: "num", v: t.num };
     }
+    if (t.kind === "string") {
+      this.next();
+      return { kind: "str", v: t.text };
+    }
     if (t.kind === "cell") {
       this.next();
       const a = parseA1(t.text);
@@ -260,7 +286,13 @@ class Parser {
     }
     if (t.kind === "ident") {
       this.next();
-      if (!this.isOp("(")) throw new Error(`unknown name "${t.text}"`);
+      if (!this.isOp("(")) {
+        // Bare TRUE/FALSE are boolean literals; a name followed by "(" stays a
+        // function call (so TRUE() is still an unknown function, #NAME?).
+        if (t.text === "TRUE") return { kind: "bool", v: true };
+        if (t.text === "FALSE") return { kind: "bool", v: false };
+        throw new Error(`unknown name "${t.text}"`);
+      }
       this.next();
       const args: Node[] = [];
       if (!this.isOp(")")) {
@@ -353,6 +385,10 @@ interface EvalCtx {
 function evalNode(n: Node, ctx: EvalCtx): any {
   switch (n.kind) {
     case "num":
+      return n.v;
+    case "str":
+      return n.v;
+    case "bool":
       return n.v;
     case "cell":
       return ctx.resolve(n.row, n.col);
@@ -1032,6 +1068,10 @@ function renderNode(n: Node): string {
   switch (n.kind) {
     case "num":
       return formatNumberPlain(n.v);
+    case "str":
+      return '"' + n.v.replace(/"/g, '""') + '"';
+    case "bool":
+      return n.v ? "TRUE" : "FALSE";
     case "cell":
       return colName(n.col) + String(n.row + 1);
     case "range":

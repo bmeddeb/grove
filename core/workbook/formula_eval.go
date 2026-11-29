@@ -25,6 +25,10 @@ func evalNode(n node, ctx *evalCtx) any {
 	switch x := n.(type) {
 	case numberLit:
 		return x.v
+	case stringLit:
+		return x.v
+	case boolLit:
+		return x.v
 	case cellRef:
 		return ctx.resolve(x.row, x.col)
 	case refError:

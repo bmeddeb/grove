@@ -6390,6 +6390,831 @@
         },
         "hash": "2d5824143df6b0f6b83f0994761f436c1116cb6d12ee24ab24ca0590ca9d59cc"
       }
+    },
+    {
+      "name": "formula string literal",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"hello\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "hello",
+                    "formula": "=\"hello\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "4e543f630209db89d0f4fce28e363c8b2b8e3dc9830ce852eca3b02551a1d03b"
+      }
+    },
+    {
+      "name": "formula empty string literal",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "",
+                    "formula": "=\"\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "50d1f7ff4693592043a8c934c4455ef5ef83a5debde31552b63465e1e4356ad5"
+      }
+    },
+    {
+      "name": "formula string literal embedded quotes",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"say \"\"hi\"\"\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "say \"hi\"",
+                    "formula": "=\"say \"\"hi\"\"\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "3a8f753668deee8cb804420e6f8e1b2201b44ad618d177ea8af0af0cfd4d93ab"
+      }
+    },
+    {
+      "name": "formula bare TRUE",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=TRUE"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": true,
+                    "formula": "=TRUE"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "9240e63c15dd0befc56d4dcda533c3453a921a16db4043e803a6ccb0e4def3b0"
+      }
+    },
+    {
+      "name": "formula bare false lowercase",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=false"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": false,
+                    "formula": "=false"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "da0cf1c4d883257c2118755f85f3f43a253ff38bbdb480dfb09a46492af689cb"
+      }
+    },
+    {
+      "name": "formula string equality",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"a\"=\"a\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": true,
+                    "formula": "=\"a\"=\"a\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "3febcc48c8a5d5b667c8b95c0a0939a5efd4da64ca677a2689772b6f1469555e"
+      }
+    },
+    {
+      "name": "formula string ordering",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"a\"\u003c\"b\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": true,
+                    "formula": "=\"a\"\u003c\"b\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "a1a40f667ee0bc4b7ddf9f571ba02d2a7aabf9c1ec22fff443e09b998b04cc96"
+      }
+    },
+    {
+      "name": "formula bool inequality",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=TRUE\u003c\u003eFALSE"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": true,
+                    "formula": "=TRUE\u003c\u003eFALSE"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "8ed976fb5df3047f184075f4a342856fa8b77d317dc2a3909df237e2026631d7"
+      }
+    },
+    {
+      "name": "formula bool ordering is value error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=TRUE\u003cFALSE"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "#VALUE!",
+                    "formula": "=TRUE\u003cFALSE"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "b764cd17d744fde3d57ccc19aae00aa57e5440caef70269935dbfc5459a608b2"
+      }
+    },
+    {
+      "name": "formula numeric text coercion",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"2\"+3"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 5,
+                    "formula": "=\"2\"+3"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "eaaa551c3279dff9f0461781b6a2880bb00c9559dfbe75219588d32db80aafe3"
+      }
+    },
+    {
+      "name": "formula bool arithmetic",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=TRUE+1"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 2,
+                    "formula": "=TRUE+1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "84f460db06160fe57072b4a600fa4f90c814d2170d7c0aa73cea239bbaf6e0cf"
+      }
+    },
+    {
+      "name": "formula text arithmetic is value error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"abc\"+1"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "#VALUE!",
+                    "formula": "=\"abc\"+1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "b85d89bb884f301a2ad8895ad098a0d4c79cedc52d855ca911858c012a49e036"
+      }
+    },
+    {
+      "name": "formula string number equality is false",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"1\"=1"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": false,
+                    "formula": "=\"1\"=1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "70845c16c75b4af5dadbd85f105ffdded7b293b1fc50351d649334fb3cfd0a5b"
+      }
+    },
+    {
+      "name": "formula IF string branches",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=IF(1\u003e0,\"yes\",\"no\")"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "yes",
+                    "formula": "=IF(1\u003e0,\"yes\",\"no\")"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "56ca1b85ad76b848a87fd47e737b2e8d1ccf990a7ef8e6ddba1b2ce41c3734f5"
+      }
+    },
+    {
+      "name": "formula IF bool branches",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=IF(0,TRUE,FALSE)"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": false,
+                    "formula": "=IF(0,TRUE,FALSE)"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "62c2353e09b0f9bd01d883f07c738ab88f75c31456586bf17f325cb1a4d3c0c0"
+      }
+    },
+    {
+      "name": "formula TRUE call is name error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=TRUE()"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "#NAME?",
+                    "formula": "=TRUE()"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "2f752f84c58c169b735e18c2b7a97e44a0644bc25557e75ef319dc16f5f37b81"
+      }
+    },
+    {
+      "name": "formula unterminated string rejected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"abc"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "formula literals follow inserted row",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 5
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=IF(A1\u003e0,\"yes\",\"no\")"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1",
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": 5
+                  },
+                  {
+                    "row": 1,
+                    "col": 1,
+                    "value": "yes",
+                    "formula": "=IF((A2\u003e0),\"yes\",\"no\")"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "875ddc5fed613b6fb9ab888a45793b131402ddab474efccb370f5a717d925746"
+      }
     }
   ]
 }

@@ -25,6 +25,13 @@ func renderNode(n node) string {
 	switch x := n.(type) {
 	case numberLit:
 		return strconv.FormatFloat(x.v, 'f', -1, 64)
+	case stringLit:
+		return "\"" + strings.ReplaceAll(x.v, "\"", "\"\"") + "\""
+	case boolLit:
+		if x.v {
+			return "TRUE"
+		}
+		return "FALSE"
 	case cellRef:
 		return colName(x.col) + strconv.Itoa(x.row+1)
 	case rangeRef:
