@@ -12,3 +12,4 @@ g.Element = dom.window.Element;
 g.Node = dom.window.Node;
 g.KeyboardEvent = dom.window.KeyboardEvent;
 g.MouseEvent = dom.window.MouseEvent;
+g.Event = dom.window.Event;

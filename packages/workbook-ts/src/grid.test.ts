@@ -220,3 +220,123 @@ test("sparse far cells render a bounded reachable window", () => {
   assert.ok(table.querySelector('td[data-row="0"][data-col="0"]'));
   grid.destroy();
 });
+
+// GROVE-105: clicks inside the inline editor keep the draft, commit restores grid
+// focus, and Shift+Tab at the first cell is a usable exit boundary.
+test("inline edit keeps clicks, restores focus, and allows Shift+Tab exit", () => {
+  const wb = newEnvelope();
+  wb.content.sheets[0].cells = [{ row: 0, col: 0, value: "draft" }];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const grid = createGroveGrid({ workbook: wb, element: el });
+  grid.setActive(0, 0);
+  grid.beginEdit();
+  let input = el.querySelector<HTMLInputElement>("input.grove-grid-editor")!;
+  input.value = "draft2";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  assert.ok(grid.editing); // click inside the input did not discard the draft
+  assert.equal(grid.editing!.text, "draft2");
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(grid.cellAt(0, 0)?.value, "draft2");
+  assert.equal(document.activeElement, el.querySelector(".grove-grid")); // focus restored
+  grid.setActive(0, 0);
+  const root = el.querySelector<HTMLElement>(".grove-grid")!;
+  const ev = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+  root.dispatchEvent(ev);
+  assert.equal(ev.defaultPrevented, false); // not consumed: focus may leave the grid
+  assert.deepEqual(grid.active, { row: 0, col: 0 });
+  grid.destroy();
+});
+
+// GROVE-106: an invalid formula keeps the draft, active cell, and editor open with
+// the typed error visible; nothing is submitted until the draft is corrected.
+test("invalid formula keeps the draft and surfaces the error", () => {
+  const wb = newEnvelope();
+  const cmds: Command[] = [];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  let grid: GroveGrid;
+  grid = createGroveGrid({
+    workbook: wb,
+    element: el,
+    submitCommand: (cmd) => {
+      const out = apply(grid.getEnvelope(), cmd); // throws before recording on rejection
+      cmds.push(cmd);
+      return out;
+    },
+  });
+  grid.setActive(0, 0);
+  grid.beginEdit("=1+");
+  const press = (key: string) => {
+    const input = el.querySelector<HTMLInputElement>("input.grove-grid-editor")!;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  };
+  press("Enter");
+  assert.equal(cmds.length, 0); // no invalid command submitted
+  assert.ok(grid.editing); // draft kept
+  assert.equal(grid.editing!.text, "=1+");
+  assert.deepEqual(grid.active, { row: 0, col: 0 }); // did not advance
+  assert.ok(el.querySelector(".grove-grid-editerror")); // error surfaced
+  assert.ok(el.querySelector("input.grove-grid-editor")); // still editable
+  press("Tab"); // Tab on invalid input also keeps the draft
+  assert.equal(cmds.length, 0);
+  assert.ok(grid.editing);
+  const input = el.querySelector<HTMLInputElement>("input.grove-grid-editor")!;
+  input.value = "=1+2";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds.length, 1); // only the corrected edit is submitted
+  assert.equal(cmds[0].value, "=1+2");
+  assert.equal(grid.cellAt(0, 0)?.value, 3);
+  assert.equal(grid.editing, null);
+  assert.equal(el.querySelector(".grove-grid-editerror"), null);
+  grid.destroy();
+});
+
+// GROVE-107: confirming an unchanged edit preserves the stored literal value and
+// type (no inference), for numeric-, boolean-, and formula-looking strings, via
+// both inline and formula-bar confirmation.
+test("confirming an unchanged cell preserves its literal type", () => {
+  const wb = newEnvelope();
+  wb.content.sheets[0].cells = [
+    { row: 0, col: 0, value: "00123" },
+    { row: 0, col: 1, value: "TRUE" },
+    { row: 0, col: 2, value: "=1+1" },
+  ];
+  const cmds: Command[] = [];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  let grid: GroveGrid;
+  grid = createGroveGrid({
+    workbook: wb,
+    element: el,
+    submitCommand: (cmd) => {
+      cmds.push(cmd);
+      return apply(grid.getEnvelope(), cmd);
+    },
+  });
+  for (const col of [0, 1, 2]) {
+    grid.setActive(0, col);
+    grid.beginEdit(); // F2 from stored content
+    grid.commitEdit(true);
+  }
+  assert.equal(cmds.length, 0); // unchanged confirmations issue no commands
+  assert.equal(grid.cellAt(0, 0)?.value, "00123");
+  assert.equal(grid.cellAt(0, 1)?.value, "TRUE");
+  assert.equal(grid.cellAt(0, 2)?.value, "=1+1");
+  // Formula-bar confirmation of an unchanged cell also preserves it.
+  grid.setActive(0, 0);
+  const bar = el.querySelector<HTMLInputElement>(".grove-grid-formulainput")!;
+  bar.focus();
+  bar.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds.length, 0);
+  assert.equal(grid.cellAt(0, 0)?.value, "00123");
+  // A genuinely changed edit still infers type.
+  grid.setActive(0, 0);
+  grid.beginEdit("123");
+  grid.commitEdit(false);
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0].value, 123);
+  grid.destroy();
+});

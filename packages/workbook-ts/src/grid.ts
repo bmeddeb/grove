@@ -47,6 +47,18 @@ export function colName(col: number): string {
   return s;
 }
 
+// cellText renders the text an edit of this cell starts from: its formula when
+// present, else its literal value as text. It is also the baseline for detecting
+// an unchanged confirmation (GROVE-107).
+function cellText(c: Cell | null | undefined): string {
+  if (!c) return "";
+  if (c.formula) return c.formula;
+  const v = c.value;
+  if (v === null || v === undefined) return "";
+  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+  return String(v);
+}
+
 // displayValue renders a cell's computed value for the grid. Formula cells show
 // their computed value (or error token); the formula itself appears in the formula
 // bar and in edit mode.
@@ -91,7 +103,10 @@ export class GroveGrid {
   active: CellPos = { row: 0, col: 0 };
   anchor: CellPos = { row: 0, col: 0 };
   focus: CellPos = { row: 0, col: 0 };
-  editing: { row: number; col: number; text: string } | null = null;
+  editing: { row: number; col: number; text: string; initial: string; original: Cell | null } | null = null;
+  // editError holds the validation message for a rejected commit; the draft stays
+  // open and the message renders beside the editor until corrected (GROVE-106).
+  private editError: string | null = null;
 
   private table?: HTMLTableElement;
   private formulaBar?: HTMLInputElement;
@@ -141,13 +156,7 @@ export class GroveGrid {
   // formulaBarText shows the active cell's formula when present, else its literal
   // value as text (what an edit would start from).
   formulaBarText(): string {
-    const c = this.cellAt(this.active.row, this.active.col);
-    if (!c) return "";
-    if (c.formula) return c.formula;
-    const v = c.value;
-    if (v === null || v === undefined) return "";
-    if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
-    return String(v);
+    return cellText(this.cellAt(this.active.row, this.active.col));
   }
 
   hash(): string {
@@ -185,9 +194,15 @@ export class GroveGrid {
   // ---- editing ----
 
   beginEdit(initial?: string): void {
-    const text = initial !== undefined ? initial : this.formulaBarText();
-    this.editing = { row: this.active.row, col: this.active.col, text };
+    const original = this.cellAt(this.active.row, this.active.col);
+    const text = initial !== undefined ? initial : cellText(original);
+    this.editing = { row: this.active.row, col: this.active.col, text, initial: text, original };
+    this.editError = null;
     this.render();
+    this.focusEditor();
+  }
+
+  private focusEditor(): void {
     const input = this.table?.querySelector<HTMLInputElement>("input.grove-grid-editor");
     if (input) {
       input.focus();
@@ -201,23 +216,40 @@ export class GroveGrid {
 
   cancelEdit(): void {
     this.editing = null;
+    this.editError = null;
     this.render();
+    this.root?.focus();
   }
 
   // commitEdit submits the edited cell as an intent command and moves down one row
-  // (spreadsheet Enter behavior). Empty input clears the cell.
+  // (spreadsheet Enter behavior). Empty input clears the cell. Confirming an edit
+  // that never changed preserves the stored literal value and type without running
+  // type inference (GROVE-107). A rejected command keeps the draft, the active cell,
+  // and the editor open with the typed error visible, and submits nothing (GROVE-106).
   commitEdit(moveDown = true): void {
     if (!this.editing) return;
-    const { row, col, text } = this.editing;
-    this.editing = null;
-    const value = parseEditInput(text);
-    if (value === null) {
-      this.apply({ type: "workbook.clearCell", target: { sheetId: this.sheetId, row, col } });
-    } else {
-      this.apply({ type: "workbook.setCell", target: { sheetId: this.sheetId, row, col }, value });
+    const { row, col, text, initial, original } = this.editing;
+    const unchanged = original !== null && text === initial && initial === cellText(original);
+    if (!unchanged) {
+      const value = parseEditInput(text);
+      const cmd: Command =
+        value === null
+          ? { type: "workbook.clearCell", target: { sheetId: this.sheetId, row, col } }
+          : { type: "workbook.setCell", target: { sheetId: this.sheetId, row, col }, value };
+      try {
+        this.apply(cmd);
+      } catch (e) {
+        this.editError = (e as Error).message;
+        this.render();
+        this.focusEditor();
+        return;
+      }
     }
+    this.editing = null;
+    this.editError = null;
     if (moveDown) this.setActive(row + 1, col);
     else this.render();
+    this.root?.focus();
   }
 
   // clearSelection deletes every cell in the selected rectangle (or the active cell).
@@ -252,6 +284,7 @@ export class GroveGrid {
     this.anchor = { row: 0, col: 0 };
     this.focus = { row: 0, col: 0 };
     this.editing = null;
+    this.editError = null;
     this.notifySelection();
     this.render();
   }
@@ -290,12 +323,10 @@ export class GroveGrid {
       e.stopPropagation();
       if (e.key === "Enter") {
         this.beginEdit(input.value);
-        this.commitEdit(true);
-        this.root?.focus();
+        this.commitEdit(true); // focuses the grid on success, keeps the editor on failure
         e.preventDefault();
       } else if (e.key === "Escape") {
         this.cancelEdit();
-        this.root?.focus();
         e.preventDefault();
       }
     });
@@ -410,7 +441,13 @@ export class GroveGrid {
           const input = doc.createElement("input");
           input.className = "grove-grid-editor";
           input.value = this.editing.text;
+          if (this.editError) input.classList.add("invalid");
           input.addEventListener("input", () => this.updateEdit(input.value));
+          // Clicks and caret placement inside the editor stay with the editor: do
+          // not let them bubble to the cell (which would discard the draft) or
+          // restart the edit from the stored value (GROVE-105).
+          input.addEventListener("mousedown", (e) => e.stopPropagation());
+          input.addEventListener("dblclick", (e) => e.stopPropagation());
           input.addEventListener("keydown", (e) => {
             if (e.key === "Enter") {
               this.commitEdit(true);
@@ -422,12 +459,27 @@ export class GroveGrid {
               e.stopPropagation();
             } else if (e.key === "Tab") {
               this.commitEdit(false);
+              e.stopPropagation();
+              if (this.editing) {
+                // Rejected commit: keep the draft open, do not advance (GROVE-106).
+                e.preventDefault();
+                return;
+              }
+              if (e.shiftKey && c === 0) {
+                // At the first column, allow focus to leave the grid (GROVE-105).
+                return;
+              }
               this.moveActive(0, e.shiftKey ? -1 : 1);
               e.preventDefault();
-              e.stopPropagation();
             }
           });
           td.appendChild(input);
+          if (this.editError) {
+            const errEl = doc.createElement("div");
+            errEl.className = "grove-grid-editerror";
+            errEl.textContent = this.editError;
+            td.appendChild(errEl);
+          }
         } else {
           td.textContent = text;
         }
@@ -465,6 +517,9 @@ export class GroveGrid {
         this.moveActive(0, 1, extend);
         break;
       case "Tab":
+        // Shift+Tab at the first cell is a supported exit boundary: leave the
+        // default action intact so keyboard focus can leave the grid (GROVE-105).
+        if (e.shiftKey && this.active.col === 0) return;
         this.moveActive(0, e.shiftKey ? -1 : 1);
         break;
       case "Enter":
