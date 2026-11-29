@@ -360,3 +360,180 @@ test("mount and reset keep authoritative formula values", () => {
   assert.equal(grid.hash(), contentHash(other));
   grid.destroy();
 });
+
+// ---- GROVE-124: structural & sheet-management UI wirings ----
+
+// Mounted grid that records submitted intents, mirroring gridWith for DOM tests.
+function domGrid(
+  cells: Envelope["content"]["sheets"][0]["cells"] = [],
+  opts: { minRows?: number; minCols?: number } = {},
+): { grid: GroveGrid; cmds: Command[]; el: HTMLElement } {
+  const wb = newEnvelope();
+  wb.content.sheets[0].cells = cells;
+  const cmds: Command[] = [];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  let grid: GroveGrid;
+  grid = createGroveGrid({
+    workbook: wb,
+    element: el,
+    minRows: opts.minRows ?? 5,
+    minCols: opts.minCols ?? 4,
+    submitCommand: (cmd) => {
+      cmds.push(cmd);
+      return apply(grid.getEnvelope(), cmd);
+    },
+  });
+  return { grid, cmds, el };
+}
+
+const click = (node: Element) => node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+
+test("insertRows shifts cells and moves the cursor with them", () => {
+  const { grid, cmds } = gridWith([
+    { row: 0, col: 0, value: "a" },
+    { row: 1, col: 0, value: "b" },
+  ]);
+  grid.setActive(1, 0);
+  grid.insertRows(0);
+  assert.equal(cmds[0].type, "workbook.insertRows");
+  assert.deepEqual(cmds[0].target, { sheetId: "s1", row: 0, count: 1 });
+  assert.equal(grid.cellAt(1, 0)?.value, "a");
+  assert.equal(grid.cellAt(2, 0)?.value, "b");
+  assert.deepEqual(grid.active, { row: 2, col: 0 }); // cursor followed the content down
+});
+
+test("deleteRows removes the band and clamps a cursor inside it", () => {
+  const { grid, cmds } = gridWith([
+    { row: 0, col: 0, value: "a" },
+    { row: 1, col: 0, value: "b" },
+    { row: 2, col: 0, value: "c" },
+  ]);
+  grid.setActive(1, 0);
+  grid.deleteRows(1);
+  assert.equal(cmds[0].type, "workbook.deleteRows");
+  assert.deepEqual(cmds[0].target, { sheetId: "s1", row: 1, count: 1 });
+  assert.equal(grid.cellAt(0, 0)?.value, "a");
+  assert.equal(grid.cellAt(1, 0)?.value, "c");
+  assert.deepEqual(grid.active, { row: 1, col: 0 }); // deleted band clamps to its start
+});
+
+test("insertCols and deleteCols issue column-band commands", () => {
+  const { grid, cmds } = gridWith([
+    { row: 0, col: 0, value: "a" },
+    { row: 0, col: 1, value: "b" },
+  ]);
+  grid.setActive(0, 1);
+  grid.insertCols(0);
+  assert.deepEqual(cmds[0].target, { sheetId: "s1", col: 0, count: 1 });
+  assert.equal(grid.cellAt(0, 1)?.value, "a");
+  assert.deepEqual(grid.active, { row: 0, col: 2 });
+  grid.deleteCols(0);
+  assert.equal(cmds[1].type, "workbook.deleteCols");
+  assert.deepEqual(cmds[1].target, { sheetId: "s1", col: 0, count: 1 });
+  assert.equal(grid.cellAt(0, 0)?.value, "a");
+});
+
+test("addSheet generates unique ids/names and activates the new sheet", () => {
+  const { grid, cmds } = gridWith();
+  const id = grid.addSheet();
+  assert.equal(id, "s2");
+  assert.equal(cmds[0].type, "workbook.addSheet");
+  assert.equal(cmds[0].newId, "s2");
+  assert.equal(cmds[0].name, "Sheet2");
+  assert.equal(grid.sheetId, "s2");
+  assert.equal(grid.getSheet().name, "Sheet2");
+  const id2 = grid.addSheet();
+  assert.equal(id2, "s3");
+  assert.equal(grid.getEnvelope().content.sheets.length, 3);
+});
+
+test("removeSheet switches the active sheet and guards the last one", () => {
+  const { grid, cmds } = gridWith();
+  grid.addSheet(); // s2 active
+  grid.removeSheet("s2");
+  assert.equal(cmds[cmds.length - 1].type, "workbook.removeSheet");
+  assert.deepEqual(cmds[cmds.length - 1].target, { sheetId: "s2" });
+  assert.equal(grid.sheetId, "s1");
+  assert.equal(grid.getEnvelope().content.sheets.length, 1);
+  assert.throws(() => grid.removeSheet("s1"), /cannot remove the last sheet/);
+});
+
+test("renameSheet issues a rename intent", () => {
+  const { grid, cmds } = gridWith();
+  grid.renameSheet("s1", "Data");
+  assert.equal(cmds[0].type, "workbook.renameSheet");
+  assert.deepEqual(cmds[0].target, { sheetId: "s1" });
+  assert.equal(cmds[0].name, "Data");
+  assert.equal(grid.getSheet().name, "Data");
+});
+
+test("row header context menu inserts a row and dismisses", () => {
+  const { grid, cmds, el } = domGrid([
+    { row: 0, col: 0, value: "a" },
+    { row: 1, col: 0, value: "b" },
+  ]);
+  const rh = el.querySelector<HTMLElement>('th.grove-grid-rowhead[data-row="1"]')!;
+  rh.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  const items = Array.from(el.querySelectorAll<HTMLButtonElement>(".grove-grid-menu-item"));
+  assert.equal(items.length, 3); // row-only actions
+  click(items.find((b) => b.textContent === "Insert row above")!);
+  assert.equal(cmds[0].type, "workbook.insertRows");
+  assert.deepEqual(cmds[0].target, { sheetId: "s1", row: 1, count: 1 });
+  assert.equal(el.querySelector(".grove-grid-menu"), null);
+  grid.destroy();
+});
+
+test("cell context menu offers row and column actions", () => {
+  const { grid, cmds, el } = domGrid();
+  const td = el.querySelector<HTMLElement>('td[data-row="0"][data-col="1"]')!;
+  td.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+  const items = Array.from(el.querySelectorAll<HTMLButtonElement>(".grove-grid-menu-item"));
+  assert.equal(items.length, 6);
+  click(items.find((b) => b.textContent === "Delete column")!);
+  assert.equal(cmds[0].type, "workbook.deleteCols");
+  assert.deepEqual(cmds[0].target, { sheetId: "s1", col: 1, count: 1 });
+  grid.destroy();
+});
+
+test("tab add button creates and activates a sheet", () => {
+  const { grid, cmds, el } = domGrid();
+  click(el.querySelector<HTMLButtonElement>(".grove-grid-tab-add")!);
+  assert.equal(cmds[0].type, "workbook.addSheet");
+  assert.equal(cmds[0].newId, "s2");
+  assert.equal(grid.sheetId, "s2");
+  assert.equal(el.querySelectorAll(".grove-grid-tab").length, 2);
+  grid.destroy();
+});
+
+test("tab close removes a sheet and is disabled on the last one", () => {
+  const { grid, cmds, el } = domGrid();
+  assert.equal(el.querySelector<HTMLButtonElement>(".grove-grid-tab-close")!.disabled, true);
+  click(el.querySelector<HTMLButtonElement>(".grove-grid-tab-add")!);
+  assert.equal(grid.sheetId, "s2");
+  const closes = el.querySelectorAll<HTMLButtonElement>(".grove-grid-tab-close");
+  assert.equal(closes.length, 2);
+  assert.equal(closes[1].disabled, false);
+  click(closes[1]);
+  assert.equal(cmds[cmds.length - 1].type, "workbook.removeSheet");
+  assert.equal(grid.sheetId, "s1");
+  assert.equal(el.querySelectorAll(".grove-grid-tab").length, 1);
+  grid.destroy();
+});
+
+test("double-clicking a tab renames the sheet inline", () => {
+  const { grid, cmds, el } = domGrid();
+  const tab = el.querySelector<HTMLElement>('.grove-grid-tab[data-sheet-id="s1"]')!;
+  tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  const input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+  assert.ok(input);
+  input.value = "Data";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds[0].type, "workbook.renameSheet");
+  assert.equal(cmds[0].name, "Data");
+  assert.equal(grid.getSheet().name, "Data");
+  assert.equal(el.querySelector(".grove-grid-tab-rename"), null);
+  assert.equal(el.querySelector(".grove-grid-tab-label")!.textContent, "Data");
+  grid.destroy();
+});

@@ -128,6 +128,11 @@ export class GroveGrid {
   private tabs?: HTMLElement;
   private draftNotice?: HTMLElement;
   private root?: HTMLElement;
+  private menu?: HTMLElement;
+  private menuCleanup?: () => void;
+  private actionError?: HTMLElement;
+  private addBtn?: HTMLElement;
+  private renaming: { sheetId: string; text: string } | null = null;
 
   constructor(opts: GroveGridOptions) {
     // Adopt the host snapshot as authoritative: normalize for canonical form but
@@ -291,6 +296,96 @@ export class GroveGrid {
     }
   }
 
+  // ---- structural & sheet commands ----
+  // These wire the already-conforming core commands into the editor. Each routes
+  // through apply() so the submitCommand hook (optimistic sync / collaboration)
+  // owns submission, exactly like cell edits. The commands themselves are unchanged
+  // and corpus-parity-tested; this layer only issues them and keeps the cursor sane.
+
+  insertRows(at: number, count = 1): void {
+    this.structure("workbook.insertRows", "row", at, count, true);
+  }
+
+  deleteRows(at: number, count = 1): void {
+    this.structure("workbook.deleteRows", "row", at, count, false);
+  }
+
+  insertCols(at: number, count = 1): void {
+    this.structure("workbook.insertCols", "col", at, count, true);
+  }
+
+  deleteCols(at: number, count = 1): void {
+    this.structure("workbook.deleteCols", "col", at, count, false);
+  }
+
+  private structure(type: string, axis: "row" | "col", at: number, count: number, insert: boolean): void {
+    const cmd: Command =
+      axis === "row"
+        ? { type, target: { sheetId: this.sheetId, row: at, count } }
+        : { type, target: { sheetId: this.sheetId, col: at, count } };
+    this.apply(cmd);
+    this.editing = null;
+    this.editError = null;
+    this.shiftPositions(axis, at, count, insert);
+    this.notifySelection();
+    this.render();
+  }
+
+  // shiftPositions keeps the cursor and selection on the same logical content after
+  // a structural insert/delete: indices at or after the band move with the cells,
+  // and indices inside a deleted band clamp to its start.
+  private shiftPositions(axis: "row" | "col", at: number, count: number, insert: boolean): void {
+    const adjust = (p: CellPos) => {
+      const v = p[axis];
+      if (insert) {
+        if (v >= at) p[axis] = Math.min(MAX_COORDINATE, v + count);
+      } else if (v >= at + count) {
+        p[axis] = v - count;
+      } else if (v >= at) {
+        p[axis] = at;
+      }
+    };
+    adjust(this.active);
+    adjust(this.anchor);
+    adjust(this.focus);
+  }
+
+  // addSheet creates a sheet with a fresh stable id and a default name, then makes
+  // it active. Returns the new id. An explicit name is honored when provided.
+  addSheet(name?: string): string {
+    const newId = this.nextSheetId();
+    const sheetName = name ?? this.nextSheetName();
+    this.apply({ type: "workbook.addSheet", target: {}, newId, name: sheetName });
+    this.setSheet(newId);
+    return newId;
+  }
+
+  removeSheet(id: string): void {
+    const wasActive = id === this.sheetId;
+    this.apply({ type: "workbook.removeSheet", target: { sheetId: id } });
+    // apply() already switched sheetId when the active sheet was removed; reset the
+    // cursor/draft onto the new active sheet so no stale selection lingers.
+    if (wasActive) this.setSheet(this.sheetId);
+  }
+
+  renameSheet(id: string, name: string): void {
+    this.apply({ type: "workbook.renameSheet", target: { sheetId: id }, name });
+  }
+
+  private nextSheetId(): string {
+    const ids = new Set(this.env.content.sheets.map((s) => s.id));
+    let n = 1;
+    while (ids.has(`s${n}`)) n++;
+    return `s${n}`;
+  }
+
+  private nextSheetName(): string {
+    const names = new Set(this.env.content.sheets.map((s) => s.name));
+    let n = 1;
+    while (names.has(`Sheet${n}`)) n++;
+    return `Sheet${n}`;
+  }
+
   // ---- command execution ----
 
   apply(cmd: Command): Envelope {
@@ -368,12 +463,16 @@ export class GroveGrid {
   }
 
   destroy(): void {
+    this.hideContextMenu();
     this.root?.remove();
     this.root = undefined;
     this.table = undefined;
     this.formulaBar = undefined;
     this.tabs = undefined;
     this.draftNotice = undefined;
+    this.addBtn = undefined;
+    this.actionError = undefined;
+    this.renaming = null;
   }
 
   private notifySelection(): void {
@@ -459,21 +558,237 @@ export class GroveGrid {
   private refreshTabs(): void {
     const tabs = this.tabs;
     if (!tabs) return;
+    const doc = tabs.ownerDocument;
     const sheets = this.env.content.sheets;
-    if (tabs.children.length !== sheets.length || sheets.some((s, i) => (tabs.children[i] as HTMLElement).dataset.sheetId !== s.id)) {
-      tabs.replaceChildren(...sheets.map((s) => {
-        const tab = tabs.ownerDocument.createElement("button");
-        tab.dataset.sheetId = s.id;
+    if (this.renaming && !findSheet(this.env, this.renaming.sheetId)) this.renaming = null;
+
+    // Persistent "add sheet" button, always last. Create and attach it before the
+    // rebuild loop so insertBefore has a valid reference node.
+    if (!this.addBtn) {
+      const add = doc.createElement("button");
+      add.type = "button";
+      add.className = "grove-grid-tab-add";
+      add.textContent = "+";
+      add.setAttribute("aria-label", "Add sheet");
+      add.addEventListener("click", (e) => {
+        e.stopPropagation();
+        try {
+          this.addSheet();
+        } catch (err) {
+          this.showActionError((err as Error).message);
+        }
+      });
+      this.addBtn = add;
+    }
+    if (this.addBtn.parentNode !== tabs) tabs.appendChild(this.addBtn);
+
+    const tabEls = Array.from(tabs.querySelectorAll<HTMLElement>(".grove-grid-tab"));
+    const rebuild = tabEls.length !== sheets.length || sheets.some((s, i) => tabEls[i]?.dataset.sheetId !== s.id);
+    if (rebuild) {
+      for (const el of tabEls) el.remove();
+      for (const s of sheets) {
+        const tab = doc.createElement("div");
         tab.className = "grove-grid-tab";
-        tab.addEventListener("click", () => this.setSheet(s.id));
-        return tab;
-      }));
+        tab.dataset.sheetId = s.id;
+        tab.addEventListener("mousedown", (e) => {
+          if ((e.target as HTMLElement).closest(".grove-grid-tab-close")) return;
+          this.setSheet(s.id);
+        });
+        tab.addEventListener("dblclick", (e) => {
+          if ((e.target as HTMLElement).closest(".grove-grid-tab-close")) return;
+          this.setSheet(s.id);
+          this.startRename(s.id);
+        });
+        const label = doc.createElement("span");
+        label.className = "grove-grid-tab-label";
+        tab.appendChild(label);
+        const close = doc.createElement("button");
+        close.type = "button";
+        close.className = "grove-grid-tab-close";
+        close.textContent = "×";
+        close.addEventListener("click", (e) => {
+          e.stopPropagation();
+          try {
+            this.removeSheet(s.id);
+          } catch (err) {
+            this.showActionError((err as Error).message);
+          }
+        });
+        tab.appendChild(close);
+        tabs.insertBefore(tab, this.addBtn);
+      }
     }
+
+    const onlyOne = sheets.length <= 1;
+    const current = tabs.querySelectorAll<HTMLElement>(".grove-grid-tab");
     for (const [i, s] of sheets.entries()) {
-      const tab = tabs.children[i];
-      if (tab.textContent !== s.name) tab.textContent = s.name;
+      const tab = current[i];
+      if (!tab) continue;
       tab.classList.toggle("active", s.id === this.sheetId);
+      const close = tab.querySelector<HTMLButtonElement>(".grove-grid-tab-close");
+      if (close) {
+        close.disabled = onlyOne;
+        close.style.visibility = onlyOne ? "hidden" : "";
+        close.setAttribute("aria-label", `Remove ${s.name}`);
+      }
+      const label = tab.querySelector<HTMLElement>(".grove-grid-tab-label");
+      const input = tab.querySelector<HTMLInputElement>(".grove-grid-tab-rename");
+      if (this.renaming?.sheetId === s.id) {
+        if (!input) {
+          label?.remove();
+          const rename = doc.createElement("input");
+          rename.className = "grove-grid-tab-rename";
+          rename.value = this.renaming.text;
+          rename.setAttribute("aria-label", `Rename ${s.name}`);
+          rename.addEventListener("input", () => {
+            if (this.renaming) this.renaming.text = rename.value;
+          });
+          rename.addEventListener("mousedown", (e) => e.stopPropagation());
+          rename.addEventListener("dblclick", (e) => e.stopPropagation());
+          rename.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+              this.commitRename();
+              e.preventDefault();
+            } else if (e.key === "Escape") {
+              this.cancelRename();
+              e.preventDefault();
+            }
+          });
+          rename.addEventListener("blur", () => this.commitRename());
+          tab.insertBefore(rename, close);
+        }
+      } else {
+        input?.remove();
+        let lbl = label;
+        if (!lbl) {
+          lbl = doc.createElement("span");
+          lbl.className = "grove-grid-tab-label";
+          tab.insertBefore(lbl, close);
+        }
+        if (lbl.textContent !== s.name) lbl.textContent = s.name;
+      }
     }
+  }
+
+  // ---- sheet rename ----
+
+  private startRename(sheetId: string): void {
+    const s = findSheet(this.env, sheetId);
+    if (!s) return;
+    this.renaming = { sheetId, text: s.name };
+    this.refreshTabs();
+    const input = this.tabs?.querySelector<HTMLInputElement>(".grove-grid-tab-rename");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
+  private commitRename(): void {
+    if (!this.renaming) return;
+    const { sheetId } = this.renaming;
+    const input = this.tabs?.querySelector<HTMLInputElement>(".grove-grid-tab-rename");
+    const name = (input?.value ?? this.renaming.text).trim();
+    this.renaming = null;
+    const s = findSheet(this.env, sheetId);
+    if (name && s && name !== s.name) {
+      try {
+        this.renameSheet(sheetId, name);
+      } catch (err) {
+        this.showActionError((err as Error).message);
+      }
+    }
+    this.render();
+  }
+
+  private cancelRename(): void {
+    this.renaming = null;
+    this.render();
+  }
+
+  // ---- context menu & action errors ----
+
+  private openStructureMenu(kind: "row" | "col" | "cell", row: number, col: number, x: number, y: number): void {
+    const items: { label: string; run: () => void }[] = [];
+    if (kind === "row" || kind === "cell") {
+      items.push(
+        { label: "Insert row above", run: () => this.insertRows(row) },
+        { label: "Insert row below", run: () => this.insertRows(row + 1) },
+        { label: "Delete row", run: () => this.deleteRows(row) },
+      );
+    }
+    if (kind === "col" || kind === "cell") {
+      items.push(
+        { label: "Insert column left", run: () => this.insertCols(col) },
+        { label: "Insert column right", run: () => this.insertCols(col + 1) },
+        { label: "Delete column", run: () => this.deleteCols(col) },
+      );
+    }
+    this.showContextMenu(x, y, items);
+  }
+
+  private showContextMenu(x: number, y: number, items: { label: string; run: () => void }[]): void {
+    this.hideContextMenu();
+    if (!this.root) return;
+    const doc = this.root.ownerDocument;
+    const menu = doc.createElement("div");
+    menu.className = "grove-grid-menu";
+    menu.setAttribute("role", "menu");
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    for (const it of items) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "grove-grid-menu-item";
+      btn.setAttribute("role", "menuitem");
+      btn.textContent = it.label;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.hideContextMenu();
+        try {
+          it.run();
+        } catch (err) {
+          this.showActionError((err as Error).message);
+        }
+      });
+      menu.appendChild(btn);
+    }
+    this.root.appendChild(menu);
+    this.menu = menu;
+    const onDown = (e: Event) => {
+      if (!menu.contains(e.target as Node)) this.hideContextMenu();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        this.hideContextMenu();
+      }
+    };
+    doc.addEventListener("mousedown", onDown, true);
+    doc.addEventListener("keydown", onKey, true);
+    this.menuCleanup = () => {
+      doc.removeEventListener("mousedown", onDown, true);
+      doc.removeEventListener("keydown", onKey, true);
+    };
+  }
+
+  private hideContextMenu(): void {
+    this.menu?.remove();
+    this.menu = undefined;
+    this.menuCleanup?.();
+    this.menuCleanup = undefined;
+  }
+
+  private showActionError(message: string): void {
+    if (!this.root) return;
+    this.actionError?.remove();
+    const el = this.root.ownerDocument.createElement("div");
+    el.className = "grove-grid-actionerror";
+    el.setAttribute("role", "alert");
+    el.textContent = message;
+    this.root.insertBefore(el, this.table ?? null);
+    this.actionError = el;
   }
 
   private refreshDraftNotice(): void {
@@ -496,6 +811,8 @@ export class GroveGrid {
 
   render(): void {
     if (!this.table || !this.root) return;
+    this.actionError?.remove();
+    this.actionError = undefined;
     const doc = this.table.ownerDocument;
     const sheet = this.getSheet();
     this.ensureVisible();
@@ -528,6 +845,17 @@ export class GroveGrid {
       const th = doc.createElement("th");
       th.className = "grove-grid-colhead";
       th.textContent = colName(c);
+      th.dataset.col = String(c);
+      th.addEventListener("mousedown", (e) => {
+        this.setActive(this.active.row, c);
+        this.root?.focus();
+        if (e.button !== 2) e.preventDefault();
+      });
+      th.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        this.setActive(this.active.row, c);
+        this.openStructureMenu("col", this.active.row, c, e.clientX, e.clientY);
+      });
       headRow.appendChild(th);
     }
     thead.appendChild(headRow);
@@ -539,6 +867,17 @@ export class GroveGrid {
       const rh = doc.createElement("th");
       rh.className = "grove-grid-rowhead";
       rh.textContent = String(r + 1);
+      rh.dataset.row = String(r);
+      rh.addEventListener("mousedown", (e) => {
+        this.setActive(r, this.active.col);
+        this.root?.focus();
+        if (e.button !== 2) e.preventDefault();
+      });
+      rh.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        this.setActive(r, this.active.col);
+        this.openStructureMenu("row", r, this.active.col, e.clientX, e.clientY);
+      });
       tr.appendChild(rh);
       for (let c = colStart; c < colStart + cols; c++) {
         const td = doc.createElement("td");
@@ -602,7 +941,12 @@ export class GroveGrid {
         td.addEventListener("mousedown", (e) => {
           this.setActive(r, c, e.shiftKey);
           this.root?.focus();
+          if (e.button !== 2) e.preventDefault();
+        });
+        td.addEventListener("contextmenu", (e) => {
           e.preventDefault();
+          this.setActive(r, c);
+          this.openStructureMenu("cell", r, c, e.clientX, e.clientY);
         });
         td.addEventListener("dblclick", () => {
           this.setActive(r, c);
