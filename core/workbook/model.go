@@ -10,6 +10,17 @@
 //
 // Formula evaluation, grid navigation/editing UX, import/export, and collaboration
 // are separately scoped capabilities layered on this core model (see Phase 7).
+//
+// # Unit types and addressing
+//
+// Grove has two concrete content unit types, each with its own addressing scheme.
+// A document (grove.document) targets a stable node ID and Unicode code-point
+// offsets within a block's text, {nodeId, from, to}, with an exclusive end. A
+// workbook (grove.workbook) targets a stable sheet ID and zero-based cell
+// coordinates, {sheetId, row, col, toRow, toCol, count}, with inclusive range ends.
+// The two schemes are deliberately distinct: text offsets count code points, grid
+// coordinates count cells. Both share the platform's canonicalization, intent-only
+// commands, and stable error-code vocabulary (GROVE-52).
 package workbook
 
 // Schema identifiers for the Grove workbook envelope.
@@ -17,6 +28,13 @@ const (
 	SchemaName    = "grove.workbook"
 	SchemaVersion = 1
 )
+
+// Kind is the canonical unit-type name for a workbook. It is the single source of
+// truth for the discriminator the platform stores alongside the snapshot (the
+// store's kind column), so the schema id, HTTP routes, package name, and persisted
+// kind all agree on "workbook" rather than drifting to "spreadsheet" or the generic
+// "document" (GROVE-52). The document core's unit type is "document".
+const Kind = "workbook"
 
 // Cell is a single sparse spreadsheet cell addressed by zero-based row and column.
 // A cell holds either a literal Value (a JSON scalar: string, number, bool, or nil)

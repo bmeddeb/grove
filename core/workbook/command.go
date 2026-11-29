@@ -27,6 +27,10 @@ const (
 //
 // Addresses are zero-based. Insertions shift existing cells; deletions remove a
 // band and close the gap.
+//
+// This is the workbook unit-type addressing scheme: cell coordinates with inclusive
+// range ends. It differs from the document unit type, which uses Unicode code-point
+// text offsets with an exclusive end (see the package doc, GROVE-52).
 type Target struct {
 	SheetID string `json:"sheetId,omitempty"`
 	Row     int    `json:"row,omitempty"`

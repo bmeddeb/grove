@@ -10,6 +10,11 @@ import { isFormula, parseFormula, recalculate, rewriteFormulas, shiftedInsertExc
 export const SCHEMA_NAME = "grove.workbook";
 export const SCHEMA_VERSION = 1;
 
+// KIND is the canonical unit-type name, mirroring the Go core's workbook.Kind. It
+// is the discriminator the platform stores beside the snapshot, so schema id,
+// routes, package, and persisted kind all agree on "workbook" (GROVE-52).
+export const KIND = "workbook";
+
 export interface Cell {
   row: number;
   col: number;
@@ -34,6 +39,10 @@ export interface Envelope {
   metadata?: Record<string, unknown>;
 }
 
+// Target addresses a sheet and a cell, rectangular range, or row/column band using
+// the workbook unit-type scheme: zero-based cell coordinates with inclusive range
+// ends. This differs from the document unit type's Unicode code-point text offsets
+// with an exclusive end (GROVE-52).
 export interface Target {
   sheetId?: string;
   row?: number;
