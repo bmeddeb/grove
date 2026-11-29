@@ -1,13 +1,14 @@
 import type { ResolvedPos } from "prosemirror-model";
-import { TextSelection, type Selection, type Transaction } from "prosemirror-state";
+import { NodeSelection, TextSelection, type Selection, type Transaction } from "prosemirror-state";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import { fromPM } from "./convert.js";
 import { apply, canonicalJSON, normalize, type Command, type Envelope, type Target } from "./document.js";
-import { createGroveEditor, type GroveEditor } from "./editor.js";
+import { createGroveEditor, type GroveEditor, type ImageAssetResolver } from "./editor.js";
 
 export interface CollaborativeEditorOptions {
   session: CollaborationSession;
   element: HTMLElement;
+  resolveImage?: ImageAssetResolver;
   onUnsupportedEdit?: (draft: Envelope) => void;
 }
 
@@ -48,6 +49,11 @@ export function commandFor(tr: Transaction): Command | null {
   const [oldStart, oldEnd, newStart, newEnd] = ranges[0];
   const $from = tr.before.resolve(oldStart);
   const $to = tr.before.resolve(oldEnd);
+  if (newStart === newEnd && $from.depth === 0 && $to.depth === 0) {
+    const removed = $from.nodeAfter;
+    if (removed?.type.name === "image" && oldEnd - oldStart === removed.nodeSize)
+      return { type: "document.removeImage", target: { nodeId: removed.attrs.id, from: 0, to: 0 } };
+  }
   const $newFrom = tr.doc.resolve(newStart);
   const $newTo = tr.doc.resolve(newEnd);
   const from = point($from);
@@ -96,12 +102,24 @@ function restoreSelection(editor: GroveEditor, selection: Target | null): void {
   }
 }
 
+function restoreImageSelection(editor: GroveEditor, nodeId: string): void {
+  editor.state.doc.forEach((node, pos) => {
+    if (node.type.name === "image" && node.attrs.id === nodeId)
+      editor.view?.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)));
+  });
+}
+
+function imageAssetIds(snapshot: Envelope): Set<string> {
+  return new Set(snapshot.content.content?.filter((node) => node.type === "image").map((node) => node.attrs!.assetId));
+}
+
 // Mount the ProseMirror surface once the session has a snapshot. Session state
 // owns persistence and recovery; native transactions are sent as Grove intents.
 export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): CollaborativeEditor {
   let editor: GroveEditor | undefined;
   let submitting = false;
   let applied: Envelope | null = null;
+  let confirmed: Envelope | null = null;
   let unsupportedDraft: Envelope | null = null;
 
   function submit(command: Command): Envelope {
@@ -137,23 +155,36 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
     return false;
   }
 
-  function render({ optimistic }: CollaborationState): void {
-    if (submitting || !optimistic || optimistic === applied) return;
-    applied = optimistic;
+  function render({ optimistic, confirmed: head }: CollaborationState): void {
+    if (submitting || !optimistic) return;
+    const nextConfirmed = head?.snapshot ?? null;
+    const previousConfirmed = confirmed;
+    confirmed = nextConfirmed;
     if (!editor) {
       editor = createGroveEditor({
         doc: optimistic,
         element: opts.element,
         submitCommand: submit,
         submitTransaction,
+        resolveImage: opts.resolveImage,
         onSelection: (selection) => {
           if (opts.session.state.connection !== "closed") opts.session.setSelection(selectedRange(selection));
         },
       });
-    } else if (canonicalJSON(editor.getEnvelope()) !== canonicalJSON(optimistic)) {
-      const selection = selectedRange(editor.state.selection);
+    } else if (optimistic !== applied && canonicalJSON(editor.getEnvelope()) !== canonicalJSON(optimistic)) {
+      const selection = editor.state.selection;
+      const selectedImage = selection instanceof NodeSelection && selection.node.type.name === "image"
+        ? selection.node.attrs.id : null;
       editor.reset(optimistic);
-      restoreSelection(editor, selection);
+      if (selectedImage) restoreImageSelection(editor, selectedImage);
+      else restoreSelection(editor, selectedRange(selection));
+    }
+    applied = optimistic;
+    if (opts.resolveImage && previousConfirmed && nextConfirmed && previousConfirmed !== nextConfirmed) {
+      const alreadyConfirmed = imageAssetIds(previousConfirmed);
+      for (const id of imageAssetIds(nextConfirmed)) {
+        if (!alreadyConfirmed.has(id)) editor.retryImageLoad(id);
+      }
     }
   }
 

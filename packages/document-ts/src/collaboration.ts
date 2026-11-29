@@ -1,4 +1,4 @@
-import { apply, canonicalJSON, GroveError, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, type Command, type Envelope, type GNode, type Target } from "./document.js";
+import { apply, canonicalJSON, GroveError, SCHEMA_NAME, validSchemaVersion, type Command, type Envelope, type GNode, type Target } from "./document.js";
 
 export interface CollaborationRevision {
   revision: number;
@@ -138,7 +138,7 @@ function readRevision(value: Record<string, unknown>): CollaborationRevision | u
   const { revision, snapshot } = value;
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1
     || !isRecord(snapshot) || snapshot.schema !== SCHEMA_NAME
-    || (snapshot.schemaVersion !== SCHEMA_VERSION && snapshot.schemaVersion !== TABLE_SCHEMA_VERSION)
+    || !validSchemaVersion(snapshot.schemaVersion)
     || !isRecord(snapshot.content) || snapshot.content.type !== "doc") return undefined;
   return { revision, snapshot: snapshot as unknown as Envelope };
 }

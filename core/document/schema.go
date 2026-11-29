@@ -26,7 +26,7 @@ func validStoredLinkHref(href string) bool {
 
 // Validate checks that the envelope conforms to the Grove document schema:
 // schema identifiers, supported node and mark types, stable block IDs, heading
-// levels, link hrefs, and list and table structure. It returns a typed Error
+// levels, link hrefs, and list, table, and image structure. It returns a typed Error
 // on the first violation.
 func Validate(e *Envelope) error {
 	if e == nil {
@@ -35,19 +35,19 @@ func Validate(e *Envelope) error {
 	if e.Schema != SchemaName {
 		return errf(CodeInvalidSchema, "schema must be %q, got %q", SchemaName, e.Schema)
 	}
-	if e.SchemaVersion != SchemaVersion && e.SchemaVersion != TableSchemaVersion {
+	if e.SchemaVersion < SchemaVersion || e.SchemaVersion > ImageSchemaVersion {
 		return errf(CodeInvalidSchema, "unsupported schemaVersion %d", e.SchemaVersion)
 	}
 	if e.Content == nil || e.Content.Type != TypeDoc {
 		return errf(CodeInvalidSchema, "content must be a doc node")
 	}
-	if err := validateContainer(e.Content, e.SchemaVersion == TableSchemaVersion); err != nil {
+	if err := validateContainer(e.Content, e.SchemaVersion); err != nil {
 		return err
 	}
 	return checkDuplicateIDs(e.Content)
 }
 
-// checkDuplicateIDs requires unique stable IDs across text blocks and tables.
+// checkDuplicateIDs requires unique stable IDs across addressable nodes.
 func checkDuplicateIDs(n *Node) error {
 	seen := map[string]bool{}
 	var duplicate string
@@ -65,9 +65,9 @@ func checkDuplicateIDs(n *Node) error {
 	return nil
 }
 
-// Text blocks and lists can appear in each container. A version 2 root also
-// accepts tables.
-func validateContainer(n *Node, allowTable bool) error {
+// Text blocks and lists can appear in each container. Tables and images require
+// a document root and their respective schema versions.
+func validateContainer(n *Node, version int) error {
 	for _, child := range n.Content {
 		if child == nil {
 			return errf(CodeUnknownNode, "nil child node")
@@ -81,8 +81,12 @@ func validateContainer(n *Node, allowTable bool) error {
 			if err := validateList(child); err != nil {
 				return err
 			}
-		case allowTable && child.Type == TypeTable:
+		case n.Type == TypeDoc && version >= TableSchemaVersion && child.Type == TypeTable:
 			if err := validateTable(child); err != nil {
+				return err
+			}
+		case n.Type == TypeDoc && version >= ImageSchemaVersion && child.Type == TypeImage:
+			if err := validateImage(child); err != nil {
 				return err
 			}
 		default:
@@ -147,7 +151,7 @@ func validateList(n *Node) error {
 		if li == nil || li.Type != TypeListItem {
 			return errf(CodeUnknownNode, "%s children must be listItem", n.Type)
 		}
-		if err := validateContainer(li, false); err != nil {
+		if err := validateContainer(li, SchemaVersion); err != nil {
 			return err
 		}
 	}
@@ -226,6 +230,8 @@ func allowedNodeAttribute(kind, key string) bool {
 	switch kind {
 	case TypeParagraph, TypeTable:
 		return key == "id"
+	case TypeImage:
+		return key == "id" || key == "assetId" || key == "alt"
 	case TypeHeading:
 		return key == "id" || key == "level"
 	case TypeOrderedList:

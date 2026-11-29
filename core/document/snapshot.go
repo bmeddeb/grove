@@ -14,7 +14,7 @@ func EncodeSnapshot(env *Envelope) (snapshot []byte, hash string, err error) {
 }
 
 // EncodeNewSnapshot applies the content allowlist at document creation and
-// import. Existing revision reads and edits use the persisted v1 contract.
+// import. Existing revision reads and edits use the stored schema version.
 func EncodeNewSnapshot(env *Envelope) (snapshot []byte, hash string, err error) {
 	return encodeSnapshot(env, true)
 }
@@ -40,8 +40,8 @@ func encodeSnapshot(env *Envelope, authored bool) (snapshot []byte, hash string,
 
 type snapshotUpcaster func(json.RawMessage) (json.RawMessage, error)
 
-// DecodeSnapshot materializes the stored document schema. Versions 1 and 2
-// are both supported, so stored revisions retain their version and offsets.
+// DecodeSnapshot materializes the stored document schema. Supported revisions
+// retain their original version and offsets.
 func DecodeSnapshot(snapshot []byte) (*Envelope, error) {
 	env, err := unmarshalEnvelope(snapshot)
 	if err != nil {

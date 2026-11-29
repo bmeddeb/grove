@@ -1,8 +1,9 @@
 # Grove document snapshots
 
 Grove supports schema [version 1](../../core/document/schema_v1.json) for
-text and lists and [version 2](../../core/document/schema_v2.json) for
-documents with tables. Both schemas use JSON Schema draft 2020-12.
+text and lists, [version 2](../../core/document/schema_v2.json) for tables,
+and [version 3](../../core/document/schema_v3.json) for images. The schemas
+use JSON Schema draft 2020-12.
 
 ```json
 {
@@ -40,6 +41,11 @@ headings, or lists. The runtime requires unique table and text block IDs
 across the document. Use the JSON Schema for structural checks and the Go
 validator for acceptance.
 
+Version 3 adds top-level `image` blocks alongside tables. An image carries a
+unique stable `id`, the uploaded asset's `assetId`, and optional `alt` text.
+Grove preserves the authored alt text. The snapshot stores the reference and
+description, while the object store holds the raster bytes.
+
 ### Content safety
 
 Grove validates the supported node and mark types, fields, and attributes when
@@ -51,6 +57,7 @@ it creates a document from a supplied snapshot or an imported file.
 | Heading | `id`, `level` |
 | Ordered list | `start` |
 | Table | `id` |
+| Image | `id`, `assetId`, `alt` |
 | Link | `href` |
 | Document, bullet list, list item, table row, table cell, table header, text, bold, italic, code | None |
 
@@ -72,8 +79,9 @@ current rule.
 - Use the `schema` and `schemaVersion` pair to choose the snapshot schema.
   `schemaVersion` identifies the content format. The document revision is a
   separate counter maintained by the service. The first table insertion or
-  an import containing a table uses version 2. Subsequent edits keep version 2
-  after the last table is removed.
+  an import containing a table uses at least version 2. Inserting an image
+  upgrades the document to version 3. Later revisions retain the upgraded
+  schema even after the last table or image is removed.
 - The unit row owns the title, product metadata, and head revision. The
   optional `metadata` object in the snapshot is for content-scoped data such
   as locale. The head read returns the document record, snapshot `envelope`,
@@ -85,7 +93,8 @@ current rule.
   base revision. New revisions store normalized snapshots and record the SHA-256
   hash of their RFC 8785 canonical JSON. PostgreSQL can reformat JSONB on read.
 - Historical reads and accepted retries return the snapshot in its original
-  schema version with its recorded hash. A document can have version 1 and
-  version 2 snapshots in its immutable revision history.
+  schema version with its recorded hash. A document can have snapshots from
+  all three schema versions in its immutable revision history. Each image
+  reference pins the asset for its historical revisions.
 
 [Persistence model](ERD.md) · [Base schema](../../migrations/0001_init.sql) · [Unit migration](../../migrations/0004_units.sql) · [Hash implementation](../../core/document/canonical.go) · [Conformance fixtures](../../core/document/testdata/corpus.json)

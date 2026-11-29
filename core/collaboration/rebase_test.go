@@ -43,6 +43,30 @@ func accepted(t testing.TB, before *document.Envelope, cmd document.Command) Tra
 	return Transition{Before: before, After: after, Command: cmd}
 }
 
+func TestRebaseImageCommands(t *testing.T) {
+	base := snapshot(paragraph("p", "forest"))
+	image := document.Command{
+		Type: document.CmdInsertImage, Target: document.Target{NodeID: "p"},
+		NewID: "photo", AssetID: "asset-1",
+	}
+	insertion := accepted(t, base, image)
+	pending := textCommand(document.CmdInsertText, "p", 0, 0, "old ")
+	got, err := Rebase(pending, []Transition{insertion})
+	if err != nil || got != pending {
+		t.Fatalf("image insertion disturbed text edit of its anchor: %+v, %v", got, err)
+	}
+	edited := accepted(t, insertion.After, pending)
+	for _, cmd := range []document.Command{
+		image,
+		{Type: document.CmdRemoveImage, Target: document.Target{NodeID: "photo"}},
+	} {
+		got, err := Rebase(cmd, []Transition{edited})
+		if !errors.Is(err, ErrConflict) || got != cmd {
+			t.Fatalf("stale %s returned %+v, %v, want conflict with original command", cmd.Type, got, err)
+		}
+	}
+}
+
 func TestRebaseTextBoundaries(t *testing.T) {
 	tests := []struct {
 		name       string

@@ -5,7 +5,8 @@ import { TextSelection } from "prosemirror-state";
 import { mountCollaborativeEditor } from "./collaborative-editor.js";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import { groveSchema } from "./schema.js";
-import { apply, type Command, type Envelope, type Target } from "./document.js";
+import { apply, IMAGE_SCHEMA_VERSION, type Command, type Envelope, type Target } from "./document.js";
+import type { ImageAssetResolver } from "./editor.js";
 
 function snapshot(text: string): Envelope {
   return {
@@ -16,7 +17,7 @@ function snapshot(text: string): Envelope {
   };
 }
 
-function stub() {
+function stub(resolveImage?: ImageAssetResolver) {
   const env = snapshot("a🌱bc");
   let state: CollaborationState = {
     connection: "connected", confirmed: { revision: 1, snapshot: env },
@@ -48,7 +49,7 @@ function stub() {
     destroy: () => update({ connection: "closed" }),
   };
   const element = document.body.appendChild(document.createElement("div"));
-  const mounted = mountCollaborativeEditor({ session, element });
+  const mounted = mountCollaborativeEditor({ session, element, resolveImage });
   return { session, mounted, editor: mounted.editor!, commands, selections, update, element };
 }
 
@@ -119,4 +120,30 @@ test("keeps a Table paste as a version 2 draft when the session requires a singl
   assert.equal(editor.getEnvelope().schemaVersion, 1);
   assert.equal(mounted.unsupportedDraft?.schemaVersion, 2);
   assert.ok(mounted.unsupportedDraft?.content.content?.some((node) => node.type === "table"));
+});
+
+test("loads a newly confirmed image and submits native image deletion", async (t) => {
+  let readable = false;
+  const { mounted, editor, commands, update, element } = stub((id) => {
+    if (!readable) throw new Error("asset reference not confirmed yet");
+    return `https://grove.test/images/${id}`;
+  });
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.insertImage("uploaded-a", "Illustration");
+  assert.equal(commands[0]?.type, "document.insertImage");
+  assert.equal(element.querySelector("img"), null);
+  assert.equal(element.querySelector("figure")?.textContent, "Illustration");
+
+  readable = true;
+  const accepted = editor.getEnvelope();
+  update({ confirmed: { revision: 2, snapshot: accepted }, optimistic: accepted });
+  await Promise.resolve();
+  assert.equal(element.querySelector("img")?.src, "https://grove.test/images/uploaded-a");
+
+  editor.view!.dispatch(editor.state.tr.deleteSelection());
+  assert.deepEqual(commands.at(-1), {
+    type: "document.removeImage", target: { nodeId: commands[0].newId, from: 0, to: 0 },
+  });
+  assert.equal(element.querySelector("figure"), null);
+  assert.equal(editor.getEnvelope().schemaVersion, IMAGE_SCHEMA_VERSION);
 });

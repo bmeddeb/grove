@@ -45,6 +45,12 @@ func writeBlockHTML(b *strings.Builder, n *document.Node) {
 		b.WriteString("<" + tag + ">")
 		writeInlineHTML(b, n)
 		b.WriteString("</" + tag + ">")
+	case document.TypeImage:
+		if alt, _ := n.Attrs["alt"].(string); alt != "" {
+			b.WriteString("<p>")
+			b.WriteString(hardBreakHTML.Replace(stdhtml.EscapeString(alt)))
+			b.WriteString("</p>")
+		}
 	case document.TypeTable:
 		b.WriteString("<table><tbody>")
 		for _, row := range n.Content {
@@ -149,6 +155,10 @@ func ExportText(e *document.Envelope) string {
 		switch n.Type {
 		case document.TypeParagraph, document.TypeHeading:
 			lines = append(lines, prefix+blockText(n))
+		case document.TypeImage:
+			if alt, _ := n.Attrs["alt"].(string); alt != "" {
+				lines = append(lines, prefix+alt)
+			}
 		case document.TypeTable, document.TypeTableRow, document.TypeTableCell, document.TypeTableHeader:
 			for _, child := range n.Content {
 				walk(child, prefix)

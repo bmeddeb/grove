@@ -60,6 +60,13 @@ func ExportDOCX(e *document.Envelope) ([]byte, error) {
 		if block == nil {
 			continue
 		}
+		if block.Type == document.TypeImage {
+			if alt, _ := block.Attrs["alt"].(string); alt != "" {
+				p := &document.Node{Type: document.TypeParagraph, Content: []*document.Node{document.NewText(alt)}}
+				writeDOCXParagraph(&body, p, 0, false)
+			}
+			continue
+		}
 		if block.Type == document.TypeTable {
 			walkDOCXBlocks(block, func(p *document.Node) {
 				writeDOCXParagraph(&body, p, 0, false)

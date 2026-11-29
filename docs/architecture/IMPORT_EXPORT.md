@@ -25,7 +25,7 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
 | Link (safe schemes)| ✔ | ✔ | ✘ | ✘ | ✘ |
 | Bullet / ordered list | ✔ | ✔ | ✔ (prefixed) | ✔ | ✔ |
 | Rectangular tables | ✔ | ✔ | Cell content | ✘ | Cell content |
-| Images             | ✘ | ✘ | ✘ | ✘ | ✘ |
+| Images             | ✘ | Alt text | Alt text | ✘ | Alt text |
 | Page layout / headers/footers | ✘ | ✘ | ✘ | ✘ | ✘ |
 
 ## Round-trip guarantees
@@ -42,7 +42,8 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
   including header cells. Tables with spans, captions, or uneven rows
   contribute their readable content. Text and DOCX exports emit cell content
   in row order.
-- Images, page layout, headers/footers (GROVE-40), and comments/suggestions
+- Document image exports emit the authored description as text. Binary image
+  conversion, page layout, headers/footers (GROVE-40), and comments/suggestions
   (GROVE-41) are future work.
 - DOCX import keeps hyperlink labels as text. The DOCX subset supports lists
   one level deep and the formatting shown in the feature matrix.

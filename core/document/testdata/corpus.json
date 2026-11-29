@@ -4858,6 +4858,823 @@
       "expect": {
         "error": "unknown_node"
       }
+    },
+    {
+      "name": "image insertion upgrades a v1 snapshot and preserves decomposed alt text",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Before"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p2"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "After"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertImage",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "photo",
+        "assetId": "asset_01",
+        "alt": "Café 🌱"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 3,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Before"
+                  }
+                ]
+              },
+              {
+                "type": "image",
+                "attrs": {
+                  "alt": "Café 🌱",
+                  "assetId": "asset_01",
+                  "id": "photo"
+                }
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p2"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "f33d26715f9ec627530d5a98e48dcb15aeb9e42a3b0099b2ced7e347b413ebb2"
+      }
+    },
+    {
+      "name": "image insertion after a table upgrades the document and keeps the table",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 2,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "table"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "table:1"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Oak"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertImage",
+        "target": {
+          "nodeId": "table",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "photo",
+        "assetId": "asset_01"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 3,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "table",
+                "attrs": {
+                  "id": "table"
+                },
+                "content": [
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "table:1"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Oak"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "image",
+                "attrs": {
+                  "assetId": "asset_01",
+                  "id": "photo"
+                }
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                }
+              }
+            ]
+          }
+        },
+        "hash": "b26cf1a5d82fb7e9edf5cdf3ee5ce99c3d548b69d3302e45b77bdcfc2fc01779"
+      }
+    },
+    {
+      "name": "image insertion appends without an anchor",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "asset_01",
+                "id": "photo"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertImage",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "photo2",
+        "assetId": "asset_02"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 3,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "image",
+                "attrs": {
+                  "assetId": "asset_01",
+                  "id": "photo"
+                }
+              },
+              {
+                "type": "image",
+                "attrs": {
+                  "assetId": "asset_02",
+                  "id": "photo2"
+                }
+              }
+            ]
+          }
+        },
+        "hash": "3389d359040d27f6d2b876e0cfe430cc355592aa2ac96254ab987eab34495d2a"
+      }
+    },
+    {
+      "name": "image removal retains the schema version",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "table"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "table:1"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Oak"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "asset_01",
+                "id": "photo"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.removeImage",
+        "target": {
+          "nodeId": "photo",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 3,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "table",
+                "attrs": {
+                  "id": "table"
+                },
+                "content": [
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "table:1"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Oak"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "0cebc20257d4c33f1a3a92b54776ea37c7a7fa8628fcb7ee6d442e9424eb2986"
+      }
+    },
+    {
+      "name": "a table can be inserted after an image without downgrading the schema",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "asset_01",
+                "id": "photo"
+              }
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertTable",
+        "target": {
+          "nodeId": "photo",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "table",
+        "rows": 1,
+        "cols": 1
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 3,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "image",
+                "attrs": {
+                  "assetId": "asset_01",
+                  "id": "photo"
+                }
+              },
+              {
+                "type": "table",
+                "attrs": {
+                  "id": "table"
+                },
+                "content": [
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "table:1"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "p1"
+                }
+              }
+            ]
+          }
+        },
+        "hash": "d2e0ef34c93f28da41fe9983fb5d37269354f3879683b3147ed202728843a53b"
+      }
+    },
+    {
+      "name": "read normalizes empty alt text to the omitted attribute",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "alt": "",
+                "assetId": "asset_01",
+                "id": "photo"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 3,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "image",
+                "attrs": {
+                  "assetId": "asset_01",
+                  "id": "photo"
+                }
+              }
+            ]
+          }
+        },
+        "hash": "e47fb0f0f6bb8967736572c3fed157943563ca642dd130750fc5f6d31d42bce7"
+      }
+    },
+    {
+      "name": "v2 rejects a root image",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 2,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "asset_01",
+                "id": "photo"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "unknown_node"
+      }
+    },
+    {
+      "name": "v3 rejects images within table cells",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "table"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "image",
+                          "attrs": {
+                            "assetId": "asset_01",
+                            "id": "photo"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "unknown_node"
+      }
+    },
+    {
+      "name": "insertImage rejects a URL in place of a stored asset ID",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertImage",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "photo",
+        "assetId": "https://example.test/image.png"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "insertImage rejects a duplicate table cell ID",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 2,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "table"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "table:1"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Oak"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertImage",
+        "target": {
+          "nodeId": "table",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "table:1",
+        "assetId": "asset_01"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "insertImage rejects a nested text block anchor",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 2,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "table"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "table:1"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Oak"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertImage",
+        "target": {
+          "nodeId": "table:1",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "photo",
+        "assetId": "asset_01"
+      },
+      "expect": {
+        "error": "node_not_found"
+      }
+    },
+    {
+      "name": "removeImage rejects a text block ID",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "p1"
+              }
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "asset_01",
+                "id": "photo"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.removeImage",
+        "target": {
+          "nodeId": "p1",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "node_not_found"
+      }
+    },
+    {
+      "name": "read rejects unsupported image attributes and URLs",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 3,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "assetId": "asset_01",
+                "id": "photo",
+                "src": "https://example.test/photo.png"
+              }
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "invalid_schema"
+      }
+    },
+    {
+      "name": "image alt preserves a long sequence of combining marks verbatim",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc"
+        }
+      },
+      "command": {
+        "type": "document.insertImage",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "photo",
+        "assetId": "asset_01",
+        "alt": "x͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 3,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "image",
+                "attrs": {
+                  "alt": "x͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐͐",
+                  "assetId": "asset_01",
+                  "id": "photo"
+                }
+              }
+            ]
+          }
+        },
+        "hash": "b50ead6198d7a666a88f59ba3220d61fef9458a92f66d2da36d328ac4283a4fb"
+      }
     }
   ]
 }

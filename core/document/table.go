@@ -54,7 +54,7 @@ func validateTable(table *Node) error {
 			if len(cell.Attrs) != 0 || hasInlineFields(cell) || len(cell.Content) == 0 {
 				return errf(CodeInvalidSchema, "table cells require block content")
 			}
-			if err := validateContainer(cell, false); err != nil {
+			if err := validateContainer(cell, SchemaVersion); err != nil {
 				return err
 			}
 		}
@@ -64,7 +64,7 @@ func validateTable(table *Node) error {
 
 func (e *Envelope) topLevelIDIndex(id string) int {
 	for i, n := range e.Content.Content {
-		if (n.IsBlock() || n.Type == TypeTable) && n.ID() == id {
+		if (n.IsBlock() || n.Type == TypeTable || n.Type == TypeImage) && n.ID() == id {
 			return i
 		}
 	}
@@ -82,7 +82,7 @@ func insertTable(e *Envelope, cmd Command) error {
 	if cmd.Target.NodeID != "" {
 		idx := e.topLevelIDIndex(cmd.Target.NodeID)
 		if idx < 0 {
-			return errf(CodeNodeNotFound, "no top-level block or table with id %q", cmd.Target.NodeID)
+			return errf(CodeNodeNotFound, "no addressable top-level node with id %q", cmd.Target.NodeID)
 		}
 		insertAt = idx + 1
 	}
@@ -110,7 +110,7 @@ func insertTable(e *Envelope, cmd Command) error {
 		table.Content[r] = row
 	}
 	e.Content.Content = slices.Insert(e.Content.Content, insertAt, table)
-	e.SchemaVersion = TableSchemaVersion
+	e.SchemaVersion = max(e.SchemaVersion, TableSchemaVersion)
 	return nil
 }
 

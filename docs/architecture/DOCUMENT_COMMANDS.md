@@ -51,8 +51,10 @@ and a split uses `from`. The core checks ranges against the actual block text.
 | `document.splitBlock` | `target.nodeId`, `target.from`, and `newId`. Split at the offset and insert the new block immediately after the original in the same container. |
 | `document.mergeWithPrevious` | `target.nodeId`. Append the block's text to the preceding sibling block and remove the target block. If the preceding sibling is a list, the core follows its last children to find the merge target. |
 | `document.toggleList` | `target.nodeId` and `listType` of `bulletList` or `orderedList`. Wrap a block, unwrap it from a matching list while preserving reading order, or change the type of its enclosing list. |
-| `document.insertTable` | Fresh table `newId`, `rows` from 1 through 64, and `cols` from 1 through 32. Inserts after the root paragraph, heading, or table named by `target.nodeId`. An omitted or empty ID appends. |
+| `document.insertTable` | Fresh table `newId`, `rows` from 1 through 64, and `cols` from 1 through 32. Inserts after the root paragraph, heading, table, or image named by `target.nodeId`. An omitted or empty ID appends. |
 | `document.removeTable` | `target.nodeId` identifies the table to remove, including its cells. |
+| `document.insertImage` | Fresh image `newId`, a raster `assetId` from the document's tenant, and optional `alt` text. Inserts after the root paragraph, heading, table, or image named by `target.nodeId`. An omitted or empty ID appends. |
+| `document.removeImage` | `target.nodeId` identifies the image to remove from the next revision. |
 
 Inserted and replacement text inherit the marks immediately before the start
 offset. At offset zero they inherit the first character's marks if the block
@@ -64,6 +66,11 @@ IDs are the table ID followed by a colon and the one-based cell number in
 row order. Use the ordinary document commands to edit and format those
 paragraphs. Table insertion and removal require the current revision in a
 collaboration session. [Table commands](../../core/document/table.go)
+
+Image insertion and removal also require the current collaboration revision.
+Upload PNG, JPEG, GIF, or WebP bytes through `POST /v1/assets` before inserting
+the returned asset ID. Successful insertion pins the asset in the same
+transaction as the new revision. [Image model](../../core/document/image.go) · [Editor integration](DOCUMENT_FEATURES.md#document-images)
 
 ## Revisions and retries
 

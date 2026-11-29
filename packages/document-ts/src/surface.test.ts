@@ -2,11 +2,11 @@ import "./domsetup.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DOMParser as PMDOMParser, DOMSerializer } from "prosemirror-model";
-import { TextSelection } from "prosemirror-state";
+import { NodeSelection, TextSelection } from "prosemirror-state";
 import { splitBlock } from "prosemirror-commands";
 import { createGroveEditor } from "./editor.js";
 import { fromPM, toPM } from "./convert.js";
-import { apply, canonicalJSON, findBlock, TABLE_SCHEMA_VERSION, validate, validLinkHref } from "./document.js";
+import { apply, canonicalJSON, findBlock, IMAGE_SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, validLinkHref } from "./document.js";
 import { groveSchema } from "./schema.js";
 import { createToolbar } from "./toolbar.js";
 import { injectGroveStyles, groveCSS } from "./styles.js";
@@ -18,6 +18,75 @@ const base: Envelope = {
   schemaVersion: 1,
   content: { type: "doc", content: [{ type: "paragraph", attrs: { id: "p1" }, content: [{ type: "text", text: "Hello" }] }] },
 };
+
+test("inserts, renders and removes an image while retaining schema v3", async () => {
+  const host = document.createElement("div");
+  const alt = "Cafe\u0301 a" + "\u0301".repeat(31);
+  const editor = createGroveEditor({
+    doc: base, element: host,
+    resolveImage: (id) => `https://grove.test/images/${id}`,
+  });
+  try {
+    const inserted = editor.insertImage("illustration-1", alt);
+    await Promise.resolve();
+    assert.equal(inserted.schemaVersion, IMAGE_SCHEMA_VERSION);
+    const node = inserted.content.content![1];
+    assert.equal(node.type, "image");
+    assert.deepEqual(node.attrs, { id: node.attrs!.id, assetId: "illustration-1", alt });
+    assert.equal(host.querySelector("img")?.src, "https://grove.test/images/illustration-1");
+    assert.equal(host.querySelector("img")?.alt, alt);
+    assert.ok(editor.state.selection instanceof NodeSelection);
+    assert.equal(canonicalJSON(fromPM(toPM(inserted))), canonicalJSON(inserted));
+
+    editor.view!.dispatch(editor.state.tr.insertText("A ", 1));
+    assert.equal(findBlock(editor.getEnvelope(), "p1")?.content?.[0].text, "A Hello");
+    assert.equal(editor.getEnvelope().schemaVersion, IMAGE_SCHEMA_VERSION);
+    editor.view!.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, editor.state.doc.child(0).nodeSize)));
+    editor.removeSelectedImage();
+    assert.equal(host.querySelector(".grove-doc-image"), null);
+    assert.equal(editor.getEnvelope().schemaVersion, IMAGE_SCHEMA_VERSION);
+    assert.equal(fromPM(editor.state.doc).schemaVersion, IMAGE_SCHEMA_VERSION);
+    assert.equal(editor.insertTable(1, 1).schemaVersion, IMAGE_SCHEMA_VERSION);
+  } finally {
+    editor.destroy();
+  }
+});
+
+test("image views disallow unsafe sources and ignore an aborted resolver", async () => {
+  const host = document.createElement("div");
+  let signal: AbortSignal | undefined;
+  let finish!: (src: string) => void;
+  const pending = new Promise<string>((resolve) => { finish = resolve; });
+  const editor = createGroveEditor({
+    doc: base, element: host,
+    resolveImage: (assetId, request) => {
+      if (assetId === "unsafe") return "javascript:alert(1)";
+      signal = request;
+      return pending;
+    },
+  });
+  try {
+    const alt = "<img src='https://outside.example/image.png'>";
+    editor.insertImage("unsafe", alt);
+    await Promise.resolve();
+    assert.equal(host.querySelector("img"), null);
+    assert.equal(host.querySelector(".grove-doc-image")?.textContent, alt);
+    editor.removeSelectedImage();
+    editor.insertImage("delayed");
+    assert.equal(signal?.aborted, false);
+    editor.removeSelectedImage();
+    assert.equal(signal?.aborted, true);
+    finish("https://grove.test/images/delayed");
+    await pending;
+    assert.equal(host.querySelector(".grove-doc-image"), null);
+
+    editor.paste('<img src="https://outside.example/image.png" data-asset-id="injected">', null);
+    assert.equal(host.querySelector("img"), null);
+    assert.equal(editor.getEnvelope().content.content?.some((node) => node.type === "image"), false);
+  } finally {
+    editor.destroy();
+  }
+});
 
 test("table toolbar creates editable cells and removes a table without reverting v2", () => {
   const host = document.createElement("div");

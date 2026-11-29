@@ -199,7 +199,7 @@ func (s *Store) createDocumentUnit(tenantID, creator, kind, title string, metada
 	}
 	return s.createUnitRecord(tenantID, creator, kind, title, metadata, initialSnapshot{
 		schema: document.SchemaName, version: env.SchemaVersion, data: snap, hash: hash,
-		source: source, grantOwner: source == "import",
+		source: source, grantOwner: source == "import", blocks: env.Content.Content,
 	})
 }
 
@@ -210,6 +210,7 @@ type initialSnapshot struct {
 	hash       string
 	source     string
 	grantOwner bool
+	blocks     []*document.Node
 }
 
 // createUnitRecord writes the shared product and revision records together.
@@ -231,6 +232,13 @@ func (s *Store) createUnitRecord(tenantID, creator, kind, title string, metadata
 		unitID, tenantID, creator, kind, title, initial.schema, initial.version, 1, "active", string(meta), now, now)
 	if err != nil {
 		return nil, err
+	}
+	for _, block := range initial.blocks {
+		if block.Type == document.TypeImage {
+			if err := s.pinImageAsset(tx, tenantID, unitID, block.AssetID(), block.ID()); err != nil {
+				return nil, err
+			}
+		}
 	}
 	_, err = tx.Exec(`INSERT INTO document_version (id,document_id,tenant_id,revision,parent_version_id,author_id,source,content_snapshot,content_hash,created_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, unitID, tenantID, 1, nil, creator, initial.source, string(initial.data), initial.hash, now)

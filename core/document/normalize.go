@@ -3,6 +3,7 @@ package document
 import (
 	"reflect"
 	"sort"
+	"strings"
 )
 
 // Normalize puts the envelope into deterministic canonical form: NFC text,
@@ -28,6 +29,13 @@ func normalizeContainer(n *Node) {
 			}
 		} else if child.Type == TypeTable || child.Type == TypeTableRow || isTableCell(child.Type) {
 			normalizeContainer(child)
+		} else if child.Type == TypeImage {
+			alt, _ := child.Attrs["alt"].(string)
+			if alt == "" {
+				delete(child.Attrs, "alt")
+			} else {
+				child.Attrs["alt"] = strings.ToValidUTF8(alt, "\uFFFD")
+			}
 		}
 	}
 }

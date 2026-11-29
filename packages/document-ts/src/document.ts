@@ -8,6 +8,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 export const SCHEMA_NAME = "grove.document";
 export const SCHEMA_VERSION = 1;
 export const TABLE_SCHEMA_VERSION = 2;
+export const IMAGE_SCHEMA_VERSION = 3;
 export const MAX_TABLE_ROWS = 64;
 export const MAX_TABLE_COLS = 32;
 
@@ -50,6 +51,8 @@ export interface Command {
   listType?: string;
   rows?: number;
   cols?: number;
+  assetId?: string;
+  alt?: string;
 }
 
 export class GroveError extends Error {
@@ -65,6 +68,9 @@ const isList = (t: string) => t === "bulletList" || t === "orderedList";
 const isTableCell = (t: string) => t === "tableCell" || t === "tableHeader";
 const isBlock = (n: GNode | undefined) =>
   !!n && (n.type === "paragraph" || n.type === "heading");
+const isIdentifiedNode = (n: GNode) => isBlock(n) || n.type === "table" || n.type === "image";
+const validAssetID = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 export const normalizeString = (s: string) => s.normalize("NFC");
 
@@ -151,6 +157,11 @@ function normalizeContainer(n: GNode): void {
     } else if (child.type === "table") {
       for (const row of child.content ?? [])
         for (const cell of row.content ?? []) normalizeContainer(cell);
+    } else if (child.type === "image" && typeof child.attrs?.alt === "string") {
+      // Alt text preserves authored scalars. Match Go's JSON decoding for the
+      // unpaired UTF-16 surrogates retained by JavaScript.
+      if (child.attrs.alt) child.attrs.alt = child.attrs.alt.replace(LONE_SURROGATE, "\uFFFD");
+      else delete child.attrs.alt;
     }
   }
 }
@@ -217,20 +228,24 @@ export function contentHash(e: Envelope): string {
 
 // ---- validation ----
 
+export function validSchemaVersion(version: unknown): boolean {
+  return version === SCHEMA_VERSION || version === TABLE_SCHEMA_VERSION || version === IMAGE_SCHEMA_VERSION;
+}
+
 export function validate(e: Envelope): void {
   if (!e) throw err("invalid_schema", "nil envelope");
   if (e.schema !== SCHEMA_NAME) throw err("invalid_schema", `schema must be ${SCHEMA_NAME}`);
-  if (e.schemaVersion !== SCHEMA_VERSION && e.schemaVersion !== TABLE_SCHEMA_VERSION)
+  if (!validSchemaVersion(e.schemaVersion))
     throw err("invalid_schema", "unsupported schemaVersion");
   if (!e.content || e.content.type !== "doc") throw err("invalid_schema", "content must be a doc node");
-  validateContainer(e.content, e.schemaVersion === TABLE_SCHEMA_VERSION);
+  validateContainer(e.content, e.schemaVersion);
   checkDuplicateIDs(e.content);
 }
 
 function* identifiedNodes(n: GNode): Iterable<GNode> {
   for (const child of n.content ?? []) {
     if (!child) continue;
-    if (isBlock(child) || child.type === "table") yield child;
+    if (isIdentifiedNode(child)) yield child;
     if (isList(child.type) || child.type === "listItem" || child.type === "table"
       || child.type === "tableRow" || isTableCell(child.type)) {
       yield* identifiedNodes(child);
@@ -238,7 +253,7 @@ function* identifiedNodes(n: GNode): Iterable<GNode> {
   }
 }
 
-// Table and text-block targets share one stable ID namespace.
+// Text blocks, tables, and images share one stable ID namespace.
 function checkDuplicateIDs(n: GNode): void {
   const seen = new Set<string>();
   for (const node of identifiedNodes(n)) {
@@ -248,14 +263,25 @@ function checkDuplicateIDs(n: GNode): void {
   }
 }
 
-function validateContainer(n: GNode, allowTables = false): void {
+function validateContainer(n: GNode, rootSchemaVersion = 0): void {
   for (const child of n.content ?? []) {
     if (!child) throw err("unknown_node", "nil child node");
     if (isBlock(child)) validateBlock(child);
     else if (isList(child.type)) validateList(child);
-    else if (child.type === "table" && allowTables) validateTable(child);
+    else if (child.type === "table" && rootSchemaVersion >= TABLE_SCHEMA_VERSION) validateTable(child);
+    else if (child.type === "image" && rootSchemaVersion >= IMAGE_SCHEMA_VERSION) validateImage(child);
     else throw err("unknown_node", `unsupported node type ${child.type} in container`);
   }
+}
+
+function validateImage(n: GNode): void {
+  const attrs = n.attrs;
+  if (typeof attrs?.id !== "string" || !attrs.id || !validAssetID(attrs.assetId))
+    throw err("invalid_schema", "image requires a stable id and assetId");
+  if (n.text || n.marks?.length || n.content?.length
+    || (attrs.alt !== undefined && typeof attrs.alt !== "string")
+    || Object.keys(attrs).some((key) => key !== "id" && key !== "assetId" && key !== "alt"))
+    throw err("invalid_schema", "unsupported fields on image");
 }
 
 function validateTable(n: GNode): void {
@@ -449,6 +475,12 @@ export function apply(e: Envelope, cmd: Command): Envelope {
     case "document.removeTable":
       removeTable(out, cmd);
       break;
+    case "document.insertImage":
+      insertImage(out, cmd);
+      break;
+    case "document.removeImage":
+      removeImage(out, cmd);
+      break;
     default:
       throw err("invalid_command", `unknown command ${cmd.type}`);
   }
@@ -539,7 +571,7 @@ function splitBlock(e: Envelope, cmd: Command): void {
   if (!loc) throw err("node_not_found", `no block with id ${cmd.target.nodeId}`);
   const block = loc.parent.content![loc.idx];
   if (!cmd.newId) throw err("invalid_command", "splitBlock requires newId");
-  if (findBlock(e, cmd.newId) || findRootTable(e, cmd.newId) >= 0)
+  if (findBlock(e, cmd.newId) || topLevelIDIndex(e, cmd.newId) >= 0)
     throw err("invalid_command", `newId ${cmd.newId} already exists`);
   const segs = blockSegments(block);
   const total = totalRunes(segs);
@@ -552,8 +584,15 @@ function splitBlock(e: Envelope, cmd: Command): void {
   loc.parent.content = [...content.slice(0, loc.idx + 1), right, ...content.slice(loc.idx + 1)];
 }
 
-function findRootTable(e: Envelope, id: string): number {
-  return (e.content.content ?? []).findIndex((node) => node.type === "table" && node.attrs?.id === id);
+function topLevelIDIndex(e: Envelope, id: string): number {
+  return (e.content.content ?? []).findIndex((node) => isIdentifiedNode(node) && node.attrs?.id === id);
+}
+
+function topLevelInsertionIndex(e: Envelope, anchor: string | undefined): number {
+  if (!anchor) return e.content.content?.length ?? 0;
+  const index = topLevelIDIndex(e, anchor);
+  if (index < 0) throw err("node_not_found", "insertion anchor must have a top-level stable id");
+  return index + 1;
 }
 
 function insertTable(e: Envelope, cmd: Command): void {
@@ -564,13 +603,7 @@ function insertTable(e: Envelope, cmd: Command): void {
     throw err("invalid_command", "table dimensions out of bounds");
 
   const blocks = e.content.content ?? [];
-  const anchor = cmd.target?.nodeId;
-  let at = blocks.length;
-  if (anchor) {
-    at = blocks.findIndex((node) => (isBlock(node) || node.type === "table") && node.attrs?.id === anchor);
-    if (at < 0) throw err("node_not_found", "table insertion anchor must be a top-level block or table");
-    at++;
-  }
+  const at = topLevelInsertionIndex(e, cmd.target?.nodeId);
 
   const ids = new Set(Array.from(identifiedNodes(e.content), (node) => node.attrs!.id));
   if (ids.has(newId)) throw err("invalid_command", `newId ${newId} already exists`);
@@ -585,13 +618,40 @@ function insertTable(e: Envelope, cmd: Command): void {
     table.content!.push(row);
   }
   e.content.content = [...blocks.slice(0, at), table, ...blocks.slice(at)];
-  e.schemaVersion = TABLE_SCHEMA_VERSION;
+  e.schemaVersion = Math.max(e.schemaVersion, TABLE_SCHEMA_VERSION);
 }
 
 function removeTable(e: Envelope, cmd: Command): void {
-  const idx = findRootTable(e, cmd.target?.nodeId ?? "");
-  if (idx < 0) throw err("node_not_found", "table does not exist");
-  e.content.content!.splice(idx, 1);
+  removeTopLevel(e, cmd.target?.nodeId ?? "", "table");
+}
+
+function insertImage(e: Envelope, cmd: Command): void {
+  const { newId, assetId, alt } = cmd;
+  if (typeof newId !== "string" || !newId || !validAssetID(assetId))
+    throw err("invalid_command", "insertImage requires newId and assetId");
+  if (alt != null && typeof alt !== "string")
+    throw err("invalid_command", "image alt must be text");
+
+  const at = topLevelInsertionIndex(e, cmd.target?.nodeId);
+  for (const node of identifiedNodes(e.content)) {
+    if (node.attrs!.id === newId) throw err("invalid_command", `newId ${newId} already exists`);
+  }
+
+  const blocks = e.content.content ?? [];
+  const image: GNode = { type: "image", attrs: { id: newId, assetId, ...(alt ? { alt } : {}) } };
+  e.content.content = [...blocks.slice(0, at), image, ...blocks.slice(at)];
+  e.schemaVersion = IMAGE_SCHEMA_VERSION;
+}
+
+function removeImage(e: Envelope, cmd: Command): void {
+  removeTopLevel(e, cmd.target?.nodeId ?? "", "image");
+}
+
+function removeTopLevel(e: Envelope, id: string, type: "image" | "table"): void {
+  const index = topLevelIDIndex(e, id);
+  if (index < 0 || e.content.content?.[index]?.type !== type)
+    throw err("node_not_found", `${type} does not exist`);
+  e.content.content.splice(index, 1);
 }
 
 function removeChild(parent: GNode, child: GNode): void {

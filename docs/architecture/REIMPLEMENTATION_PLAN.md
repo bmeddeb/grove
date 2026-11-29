@@ -198,7 +198,7 @@ Command submission is intent-only: `baseRevision`, an idempotency key, and the c
 **Versioned contract sources.** The examples above use the single `{ nodeId, from, to }` target shape defined in Phase 0. The authoritative, versioned references are:
 
 - Wire contract: the published OpenAPI 3.0 description served at `GET /v1/openapi.json` ([`core/service/openapi.go`](../../core/service/openapi.go)).
-- Document schemas and snapshot versioning are documented in the schema reference. The binding command fixtures cover the Go and TypeScript cores. [Schema v1](../../core/document/schema_v1.json) · [Schema v2](../../core/document/schema_v2.json) · [Schema reference](DOCUMENT_SCHEMA.md) · [Conformance corpus](../../core/document/testdata/corpus.json)
+- Document schemas and snapshot versioning are documented in the schema reference. The binding command fixtures cover the Go and TypeScript cores. [Schema v1](../../core/document/schema_v1.json) · [Schema v2](../../core/document/schema_v2.json) · [Schema v3](../../core/document/schema_v3.json) · [Schema reference](DOCUMENT_SCHEMA.md) · [Conformance corpus](../../core/document/testdata/corpus.json)
 - Workbook schema: `grove.workbook@1` ([`core/workbook/model.go`](../../core/workbook/model.go)); the cell/range command contract and its binding conformance corpus live in [`core/workbook/testdata/corpus.json`](../../core/workbook/testdata/corpus.json). Both content types share the platform canonicalizer ([`core/canonical`](../../core/canonical/canonical.go)).
 - Document commands, revisions, and errors are described in the command reference. GROVE-8 defines the content safety rules. [Command reference](DOCUMENT_COMMANDS.md) · [Content safety](DOCUMENT_SCHEMA.md#content-safety)
 

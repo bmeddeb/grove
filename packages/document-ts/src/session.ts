@@ -6,7 +6,7 @@
 // submitted against the last accepted revision. A stale base revision triggers
 // refetch-and-reset; an accepted authoritative snapshot replaces divergent
 // optimistic state.
-import { createGroveEditor, GroveEditor } from "./editor.js";
+import { createGroveEditor, GroveEditor, type ImageAssetResolver } from "./editor.js";
 import { commandFor } from "./collaborative-editor.js";
 import { apply, canonicalJSON, normalize, type Command, type Envelope } from "./document.js";
 import { fromPM } from "./convert.js";
@@ -28,6 +28,7 @@ export type SubmitResult =
 export interface GroveTransport {
   load(documentId: string): Promise<{ envelope: Envelope; revision: number }>;
   submit(documentId: string, baseRevision: number, idempotencyKey: string, command: Command): Promise<SubmitResult>;
+  readImage?(documentId: string, assetId: string, signal: AbortSignal): Promise<Blob>;
 }
 
 export type SessionStatus = "pending" | "confirmed" | "conflict";
@@ -42,6 +43,7 @@ export interface SessionOptions {
   transport: GroveTransport;
   user: GroveUser;
   element?: HTMLElement;
+  resolveImage?: ImageAssetResolver;
   saveDelayMs?: number;
   onState?: (state: SessionState) => void;
   onUnsupportedEdit?: (draft: Envelope) => void;
@@ -131,6 +133,7 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
           unacknowledged = null;
           baseRevision = result.revision;
           if (result.snapshot) reconcile(result.snapshot);
+          if (command.type === "document.insertImage" && command.assetId) editor.retryImageLoad(command.assetId);
           setState({ status: queue.length ? "pending" : "confirmed", revision: baseRevision });
         } else {
           // Stale write: refetch head and reset the editor (clears undo and
@@ -193,11 +196,16 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
     return false;
   };
 
+  const readImage = opts.transport.readImage?.bind(opts.transport);
+  const resolveImage = opts.resolveImage ?? (readImage
+    ? (assetId: string, signal: AbortSignal) => readImage(opts.documentId, assetId, signal)
+    : undefined);
   const editor = createGroveEditor({
     doc: initial.envelope,
     element: opts.element,
     submitCommand,
     submitTransaction,
+    resolveImage,
   });
 
   return {

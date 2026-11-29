@@ -148,6 +148,10 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		command: cmd, snapshot: result,
 	})
 	if err != nil {
+		var validation *document.Error
+		if errors.As(err, &validation) {
+			return reject(validation)
+		}
 		return nil, err
 	}
 	if collaborative {
@@ -203,6 +207,7 @@ type commandWrite struct {
 
 // writeCommand saves the snapshot, operation, and updated head. Its caller
 // commits these together with any records specific to its submission path.
+// Typed document errors are returned before any writes.
 func (s *Store) writeCommand(tx *storeTx, w commandWrite) (*SubmitResult, string, error) {
 	snapshot, hash, err := document.EncodeSnapshot(w.snapshot)
 	if err != nil {
@@ -211,6 +216,11 @@ func (s *Store) writeCommand(tx *storeTx, w commandWrite) (*SubmitResult, string
 	payload, err := json.Marshal(w.command)
 	if err != nil {
 		return nil, "", err
+	}
+	if w.command.Type == document.CmdInsertImage {
+		if err := s.pinImageAsset(tx, w.head.tenantID, w.head.documentID, w.command.AssetID, w.command.NewID); err != nil {
+			return nil, "", err
+		}
 	}
 	revision, operationID, err := s.appendCommand(tx, acceptedCommand{
 		head: w.head, baseID: w.baseID, actor: w.actor, source: w.source, key: w.key,

@@ -9,9 +9,12 @@ import { history, undo, redo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { baseKeymap } from "prosemirror-commands";
 import { groveSchema } from "./schema.js";
-import { toPM, fromPM } from "./convert.js";
+import { toPM, fromPM, pmSchemaVersion } from "./convert.js";
 import { sanitizeHTML, plainTextNodes } from "./paste.js";
-import { apply, contentHash, GroveError, normalize, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, type Command, type Envelope } from "./document.js";
+import { apply, contentHash, GroveError, IMAGE_SCHEMA_VERSION, normalize, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, type Command, type Envelope } from "./document.js";
+import { imageNodeView, type ImageAssetResolver } from "./image.js";
+
+export type { ImageAssetResolver } from "./image.js";
 
 export interface GroveEditorOptions {
   doc: Envelope;
@@ -20,6 +23,7 @@ export interface GroveEditorOptions {
   submitCommand?: (command: Command) => Envelope;
   submitTransaction?: (transaction: Transaction) => Envelope | false;
   onSelection?: (selection: Selection) => void;
+  resolveImage?: ImageAssetResolver;
 }
 
 export function newBlockId(): string {
@@ -35,7 +39,7 @@ function ensureUniqueBlockIds(tr: Transaction): void {
   const seen = new Set<string>();
   const fixes: Array<{ pos: number; attrs: Record<string, any> }> = [];
   tr.doc.descendants((node, pos) => {
-    if (node.type.name !== "paragraph" && node.type.name !== "heading" && node.type.name !== "table") return;
+    if (!["paragraph", "heading", "table", "image"].includes(node.type.name)) return;
     const id = node.attrs.id as string;
     if (!id || seen.has(id)) fixes.push({ pos, attrs: { ...node.attrs, id: newBlockId() } });
     else seen.add(id);
@@ -51,6 +55,7 @@ export class GroveEditor {
   private submitCommand?: GroveEditorOptions["submitCommand"];
   private submitTransaction?: GroveEditorOptions["submitTransaction"];
   private onSelection?: GroveEditorOptions["onSelection"];
+  private readonly retryImageLoads = new Set<(assetId: string) => void>();
 
   constructor(opts: GroveEditorOptions) {
     this.env = opts.doc;
@@ -67,9 +72,13 @@ export class GroveEditor {
       ],
     });
     if (opts.element) {
+      const resolveImage = opts.resolveImage;
       this.view = new EditorView(opts.element, {
         state: this.state,
         dispatchTransaction: (tr) => this.dispatchNative(tr),
+        nodeViews: resolveImage ? {
+          image: (node, view) => imageNodeView(node, view.dom.ownerDocument, resolveImage, this.retryImageLoads),
+        } : undefined,
         // Route native clipboard events through Grove's sanitizing paste handler
         // instead of ProseMirror's default clipboard parsing, so the content
         // allowlist (marks, safe link schemes, dropped scripts) governs Cmd/Ctrl+V.
@@ -90,11 +99,9 @@ export class GroveEditor {
     // With a submitTransaction hook the host owns intent conversion (and split
     // IDs); otherwise fix duplicated block IDs from native commands here.
     if (!this.submitTransaction) ensureUniqueBlockIds(tr);
-    if (tr.docChanged && tr.doc.attrs.schemaVersion !== TABLE_SCHEMA_VERSION) {
-      let hasTable = false;
-      tr.doc.forEach((node) => { if (node.type.name === "table") hasTable = true; });
-      if (hasTable || this.env.schemaVersion === TABLE_SCHEMA_VERSION)
-        tr.setDocAttribute("schemaVersion", TABLE_SCHEMA_VERSION);
+    if (tr.docChanged) {
+      const version = Math.max(pmSchemaVersion(tr.doc), this.env.schemaVersion);
+      if (version !== tr.doc.attrs.schemaVersion) tr.setDocAttribute("schemaVersion", version);
     }
     const result = this.submitTransaction?.(tr);
     if (result === false) {
@@ -109,12 +116,12 @@ export class GroveEditor {
       const { content, schemaVersion } = fromPM(tr.doc);
       const rebuilt = { ...this.env, schemaVersion, content };
       normalize(rebuilt);
-      if (schemaVersion === TABLE_SCHEMA_VERSION) {
+      if (schemaVersion >= TABLE_SCHEMA_VERSION) {
         try {
           validate(rebuilt);
         } catch (error) {
           if (!(error instanceof GroveError)) throw error;
-          // A native edit can fit the ProseMirror tree while leaving uneven rows.
+          // A native edit can fit the ProseMirror tree while violating Grove's schema.
           this.view?.updateState(this.state);
           return;
         }
@@ -145,10 +152,16 @@ export class GroveEditor {
         if (node.type.name === "paragraph" && node.attrs.id === `${cmd.newId}:1`)
           tr.setSelection(TextSelection.create(tr.doc, pos + 1));
       });
-    } else if (cmd.type === "document.removeTable") {
+    } else if (cmd.type === "document.insertImage") {
+      tr.doc.forEach((node, pos) => {
+        if (node.type.name === "image" && node.attrs.id === cmd.newId)
+          tr.setSelection(NodeSelection.create(tr.doc, pos));
+      });
+    } else if (cmd.type === "document.removeTable" || cmd.type === "document.removeImage") {
+      const type = cmd.type === "document.removeTable" ? "table" : "image";
       let removedAt = 0;
       this.state.doc.forEach((node, pos) => {
-        if (node.type.name === "table" && node.attrs.id === cmd.target.nodeId) removedAt = pos;
+        if (node.type.name === type && node.attrs.id === cmd.target.nodeId) removedAt = pos;
       });
       tr.setSelection(Selection.near(tr.doc.resolve(Math.min(removedAt, tr.doc.content.size))));
     }
@@ -176,6 +189,28 @@ export class GroveEditor {
     this.apply({
       type: "document.removeTable", target: { nodeId: selected.attrs.id, from: 0, to: 0 },
     });
+  }
+
+  // Attach an uploaded image after the current addressable root block.
+  insertImage(assetId: string, alt?: string): Envelope {
+    const nodeId = this.selectionRootBlock()?.attrs.id ?? "";
+    return this.apply({
+      type: "document.insertImage", target: { nodeId, from: 0, to: 0 },
+      newId: newBlockId(), assetId, ...(alt !== undefined ? { alt } : {}),
+    });
+  }
+
+  removeSelectedImage(): void {
+    const selected = this.selectionRootBlock();
+    if (selected?.type.name !== "image") return;
+    this.apply({
+      type: "document.removeImage", target: { nodeId: selected.attrs.id, from: 0, to: 0 },
+    });
+  }
+
+  // An optimistic upload reference can become readable after server confirmation.
+  retryImageLoad(assetId: string): void {
+    for (const retry of this.retryImageLoads) retry(assetId);
   }
 
   private selectionRootBlock() {
@@ -230,11 +265,11 @@ export class GroveEditor {
 
   // insertNodes inserts Grove inline/block nodes at the current selection.
   insertNodes(nodes: Envelope["content"][]): void {
-    const hasTable = nodes.some((node) => node.type === "table");
-    const schemaVersion = hasTable ? TABLE_SCHEMA_VERSION : SCHEMA_VERSION;
+    const schemaVersion = nodes.some((node) => node.type === "image") ? IMAGE_SCHEMA_VERSION
+      : nodes.some((node) => node.type === "table") ? TABLE_SCHEMA_VERSION : SCHEMA_VERSION;
     const pm = toPM({ schema: SCHEMA_NAME, schemaVersion, content: { type: "doc", content: nodes } });
     const { $to } = this.state.selection;
-    const tr = hasTable
+    const tr = schemaVersion > SCHEMA_VERSION
       ? this.state.tr.insert($to.depth > 0 ? $to.after(1) : $to.pos, pm.content)
       : this.state.tr.replaceSelection(new Slice(pm.content, 0, 0));
     this.dispatchNative(tr);

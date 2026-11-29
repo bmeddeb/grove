@@ -1,6 +1,7 @@
 // Session tests drive the Go command contract: intent-only submissions with
 // baseRevision CAS and idempotency keys, one request in flight, coalesced
 // commands, conflict refetch-and-reset, and authoritative reconciliation.
+import "./domsetup.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createDocumentSession, coalesceCommands, type GroveTransport, type SubmitResult } from "./session.js";
@@ -60,6 +61,48 @@ test("session submits coalesced intent commands, not snapshots", async () => {
   assert.equal(server.calls[0].command.text, "!?");
   assert.equal(textOf(server.head()), "Hello!?");
   session.destroy();
+});
+
+test("session retries a transport image read after confirmation and revokes the object URL", async (t) => {
+  const server = goLikeTransport(env("Hello"), 1);
+  const reads: Array<{ documentId: string; assetId: string; signal: AbortSignal }> = [];
+  server.transport.readImage = async (documentId, assetId, signal) => {
+    reads.push({ documentId, assetId, signal });
+    if (server.revision() === 1) throw new Error("Asset not yet pinned");
+    return new Blob(["image bytes"], { type: "image/png" });
+  };
+  const objectURLs = document.defaultView!.URL;
+  const originalCreate = objectURLs.createObjectURL;
+  const originalRevoke = objectURLs.revokeObjectURL;
+  const revoked: string[] = [];
+  const loadedURL = "blob:https://grove.test/loaded-image";
+  objectURLs.createObjectURL = () => loadedURL;
+  objectURLs.revokeObjectURL = (url) => { revoked.push(url); };
+  const host = document.createElement("div");
+  const session = await createDocumentSession({
+    documentId: "d1", transport: server.transport, user: { id: "u1" }, element: host,
+  });
+  t.after(() => {
+    session.destroy();
+    if (originalCreate) objectURLs.createObjectURL = originalCreate;
+    else Reflect.deleteProperty(objectURLs, "createObjectURL");
+    if (originalRevoke) objectURLs.revokeObjectURL = originalRevoke;
+    else Reflect.deleteProperty(objectURLs, "revokeObjectURL");
+  });
+
+  session.editor.insertImage("uploaded-a", "Diagram");
+  assert.equal(host.querySelector("figure")?.textContent, "Diagram");
+  await session.flush();
+  assert.equal(host.querySelector("img")?.src, loadedURL);
+  assert.deepEqual(reads.map(({ documentId, assetId }) => ({ documentId, assetId })), [
+    { documentId: "d1", assetId: "uploaded-a" }, { documentId: "d1", assetId: "uploaded-a" },
+  ]);
+  assert.equal(reads[0].signal.aborted, true);
+
+  session.editor.removeSelectedImage();
+  assert.equal(host.querySelector("img"), null);
+  assert.equal(reads[1].signal.aborted, true);
+  assert.deepEqual(revoked, [loadedURL]);
 });
 
 test("session conflict triggers refetch-and-reset and drops pending intents", async () => {

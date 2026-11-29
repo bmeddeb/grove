@@ -136,6 +136,24 @@ const openapiSpec = `{
     } },
     "/v1/assets": { "post": { "summary": "Upload asset", "responses": { "201": { "description": "created" } } } },
     "/v1/assets/{id}": { "delete": { "summary": "Delete unreferenced asset", "responses": { "204": { "description": "deleted" }, "400": { "$ref": "#/components/responses/Error" } } } },
+    "/v1/documents/{id}/assets/{assetId}": { "get": {
+      "summary": "Read a raster image pinned to a document revision",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "assetId", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "responses": {
+        "200": { "description": "Image bytes", "content": {
+          "image/png": { "schema": { "type": "string", "format": "binary" } },
+          "image/jpeg": { "schema": { "type": "string", "format": "binary" } },
+          "image/gif": { "schema": { "type": "string", "format": "binary" } },
+          "image/webp": { "schema": { "type": "string", "format": "binary" } }
+        } },
+        "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" },
+        "404": { "$ref": "#/components/responses/Error" }
+      }
+    } },
     "/v1/documents/{id}/assets/{assetId}/reference": { "post": { "summary": "Reference asset in document", "responses": { "201": { "description": "ok" } } } }
   },
   "components": {
@@ -220,10 +238,10 @@ const openapiSpec = `{
       },
       "DocumentSnapshotV1": {
         "type": "object", "required": ["schema", "schemaVersion", "content"],
-        "description": "Grove document envelope. Version 2 supports tables. See core/document/schema_v1.json and core/document/schema_v2.json for structural constraints.",
+        "description": "Grove document envelope. Version 2 adds tables and version 3 adds images. See core/document/schema_v1.json through core/document/schema_v3.json for structural constraints.",
         "properties": {
           "schema": { "type": "string", "enum": ["grove.document"] },
-          "schemaVersion": { "type": "integer", "enum": [1, 2] },
+          "schemaVersion": { "type": "integer", "enum": [1, 2, 3] },
           "content": { "type": "object", "required": ["type"], "properties": {
             "type": { "type": "string", "enum": ["doc"] },
             "content": { "type": "array", "items": { "$ref": "#/components/schemas/DocumentNodeV1" } },
@@ -235,7 +253,7 @@ const openapiSpec = `{
       "DocumentNodeV1": {
         "type": "object", "required": ["type"],
         "properties": {
-          "type": { "type": "string", "enum": ["paragraph", "heading", "bulletList", "orderedList", "listItem", "table", "tableRow", "tableCell", "tableHeader", "text"] },
+          "type": { "type": "string", "enum": ["paragraph", "heading", "bulletList", "orderedList", "listItem", "table", "tableRow", "tableCell", "tableHeader", "image", "text"] },
           "content": { "type": "array", "items": { "$ref": "#/components/schemas/DocumentNodeV1" } },
           "attrs": { "type": "object" },
           "text": { "type": "string" },
@@ -270,7 +288,7 @@ const openapiSpec = `{
       "Command": {
         "type": "object", "required": ["type"],
         "properties": {
-          "type": { "type": "string", "enum": ["document.read", "document.insertText", "document.replaceText", "document.formatRange", "document.setLink", "document.removeLink", "document.setBlockType", "document.splitBlock", "document.mergeWithPrevious", "document.toggleList", "document.insertTable", "document.removeTable"] },
+          "type": { "type": "string", "enum": ["document.read", "document.insertText", "document.replaceText", "document.formatRange", "document.setLink", "document.removeLink", "document.setBlockType", "document.splitBlock", "document.mergeWithPrevious", "document.toggleList", "document.insertTable", "document.removeTable", "document.insertImage", "document.removeImage"] },
           "target": { "$ref": "#/components/schemas/DocumentTargetV1" },
           "text": { "type": "string", "default": "", "description": "Inserted or replacement text. Empty replacement text deletes the selected range." },
           "mark": { "type": "string" },
@@ -278,10 +296,12 @@ const openapiSpec = `{
           "href": { "type": "string", "description": "Link URL. Use HTTP, HTTPS, or mailto. Agent HTTP and HTTPS links require // after the scheme." },
           "blockType": { "type": "string" },
           "level": { "type": "integer" },
-          "newId": { "type": "string", "description": "Fresh ID for the trailing text block created by a split or the inserted table." },
+          "newId": { "type": "string", "description": "Fresh ID for the trailing text block created by a split or a newly inserted table or image." },
           "listType": { "type": "string" },
           "rows": { "type": "integer", "minimum": 1, "maximum": 64 },
-          "cols": { "type": "integer", "minimum": 1, "maximum": 32 }
+          "cols": { "type": "integer", "minimum": 1, "maximum": 32 },
+          "assetId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$", "description": "Identifier of an uploaded raster asset in the document's tenant." },
+          "alt": { "type": "string", "description": "Optional alternative text for the inserted image." }
         },
         "oneOf": [
           { "type": "object", "properties": { "type": { "enum": ["document.read"] } } },
@@ -294,8 +314,10 @@ const openapiSpec = `{
           { "type": "object", "required": ["target", "newId"], "properties": { "type": { "enum": ["document.splitBlock"] }, "target": { "allOf": [{ "$ref": "#/components/schemas/DocumentBlockTargetV1" }, { "type": "object", "properties": { "from": { "type": "integer", "minimum": 0 } } }] }, "newId": { "type": "string", "minLength": 1 } } },
           { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.mergeWithPrevious"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } },
           { "type": "object", "required": ["target", "listType"], "properties": { "type": { "enum": ["document.toggleList"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" }, "listType": { "enum": ["bulletList", "orderedList"] } } },
-          { "type": "object", "required": ["newId", "rows", "cols"], "properties": { "type": { "enum": ["document.insertTable"] }, "newId": { "type": "string", "minLength": 1 }, "target": { "description": "Insert after the target root text block or table. An omitted or empty node ID appends the table." } } },
-          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeTable"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } }
+          { "type": "object", "required": ["newId", "rows", "cols"], "properties": { "type": { "enum": ["document.insertTable"] }, "newId": { "type": "string", "minLength": 1 }, "target": { "description": "Insert after the target root text block, table, or image. An omitted or empty node ID appends the table." } } },
+          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeTable"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } },
+          { "type": "object", "required": ["newId", "assetId"], "properties": { "type": { "enum": ["document.insertImage"] }, "newId": { "type": "string", "minLength": 1 }, "target": { "description": "Insert after the target root text block, table, or image. An omitted or empty node ID appends the image." } } },
+          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeImage"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } }
         ]
       }
     }

@@ -137,6 +137,34 @@ test("accepts a Table snapshot and subsequent version 2 acknowledgements", () =>
   session.destroy();
 });
 
+test("accepts a version 3 image acknowledgement and sends a queued edit to the insertion anchor", (t) => {
+  const { session, sockets } = setup();
+  t.after(() => session.destroy());
+  const socket = sockets[0];
+  socket.snapshot(1, "A");
+  const image: Command = {
+    type: "document.insertImage", target: { nodeId: "p1", from: 0, to: 0 },
+    newId: "image-1", assetId: "asset-1", alt: "Cafe\u0301 \ud800 🍵 \udc00",
+  };
+  const imageKey = session.submit(image);
+  const edit = insert(1, "B");
+  const editKey = session.submit(edit);
+  const withImage = apply(doc("A"), image);
+  assert.equal(session.state.optimistic?.schemaVersion, 3);
+  assert.equal(textOf(session.state.optimistic), "AB");
+  assert.equal(withImage.content.content?.[1]?.attrs?.alt, "Cafe\u0301 \uFFFD 🍵 \uFFFD");
+  assert.deepEqual(socket.sent, [{ type: "submit", key: imageKey, baseRevision: 1, command: image }]);
+
+  socket.receive({ type: "ack", key: imageKey, revision: 2, snapshot: withImage });
+  assert.deepEqual(socket.sent[1], { type: "submit", key: editKey, baseRevision: 2, command: edit });
+  const confirmed = apply(withImage, edit);
+  socket.receive({ type: "ack", key: editKey, revision: 3, snapshot: confirmed });
+  assert.deepEqual(session.state.pending, []);
+  assert.equal(session.state.confirmed?.revision, 3);
+  assert.equal(textOf(session.state.confirmed?.snapshot ?? null), "AB");
+  assert.deepEqual(session.state.confirmed?.snapshot.content.content?.[1], withImage.content.content?.[1]);
+});
+
 test("reconnects, replays the frozen request, and never rolls back a newer snapshot", () => {
   const { session, sockets, tick } = setup();
   sockets[0].snapshot(1, "Hello");

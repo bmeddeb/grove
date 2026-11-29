@@ -5,7 +5,7 @@ import { SCHEMA_VERSION, validLinkHref } from "./document.js";
 
 export const groveSchema = new Schema({
   nodes: {
-    doc: { content: "(block | table)*", attrs: {
+    doc: { content: "(block | table | image)*", attrs: {
       metadata: { default: null },
       schemaVersion: { default: SCHEMA_VERSION },
     } },
@@ -45,6 +45,11 @@ export const groveSchema = new Schema({
     tableRow: { content: "(tableCell | tableHeader)+", toDOM: () => ["tr", 0] },
     tableCell: { content: "block+", isolating: true, toDOM: () => ["td", 0] },
     tableHeader: { content: "block+", isolating: true, toDOM: () => ["th", 0] },
+    image: {
+      atom: true,
+      attrs: { id: {}, assetId: {}, alt: { default: "" } },
+      toDOM: (n) => ["figure", { class: "grove-doc-image", "data-id": n.attrs.id }, n.attrs.alt || "Image unavailable"],
+    },
     text: { group: "inline" },
   },
   marks: {

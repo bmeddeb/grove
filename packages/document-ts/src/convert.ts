@@ -3,7 +3,7 @@
 // original Grove envelope.
 import { Node as PMNode } from "prosemirror-model";
 import { groveSchema } from "./schema.js";
-import { SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validStoredLinkHref, validate, type Envelope, type GNode, type Mark } from "./document.js";
+import { IMAGE_SCHEMA_VERSION, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validStoredLinkHref, validate, type Envelope, type GNode, type Mark } from "./document.js";
 
 export function toPM(env: Envelope): PMNode {
   validate(env);
@@ -20,6 +20,9 @@ function nodeToPM(n: GNode): PMNode {
   if (n.type === "bulletList") return groveSchema.node("bulletList", null, (n.content ?? []).map(nodeToPM));
   if (n.type === "orderedList")
     return groveSchema.node("orderedList", { start: n.attrs?.start ?? null }, (n.content ?? []).map(nodeToPM));
+  if (n.type === "image") return groveSchema.node("image", {
+    id: n.attrs?.id, assetId: n.attrs?.assetId, alt: n.attrs?.alt ?? "",
+  });
   if (n.type === "listItem" || n.type === "tableRow" || n.type === "tableCell" || n.type === "tableHeader")
     return groveSchema.node(n.type, null, (n.content ?? []).map(nodeToPM));
   const attrs =
@@ -27,11 +30,18 @@ function nodeToPM(n: GNode): PMNode {
   return groveSchema.node(n.type, attrs, (n.content ?? []).map(nodeToPM));
 }
 
+export function pmSchemaVersion(doc: PMNode): number {
+  const current = doc.attrs.schemaVersion;
+  let version = current === TABLE_SCHEMA_VERSION || current === IMAGE_SCHEMA_VERSION ? current : SCHEMA_VERSION;
+  doc.forEach((node) => {
+    if (node.type.name === "image") version = IMAGE_SCHEMA_VERSION;
+    else if (node.type.name === "table") version = Math.max(version, TABLE_SCHEMA_VERSION);
+  });
+  return version;
+}
+
 export function fromPM(doc: PMNode): Envelope {
-  const content = nodeFromPM(doc);
-  const schemaVersion = doc.attrs.schemaVersion === TABLE_SCHEMA_VERSION || content.content?.some((n) => n.type === "table")
-    ? TABLE_SCHEMA_VERSION : SCHEMA_VERSION;
-  const env: Envelope = { schema: SCHEMA_NAME, schemaVersion, content };
+  const env: Envelope = { schema: SCHEMA_NAME, schemaVersion: pmSchemaVersion(doc), content: nodeFromPM(doc) };
   if (doc.attrs.metadata != null) env.metadata = doc.attrs.metadata;
   return env;
 }
@@ -56,6 +66,10 @@ function nodeFromPM(n: PMNode): GNode {
   if (n.type.name === "paragraph" || n.type.name === "table") g.attrs = { id: n.attrs.id };
   else if (n.type.name === "heading") g.attrs = { id: n.attrs.id, level: n.attrs.level };
   else if (n.type.name === "orderedList" && n.attrs.start != null) g.attrs = { start: n.attrs.start };
+  else if (n.type.name === "image") {
+    const { id, assetId, alt } = n.attrs;
+    g.attrs = { id, assetId, ...(alt ? { alt } : {}) };
+  }
   if (n.childCount) {
     const kids: GNode[] = [];
     for (let i = 0; i < n.childCount; i++) kids.push(nodeFromPM(n.child(i)));

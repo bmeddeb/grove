@@ -81,6 +81,18 @@ func (s *Store) SubmitAgentCommandWithPolicy(docID, principal string, baseRev in
 	}
 	baseID, result, applyErr := applyAgentCommand(tx, head, baseRev, cmd)
 	var written *SubmitResult
+	if applyErr == nil {
+		written, audit.operationID, err = s.writeCommand(tx, commandWrite{
+			head: head, baseID: baseID, actor: principal, source: "agent", command: cmd, snapshot: result,
+		})
+		if err != nil {
+			var validation *document.Error
+			if !errors.As(err, &validation) {
+				return nil, err
+			}
+			applyErr = validation
+		}
+	}
 	if applyErr != nil {
 		var validation *document.Error
 		switch {
@@ -93,12 +105,6 @@ func (s *Store) SubmitAgentCommandWithPolicy(docID, principal string, baseRev in
 		}
 		audit.runStatus, audit.actionStatus = "failed", "failed"
 	} else {
-		written, audit.operationID, err = s.writeCommand(tx, commandWrite{
-			head: head, baseID: baseID, actor: principal, source: "agent", command: cmd, snapshot: result,
-		})
-		if err != nil {
-			return nil, err
-		}
 		audit.runStatus, audit.actionStatus = "completed", "accepted"
 		audit.result = agentActionResult{Revision: written.Revision, Hash: written.Hash}
 	}

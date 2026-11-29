@@ -11,6 +11,7 @@ const (
 	SchemaName         = "grove.document"
 	SchemaVersion      = 1
 	TableSchemaVersion = 2
+	ImageSchemaVersion = 3
 )
 
 // Supported block and inline node types.
@@ -214,13 +215,13 @@ func (e *Envelope) locateForList(id string) *blockLoc {
 	return walk(e.Content, nil, nil, -1)
 }
 
-// walkAddressableNodes visits table and text-block IDs in a validated tree.
+// walkAddressableNodes visits text-block, table, and image IDs in a validated tree.
 // Returning false from visit stops the walk.
 func walkAddressableNodes(n *Node, visit func(*Node) bool) bool {
 	if n == nil {
 		return true
 	}
-	if n.IsBlock() {
+	if n.IsBlock() || n.Type == TypeImage {
 		return visit(n)
 	}
 	if n.Type == TypeTable && !visit(n) {
