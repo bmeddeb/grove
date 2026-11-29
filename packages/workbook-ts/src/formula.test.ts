@@ -2,7 +2,7 @@
 // runner guards recorded fixtures; these guard the semantics directly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apply, newEnvelope, GroveError, type Envelope, type Cell } from "./workbook.js";
+import { apply, newEnvelope, normalizeString, GroveError, type Envelope, type Cell } from "./workbook.js";
 
 function evalFormula(formula: string): any {
   const out = apply(newEnvelope(), {
@@ -125,6 +125,10 @@ test("formula string and bool literals", () => {
     ["=FALSE(1)", "#NAME?"],
     ['=SUM("2",3)', 3],
     ['=COUNT("2",TRUE,3)', 1],
+    ['="Inf"+0', "#NUM!"],
+    ['="1e308"*10', "#NUM!"],
+    ['=-"Infinity"', "#NUM!"],
+    ['=SUM("NaN")', 0],
   ];
   for (const [f, want] of cases) assert.equal(evalFormula(f), want, f);
 });
@@ -145,6 +149,31 @@ test("formula literals survive structural shift", () => {
   const c2 = out.content.sheets[0].cells.find((c) => c.row === 1 && c.col === 2)!;
   assert.equal(c2.formula, "=TRUE");
   assert.equal(c2.value, true);
+});
+
+// GROVE-132: an unpaired surrogate in a string literal decodes to U+FFFD, matching
+// Go's encoding/json coercion; a valid surrogate pair (an astral character) is
+// preserved. normalizeString must coerce before NFC because JavaScript's JSON.parse
+// and String.prototype.normalize retain lone surrogates.
+test("formula string literal invalid surrogate", () => {
+  assert.equal(normalizeString("\ud800"), "\uFFFD");
+  assert.equal(normalizeString("\udc00"), "\uFFFD");
+  assert.equal(normalizeString("a\ud800b"), "a\uFFFDb");
+  assert.equal(normalizeString("\ud83d\ude00"), "\ud83d\ude00");
+  assert.equal(normalizeString("\uFFFD"), "\uFFFD");
+  const cases: Array<[string, string, string]> = [
+    [String.raw`{"type":"workbook.setCell","target":{"sheetId":"s1","row":0,"col":0},"value":"=\"\ud800\""}`, "\uFFFD", '="\uFFFD"'],
+    [String.raw`{"type":"workbook.setCell","target":{"sheetId":"s1","row":0,"col":0},"value":"=\"\udc00\""}`, "\uFFFD", '="\uFFFD"'],
+    [String.raw`{"type":"workbook.setCell","target":{"sheetId":"s1","row":0,"col":0},"value":"=\"a\ud800b\""}`, "a\uFFFDb", '="a\uFFFDb"'],
+    [String.raw`{"type":"workbook.setCell","target":{"sheetId":"s1","row":0,"col":0},"value":"=\"\ud83d\ude00\""}`, "\ud83d\ude00", '="\ud83d\ude00"'],
+  ];
+  for (const [wire, wantValue, wantFormula] of cases) {
+    const cmd = JSON.parse(wire);
+    const out = apply(newEnvelope(), cmd);
+    const c = out.content.sheets[0].cells[0];
+    assert.equal(c.value, wantValue, wire);
+    assert.equal(c.formula, wantFormula, wire);
+  }
 });
 
 // GROVE-97: range-valued and non-finite results stay within the scalar contract and

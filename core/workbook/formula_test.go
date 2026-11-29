@@ -1,6 +1,7 @@
 package workbook_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -171,6 +172,10 @@ func TestFormulaStringAndBoolLiterals(t *testing.T) {
 		{"=FALSE(1)", "#NAME?"},
 		{`=SUM("2",3)`, float64(3)},
 		{`=COUNT("2",TRUE,3)`, float64(1)},
+		{`="Inf"+0`, "#NUM!"},
+		{`="1e308"*10`, "#NUM!"},
+		{`=-"Infinity"`, "#NUM!"},
+		{`=SUM("NaN")`, float64(0)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.formula, func(t *testing.T) {
@@ -213,6 +218,37 @@ func TestFormulaLiteralsSurviveStructuralShift(t *testing.T) {
 		w := want[c.Col]
 		if c.Formula != w.formula || c.Value != w.value {
 			t.Fatalf("col %d: formula %q value %v, want %q / %v", c.Col, c.Formula, c.Value, w.formula, w.value)
+		}
+	}
+}
+
+// TestFormulaStringLiteralInvalidSurrogate checks that an unpaired surrogate in a
+// string literal decodes to U+FFFD (Go's encoding/json coercion), while a valid
+// surrogate pair (an astral character) is preserved. The TypeScript mirror coerces
+// unpaired surrogates in normalizeString so both cores store identical bytes.
+func TestFormulaStringLiteralInvalidSurrogate(t *testing.T) {
+	cases := []struct {
+		wire        string
+		wantValue   string
+		wantFormula string
+	}{
+		{`{"type":"workbook.setCell","target":{"sheetId":"s1","row":0,"col":0},"value":"=\"\ud800\""}`, "\uFFFD", "=\"\uFFFD\""},
+		{`{"type":"workbook.setCell","target":{"sheetId":"s1","row":0,"col":0},"value":"=\"\udc00\""}`, "\uFFFD", "=\"\uFFFD\""},
+		{`{"type":"workbook.setCell","target":{"sheetId":"s1","row":0,"col":0},"value":"=\"a\ud800b\""}`, "a\uFFFDb", "=\"a\uFFFDb\""},
+		{`{"type":"workbook.setCell","target":{"sheetId":"s1","row":0,"col":0},"value":"=\"\ud83d\ude00\""}`, "\U0001F600", "=\"\U0001F600\""},
+	}
+	for _, tc := range cases {
+		var cmd workbook.Command
+		if err := json.Unmarshal([]byte(tc.wire), &cmd); err != nil {
+			t.Fatalf("decode %s: %v", tc.wire, err)
+		}
+		out, err := workbook.Apply(workbook.NewEnvelope(), cmd)
+		if err != nil {
+			t.Fatalf("apply %s: %v", tc.wire, err)
+		}
+		c := out.Content.Sheets[0].Cells[0]
+		if c.Value != tc.wantValue || c.Formula != tc.wantFormula {
+			t.Fatalf("%s: value %q formula %q, want %q / %q", tc.wire, c.Value, c.Formula, tc.wantValue, tc.wantFormula)
 		}
 	}
 }

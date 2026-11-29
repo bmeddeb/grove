@@ -7215,6 +7215,328 @@
         },
         "hash": "875ddc5fed613b6fb9ab888a45793b131402ddab474efccb370f5a717d925746"
       }
+    },
+    {
+      "name": "formula numeric text overflow is num error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"1e308\"*10"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "#NUM!",
+                    "formula": "=\"1e308\"*10"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "d59427e3136dfd27a166d0b570acb5a105b5f4352698354dedc0e78c08db0c95"
+      }
+    },
+    {
+      "name": "formula infinity text is num error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"Inf\"+0"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "#NUM!",
+                    "formula": "=\"Inf\"+0"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "05525de8fcfbdd27567c8ec045484f6569a366d3bc885326c5f525c456e39861"
+      }
+    },
+    {
+      "name": "formula negated infinity text is num error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=-\"Infinity\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "#NUM!",
+                    "formula": "=-\"Infinity\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "20e5ddad71bc61da4790f9eca5c885d5a772c624cda679e38cb3bffe22e930d5"
+      }
+    },
+    {
+      "name": "formula NaN text ignored by SUM",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=SUM(\"NaN\")"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 0,
+                    "formula": "=SUM(\"NaN\")"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "4285ebdedc63f21982c2c5deb5ed57e7b1a88e0e842b23791cc2fc03918910e4"
+      }
+    },
+    {
+      "name": "formula string literal lone high surrogate",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"\ud800\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "�",
+                    "formula": "=\"�\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "22de57e9ceac7023a24128f87f8a33f7b5ea734aebd49d971a359fb14dcf4819"
+      }
+    },
+    {
+      "name": "formula string literal lone low surrogate",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"\udc00\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "�",
+                    "formula": "=\"�\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "22de57e9ceac7023a24128f87f8a33f7b5ea734aebd49d971a359fb14dcf4819"
+      }
+    },
+    {
+      "name": "formula string literal astral pair preserved",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": null
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "=\"\ud83d\ude00\""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "😀",
+                    "formula": "=\"😀\""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "b271f95a560e969c08867ff70acbdf035600025862dd7496a243937334896be8"
+      }
     }
   ]
 }

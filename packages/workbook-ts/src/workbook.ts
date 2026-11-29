@@ -78,7 +78,13 @@ export const MAX_COORDINATE = Number.MAX_SAFE_INTEGER;
 
 const validCoord = (v: number): boolean => Number.isSafeInteger(v) && v >= 0 && v <= MAX_COORDINATE;
 
-export const normalizeString = (s: string) => s.normalize("NFC");
+// Go's encoding/json decoder and norm.NFC replace invalid UTF-8 (an unpaired
+// surrogate) with U+FFFD, while JavaScript's JSON.parse and String.prototype.normalize
+// retain it. Coerce unpaired surrogates before NFC so the TS stored model and canonical
+// snapshot match the Go core byte-for-byte; valid surrogate pairs (astral characters)
+// are preserved (GROVE-132).
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+export const normalizeString = (s: string) => s.replace(LONE_SURROGATE, "\uFFFD").normalize("NFC");
 
 // ---- canonical JSON (RFC 8785 subset) + hash ----
 // Number formatting uses String(n), which is the ES Number::toString algorithm the

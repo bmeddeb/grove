@@ -144,6 +144,23 @@ test("renders a grid into the DOM", () => {
   assert.equal(el.querySelector(".grove-grid"), null);
 });
 
+// GROVE-132: #NUM! (a non-finite result, e.g. overflow from numeric-text literal
+// coercion) is an error token and must carry the error style on initial render and
+// after a live edit, like the other five error tokens.
+test("GROVE-132: #NUM! cells render with the error style", () => {
+  const { grid, el } = domGrid([{ row: 0, col: 0, value: "#NUM!", formula: '="Inf"+0' }]);
+  const a1 = el.querySelector('td[data-row="0"][data-col="0"]')!;
+  assert.equal(a1.textContent, "#NUM!");
+  assert.ok(a1.classList.contains("error"));
+  grid.setActive(0, 1);
+  grid.beginEdit('="1e308"*10');
+  grid.commitEdit(false);
+  const b1 = el.querySelector('td[data-row="0"][data-col="1"]')!;
+  assert.equal(b1.textContent, "#NUM!");
+  assert.ok(b1.classList.contains("error"));
+  grid.destroy();
+});
+
 test("keyboard navigation moves the active cell", () => {
   const wb = newEnvelope();
   const el = document.createElement("div");

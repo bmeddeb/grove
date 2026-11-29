@@ -94,7 +94,7 @@ export function displayValue(cell: Cell | null | undefined): string {
   return String(v);
 }
 
-const isErrorToken = (s: string) => /^#(DIV\/0!|CYCLE!|REF!|VALUE!|NAME\?)$/.test(s);
+const isErrorToken = (s: string) => /^#(DIV\/0!|CYCLE!|REF!|VALUE!|NAME\?|NUM!)$/.test(s);
 
 // parseEditInput converts raw editor text into a cell value: a "=" prefix stays a
 // formula string, numeric text becomes a number, TRUE/FALSE become booleans, empty
