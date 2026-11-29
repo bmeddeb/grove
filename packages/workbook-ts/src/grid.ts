@@ -132,7 +132,12 @@ export class GroveGrid {
   private menuCleanup?: () => void;
   private actionError?: HTMLElement;
   private addBtn?: HTMLElement;
-  private renaming: { sheetId: string; text: string } | null = null;
+  private renaming: { sheetId: string; text: string; initial: string } | null = null;
+  // pendingRestore remembers the selection and content hash from just before an
+  // optimistic structural edit. If a later authoritative snapshot rolls back to
+  // that hash (rejection + discard), the speculative selection is restored so the
+  // cursor and presence never linger at a speculative address (GROVE-130).
+  private pendingRestore: { hash: string; sheetId: string; active: CellPos; anchor: CellPos; focus: CellPos } | null = null;
 
   constructor(opts: GroveGridOptions) {
     // Adopt the host snapshot as authoritative: normalize for canonical form but
@@ -198,6 +203,7 @@ export class GroveGrid {
     if (!extend) this.anchor = { row, col };
     this.editing = null;
     this.blockedDraft = null;
+    this.pendingRestore = null;
     this.notifySelection();
     this.render();
   }
@@ -208,12 +214,14 @@ export class GroveGrid {
 
   setSheet(id: string): void {
     if (!findSheet(this.env, id)) return;
+    this.hideContextMenu();
     this.sheetId = id;
     this.active = { row: 0, col: 0 };
     this.anchor = { row: 0, col: 0 };
     this.focus = { row: 0, col: 0 };
     this.editing = null;
     this.blockedDraft = null;
+    this.pendingRestore = null;
     this.notifySelection();
     this.render();
   }
@@ -323,12 +331,40 @@ export class GroveGrid {
       axis === "row"
         ? { type, target: { sheetId: this.sheetId, row: at, count } }
         : { type, target: { sheetId: this.sheetId, col: at, count } };
+    // Remember the pre-edit selection and hash so a rejected optimistic edit that
+    // is later discarded can restore the confirmed address (GROVE-130).
+    const prev = {
+      hash: contentHash(this.env),
+      sheetId: this.sheetId,
+      active: { ...this.active },
+      anchor: { ...this.anchor },
+      focus: { ...this.focus },
+    };
     this.apply(cmd);
-    this.editing = null;
-    this.editError = null;
+    this.shiftDraft(axis, at, count, insert);
     this.shiftPositions(axis, at, count, insert);
+    this.pendingRestore = prev;
     this.notifySelection();
     this.render();
+  }
+
+  // shiftDraft keeps an open inline draft on its content across a structural edit:
+  // its address moves with the band, and a draft whose own row/column is deleted is
+  // surfaced as an explicit conflict rather than silently dropped (GROVE-128).
+  private shiftDraft(axis: "row" | "col", at: number, count: number, insert: boolean): void {
+    this.editError = null;
+    const ed = this.editing;
+    if (!ed) return;
+    const v = ed[axis];
+    if (insert) {
+      if (v >= at) ed[axis] = Math.min(MAX_COORDINATE, v + count);
+    } else if (v >= at && v < at + count) {
+      this.draftConflict = { sheetId: this.sheetId, row: ed.row, col: ed.col, text: ed.text, reason: "cell_changed" };
+      this.blockedDraft = "inline";
+      this.editing = null;
+    } else if (v >= at + count) {
+      ed[axis] = v - count;
+    }
   }
 
   // shiftPositions keeps the cursor and selection on the same logical content after
@@ -372,11 +408,17 @@ export class GroveGrid {
     this.apply({ type: "workbook.renameSheet", target: { sheetId: id }, name });
   }
 
+  // nextSheetId mints a collision-resistant id that is never reused. A first-free
+  // sequential id could hand a replacement sheet the id of a just-removed sheet,
+  // letting a peer's stale draft land in the wrong sheet (GROVE-126). Random tokens
+  // plus an existence check keep ids stable and unique; names stay independent.
   private nextSheetId(): string {
     const ids = new Set(this.env.content.sheets.map((s) => s.id));
-    let n = 1;
-    while (ids.has(`s${n}`)) n++;
-    return `s${n}`;
+    let id: string;
+    do {
+      id = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    } while (ids.has(id));
+    return id;
   }
 
   private nextSheetName(): string {
@@ -404,6 +446,27 @@ export class GroveGrid {
   // mounted inputs. A draft whose target changed must be explicitly abandoned
   // before the same editor can submit against the updated value.
   adoptSnapshot(env: Envelope): void {
+    // An authoritative update invalidates any open structural menu: its captured
+    // sheet/address may no longer be valid (GROVE-125).
+    this.hideContextMenu();
+    const incoming = structuredClone(env);
+    normalize(incoming);
+    // Reconcile a rolled-back optimistic structural edit: if the adopted snapshot
+    // matches the pre-edit hash, restore the confirmed selection and republish
+    // presence. Any other update (or intentional navigation) clears the pending
+    // restore (GROVE-130).
+    if (this.pendingRestore && contentHash(incoming) === this.pendingRestore.hash) {
+      const p = this.pendingRestore;
+      if (findSheet(incoming, p.sheetId)) {
+        this.sheetId = p.sheetId;
+        this.active = { ...p.active };
+        this.anchor = { ...p.anchor };
+        this.focus = { ...p.focus };
+        this.notifySelection();
+      }
+    }
+    this.pendingRestore = null;
+
     const bar = this.formulaBar;
     const inline = this.editing;
     const { row, col } = inline ?? this.active;
@@ -412,8 +475,7 @@ export class GroveGrid {
       (bar.ownerDocument.activeElement === bar && bar.value !== cellText(before)));
     const text = inline?.text ?? (formulaDraft ? bar.value : undefined);
 
-    this.env = structuredClone(env);
-    normalize(this.env);
+    this.env = incoming;
     const sheet = findSheet(this.env, this.sheetId);
     if (text !== undefined && (!sheet || !sameEditValue(before, this.cellAt(row, col)))) {
       this.draftConflict = { sheetId: this.sheetId, row, col, text, reason: sheet ? "cell_changed" : "sheet_removed" };
@@ -448,6 +510,7 @@ export class GroveGrid {
   // The incoming envelope is authoritative: keep its confirmed values and hash
   // rather than recomputing formulas locally (GROVE-109).
   reset(env: Envelope): void {
+    this.hideContextMenu();
     this.env = structuredClone(env);
     normalize(this.env);
     if (!findSheet(this.env, this.sheetId)) this.sheetId = this.env.content.sheets[0]?.id ?? "s1";
@@ -458,6 +521,7 @@ export class GroveGrid {
     this.editError = null;
     this.draftConflict = null;
     this.blockedDraft = null;
+    this.pendingRestore = null;
     this.notifySelection();
     this.render();
   }
@@ -570,14 +634,18 @@ export class GroveGrid {
       add.className = "grove-grid-tab-add";
       add.textContent = "+";
       add.setAttribute("aria-label", "Add sheet");
-      add.addEventListener("click", (e) => {
-        e.stopPropagation();
+      const addSheet = () => {
         try {
           this.addSheet();
         } catch (err) {
           this.showActionError((err as Error).message);
         }
+      };
+      add.addEventListener("click", (e) => {
+        e.stopPropagation();
+        addSheet();
       });
+      this.activateOnKey(add, addSheet);
       this.addBtn = add;
     }
     if (this.addBtn.parentNode !== tabs) tabs.appendChild(this.addBtn);
@@ -590,6 +658,8 @@ export class GroveGrid {
         const tab = doc.createElement("div");
         tab.className = "grove-grid-tab";
         tab.dataset.sheetId = s.id;
+        tab.setAttribute("role", "tab");
+        tab.tabIndex = 0;
         tab.addEventListener("mousedown", (e) => {
           if ((e.target as HTMLElement).closest(".grove-grid-tab-close")) return;
           this.setSheet(s.id);
@@ -599,6 +669,19 @@ export class GroveGrid {
           this.setSheet(s.id);
           this.startRename(s.id);
         });
+        tab.addEventListener("keydown", (e) => {
+          if ((e.target as HTMLElement).closest(".grove-grid-tab-rename")) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            this.setSheet(s.id);
+          } else if (e.key === "F2") {
+            e.preventDefault();
+            e.stopPropagation();
+            this.setSheet(s.id);
+            this.startRename(s.id);
+          }
+        });
         const label = doc.createElement("span");
         label.className = "grove-grid-tab-label";
         tab.appendChild(label);
@@ -606,14 +689,18 @@ export class GroveGrid {
         close.type = "button";
         close.className = "grove-grid-tab-close";
         close.textContent = "×";
-        close.addEventListener("click", (e) => {
-          e.stopPropagation();
+        const removeSheet = () => {
           try {
             this.removeSheet(s.id);
           } catch (err) {
             this.showActionError((err as Error).message);
           }
+        };
+        close.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeSheet();
         });
+        this.activateOnKey(close, removeSheet);
         tab.appendChild(close);
         tabs.insertBefore(tab, this.addBtn);
       }
@@ -625,6 +712,7 @@ export class GroveGrid {
       const tab = current[i];
       if (!tab) continue;
       tab.classList.toggle("active", s.id === this.sheetId);
+      tab.setAttribute("aria-selected", String(s.id === this.sheetId));
       const close = tab.querySelector<HTMLButtonElement>(".grove-grid-tab-close");
       if (close) {
         close.disabled = onlyOne;
@@ -676,7 +764,7 @@ export class GroveGrid {
   private startRename(sheetId: string): void {
     const s = findSheet(this.env, sheetId);
     if (!s) return;
-    this.renaming = { sheetId, text: s.name };
+    this.renaming = { sheetId, text: s.name, initial: s.name };
     this.refreshTabs();
     const input = this.tabs?.querySelector<HTMLInputElement>(".grove-grid-tab-rename");
     if (input) {
@@ -687,18 +775,31 @@ export class GroveGrid {
 
   private commitRename(): void {
     if (!this.renaming) return;
-    const { sheetId } = this.renaming;
+    const { sheetId, initial } = this.renaming;
     const input = this.tabs?.querySelector<HTMLInputElement>(".grove-grid-tab-rename");
     const name = (input?.value ?? this.renaming.text).trim();
-    this.renaming = null;
     const s = findSheet(this.env, sheetId);
-    if (name && s && name !== s.name) {
-      try {
-        this.renameSheet(sheetId, name);
-      } catch (err) {
-        this.showActionError((err as Error).message);
-      }
+    // An untouched field (or one reverted to its opening value) submits nothing, so
+    // confirming it can never undo a peer's rename of the same sheet (GROVE-129).
+    if (!name || name === initial || !s) {
+      this.renaming = null;
+      this.render();
+      return;
     }
+    // The authoritative name changed while this draft was open: surface a conflict
+    // and keep the draft rather than overwriting the peer's change.
+    if (s.name !== initial) {
+      this.showActionError(`This sheet was renamed to "${s.name}" by another editor. Press Escape to discard, then rename again.`);
+      return;
+    }
+    try {
+      this.renameSheet(sheetId, name);
+    } catch (err) {
+      // Rejection keeps the draft and the explanation visible; do not render them away.
+      this.showActionError((err as Error).message);
+      return;
+    }
+    this.renaming = null;
     this.render();
   }
 
@@ -732,6 +833,9 @@ export class GroveGrid {
     this.hideContextMenu();
     if (!this.root) return;
     const doc = this.root.ownerDocument;
+    // Capture the sheet the menu was opened against; an action must not submit if
+    // that context went stale before it was chosen (GROVE-125).
+    const menuSheetId = this.sheetId;
     const menu = doc.createElement("div");
     menu.className = "grove-grid-menu";
     menu.setAttribute("role", "menu");
@@ -743,19 +847,26 @@ export class GroveGrid {
       btn.className = "grove-grid-menu-item";
       btn.setAttribute("role", "menuitem");
       btn.textContent = it.label;
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
+      const activate = () => {
         this.hideContextMenu();
+        if (this.sheetId !== menuSheetId || !findSheet(this.env, menuSheetId)) return;
         try {
           it.run();
         } catch (err) {
           this.showActionError((err as Error).message);
         }
+      };
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        activate();
       });
+      this.activateOnKey(btn, activate);
       menu.appendChild(btn);
     }
     this.root.appendChild(menu);
     this.menu = menu;
+    this.clampMenuToViewport(menu, x, y, items.length);
+    menu.querySelector<HTMLButtonElement>(".grove-grid-menu-item")?.focus();
     const onDown = (e: Event) => {
       if (!menu.contains(e.target as Node)) this.hideContextMenu();
     };
@@ -773,11 +884,42 @@ export class GroveGrid {
     };
   }
 
+  // clampMenuToViewport keeps the fixed-position menu inside the usable viewport so
+  // every action stays reachable near an edge; it cannot be scrolled into view
+  // otherwise (GROVE-131). Measurements fall back to estimates when the host reports
+  // zero size (e.g. jsdom).
+  private clampMenuToViewport(menu: HTMLElement, x: number, y: number, itemCount: number): void {
+    const win = menu.ownerDocument.defaultView;
+    const vw = win?.innerWidth ?? 0;
+    const vh = win?.innerHeight ?? 0;
+    const mw = menu.offsetWidth || 168;
+    const mh = menu.offsetHeight || itemCount * 30 + 8;
+    const left = vw > 0 ? Math.max(0, Math.min(x, vw - mw)) : x;
+    const top = vh > 0 ? Math.max(0, Math.min(y, vh - mh)) : y;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
+  // activateOnKey wires Enter/Space activation on a control. jsdom does not
+  // synthesize a click from these keys, so explicit handling keeps keyboard
+  // activation working and testable (GROVE-127).
+  private activateOnKey(el: HTMLElement, action: () => void): void {
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        action();
+      }
+    });
+  }
+
   private hideContextMenu(): void {
+    const had = !!this.menu;
     this.menu?.remove();
     this.menu = undefined;
     this.menuCleanup?.();
     this.menuCleanup = undefined;
+    if (had && this.root) this.root.focus();
   }
 
   private showActionError(message: string): void {
@@ -853,7 +995,7 @@ export class GroveGrid {
       });
       th.addEventListener("contextmenu", (e) => {
         e.preventDefault();
-        this.setActive(this.active.row, c);
+        if (!this.editing) this.setActive(this.active.row, c);
         this.openStructureMenu("col", this.active.row, c, e.clientX, e.clientY);
       });
       headRow.appendChild(th);
@@ -875,7 +1017,7 @@ export class GroveGrid {
       });
       rh.addEventListener("contextmenu", (e) => {
         e.preventDefault();
-        this.setActive(r, this.active.col);
+        if (!this.editing) this.setActive(r, this.active.col);
         this.openStructureMenu("row", r, this.active.col, e.clientX, e.clientY);
       });
       tr.appendChild(rh);
@@ -902,6 +1044,9 @@ export class GroveGrid {
           // restart the edit from the stored value (GROVE-105).
           input.addEventListener("mousedown", (e) => e.stopPropagation());
           input.addEventListener("dblclick", (e) => e.stopPropagation());
+          // Right-clicking the editor keeps the native text menu and the draft: do
+          // not let the cell handler intercept it (GROVE-128).
+          input.addEventListener("contextmenu", (e) => e.stopPropagation());
           input.addEventListener("keydown", (e) => {
             if (e.key === "Enter") {
               this.commitEdit(true);
@@ -945,7 +1090,7 @@ export class GroveGrid {
         });
         td.addEventListener("contextmenu", (e) => {
           e.preventDefault();
-          this.setActive(r, c);
+          if (!this.editing) this.setActive(r, c);
           this.openStructureMenu("cell", r, c, e.clientX, e.clientY);
         });
         td.addEventListener("dblclick", () => {
@@ -961,6 +1106,10 @@ export class GroveGrid {
 
   private onKeyDown(e: KeyboardEvent): void {
     if (this.editing) return; // the editor input handles its own keys
+    // Navigation and destructive shortcuts belong to the cell surface only. A key
+    // aimed at a tab, menu item, or button must activate that control, never the
+    // underlying cells (GROVE-127).
+    if (e.target !== this.root) return;
     const extend = e.shiftKey;
     switch (e.key) {
       case "ArrowUp":

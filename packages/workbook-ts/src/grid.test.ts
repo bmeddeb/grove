@@ -437,23 +437,22 @@ test("insertCols and deleteCols issue column-band commands", () => {
 test("addSheet generates unique ids/names and activates the new sheet", () => {
   const { grid, cmds } = gridWith();
   const id = grid.addSheet();
-  assert.equal(id, "s2");
   assert.equal(cmds[0].type, "workbook.addSheet");
-  assert.equal(cmds[0].newId, "s2");
+  assert.equal(cmds[0].newId, id);
   assert.equal(cmds[0].name, "Sheet2");
-  assert.equal(grid.sheetId, "s2");
+  assert.equal(grid.sheetId, id);
   assert.equal(grid.getSheet().name, "Sheet2");
   const id2 = grid.addSheet();
-  assert.equal(id2, "s3");
+  assert.notEqual(id2, id); // ids are unique, not a reusable sequence
   assert.equal(grid.getEnvelope().content.sheets.length, 3);
 });
 
 test("removeSheet switches the active sheet and guards the last one", () => {
   const { grid, cmds } = gridWith();
-  grid.addSheet(); // s2 active
-  grid.removeSheet("s2");
+  const id = grid.addSheet();
+  grid.removeSheet(id);
   assert.equal(cmds[cmds.length - 1].type, "workbook.removeSheet");
-  assert.deepEqual(cmds[cmds.length - 1].target, { sheetId: "s2" });
+  assert.deepEqual(cmds[cmds.length - 1].target, { sheetId: id });
   assert.equal(grid.sheetId, "s1");
   assert.equal(grid.getEnvelope().content.sheets.length, 1);
   assert.throws(() => grid.removeSheet("s1"), /cannot remove the last sheet/);
@@ -500,8 +499,7 @@ test("tab add button creates and activates a sheet", () => {
   const { grid, cmds, el } = domGrid();
   click(el.querySelector<HTMLButtonElement>(".grove-grid-tab-add")!);
   assert.equal(cmds[0].type, "workbook.addSheet");
-  assert.equal(cmds[0].newId, "s2");
-  assert.equal(grid.sheetId, "s2");
+  assert.equal(grid.sheetId, cmds[0].newId);
   assert.equal(el.querySelectorAll(".grove-grid-tab").length, 2);
   grid.destroy();
 });
@@ -510,7 +508,7 @@ test("tab close removes a sheet and is disabled on the last one", () => {
   const { grid, cmds, el } = domGrid();
   assert.equal(el.querySelector<HTMLButtonElement>(".grove-grid-tab-close")!.disabled, true);
   click(el.querySelector<HTMLButtonElement>(".grove-grid-tab-add")!);
-  assert.equal(grid.sheetId, "s2");
+  assert.equal(grid.sheetId, cmds[0].newId);
   const closes = el.querySelectorAll<HTMLButtonElement>(".grove-grid-tab-close");
   assert.equal(closes.length, 2);
   assert.equal(closes[1].disabled, false);
@@ -535,5 +533,242 @@ test("double-clicking a tab renames the sheet inline", () => {
   assert.equal(grid.getSheet().name, "Data");
   assert.equal(el.querySelector(".grove-grid-tab-rename"), null);
   assert.equal(el.querySelector(".grove-grid-tab-label")!.textContent, "Data");
+  grid.destroy();
+});
+
+// ---- GROVE-125..131: review remediation regressions ----
+
+// GROVE-125: an open menu invalidated by an authoritative update must not submit a
+// structural command against a stale sheet.
+test("GROVE-125: a stale menu cannot delete data on the wrong sheet", () => {
+  const { grid, cmds, el } = domGrid([{ row: 0, col: 0, value: "keep" }]);
+  const id2 = grid.addSheet();
+  grid.setSheet(id2);
+  const rh = el.querySelector<HTMLElement>('th.grove-grid-rowhead[data-row="0"]')!;
+  rh.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  const del = Array.from(el.querySelectorAll<HTMLButtonElement>(".grove-grid-menu-item"))
+    .find((b) => b.textContent === "Delete row")!;
+  // A remote snapshot removes Sheet2; the grid falls back to Sheet1.
+  const removed = structuredClone(grid.getEnvelope());
+  removed.content.sheets = removed.content.sheets.filter((s) => s.id !== id2);
+  grid.adoptSnapshot(removed);
+  assert.equal(grid.sheetId, "s1");
+  assert.equal(el.querySelector(".grove-grid-menu"), null); // menu invalidated
+  const before = cmds.length;
+  click(del); // the detached, stale item
+  assert.equal(cmds.length, before); // nothing submitted
+  assert.equal(grid.cellAt(0, 0)?.value, "keep"); // Sheet1's row intact
+  grid.destroy();
+});
+
+// GROVE-126: new sheet ids are never reused, so a replacement cannot inherit a
+// removed sheet's id.
+test("GROVE-126: new sheet ids are never reused after removal", () => {
+  const { grid } = gridWith();
+  const id2 = grid.addSheet();
+  grid.removeSheet(id2);
+  const id3 = grid.addSheet();
+  assert.notEqual(id3, id2);
+  const ids = grid.getEnvelope().content.sheets.map((s) => s.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+// GROVE-126: a client that skipped the removal revision detects its sheet is gone
+// and blocks the draft instead of writing it into the replacement.
+test("GROVE-126: a draft against a removed sheet is blocked, not redirected", () => {
+  const { grid } = domGrid();
+  const id2 = grid.addSheet();
+  grid.setSheet(id2);
+  grid.setActive(0, 0);
+  grid.beginEdit("stale");
+  assert.ok(grid.editing);
+  const head = structuredClone(grid.getEnvelope());
+  head.content.sheets = head.content.sheets.filter((s) => s.id !== id2);
+  head.content.sheets.push({ id: "replacement", name: "Sheet2", cells: [] });
+  grid.adoptSnapshot(head);
+  const conflict = grid.getDraftConflict();
+  assert.ok(conflict);
+  assert.equal(conflict!.reason, "sheet_removed");
+  assert.equal(conflict!.text, "stale");
+  assert.notEqual(grid.sheetId, id2);
+  grid.destroy();
+});
+
+// GROVE-127: keys aimed at a menu control activate it, never the underlying cells.
+test("GROVE-127: menu keys activate the control, not the cells", () => {
+  const { grid, cmds, el } = domGrid([{ row: 0, col: 0, value: "keep" }]);
+  grid.setActive(0, 0);
+  const td = el.querySelector<HTMLElement>('td[data-row="0"][data-col="0"]')!;
+  td.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+  const item = el.querySelector<HTMLButtonElement>(".grove-grid-menu-item")!;
+  item.focus();
+  item.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+  assert.equal(grid.cellAt(0, 0)?.value, "keep"); // Delete did not clear the cell
+  assert.equal(cmds.length, 0);
+  item.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds[0].type, "workbook.insertRows"); // Enter activated the item
+  grid.destroy();
+});
+
+// GROVE-127: sheet tabs are keyboard focusable and activatable.
+test("GROVE-127: sheet tabs are keyboard focusable and activatable", () => {
+  const { grid, el } = domGrid();
+  const id2 = grid.addSheet();
+  grid.setSheet("s1");
+  const tab = el.querySelector<HTMLElement>(`.grove-grid-tab[data-sheet-id="${id2}"]`)!;
+  assert.equal(tab.getAttribute("role"), "tab");
+  assert.equal(tab.tabIndex, 0);
+  tab.focus();
+  tab.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(grid.sheetId, id2);
+  grid.destroy();
+});
+
+// GROVE-128: right-clicking the editor keeps the draft and the native text menu.
+test("GROVE-128: right-clicking the editor keeps the draft and native menu", () => {
+  const { grid, el } = domGrid([{ row: 0, col: 0, value: "draft" }]);
+  grid.setActive(0, 0);
+  grid.beginEdit();
+  const input = el.querySelector<HTMLInputElement>("input.grove-grid-editor")!;
+  input.value = "draft2";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  input.dispatchEvent(ev);
+  assert.ok(grid.editing);
+  assert.equal(grid.editing!.text, "draft2");
+  assert.equal(ev.defaultPrevented, false); // native text menu preserved
+  assert.equal(el.querySelector(".grove-grid-menu"), null); // no workbook menu
+  grid.destroy();
+});
+
+// GROVE-128: opening and dismissing a header menu preserves the active draft.
+test("GROVE-128: opening and dismissing a header menu preserves the draft", () => {
+  const { grid, cmds, el } = domGrid([{ row: 0, col: 0, value: "draft" }]);
+  grid.setActive(0, 0);
+  grid.beginEdit();
+  const input = el.querySelector<HTMLInputElement>("input.grove-grid-editor")!;
+  input.value = "draft2";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const rh = el.querySelector<HTMLElement>('th.grove-grid-rowhead[data-row="0"]')!;
+  rh.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  assert.ok(grid.editing);
+  assert.equal(grid.editing!.text, "draft2");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal(el.querySelector(".grove-grid-menu"), null);
+  assert.ok(grid.editing); // draft survived the dismiss
+  assert.equal(cmds.length, 0);
+  grid.destroy();
+});
+
+// GROVE-128: a structural edit shifts an open draft with its content and explicitly
+// conflicts a draft whose band is deleted.
+test("GROVE-128: a structural edit shifts an open draft and conflicts a deleted one", () => {
+  const { grid } = domGrid([{ row: 1, col: 0, value: "x" }]);
+  grid.setActive(1, 0);
+  grid.beginEdit("draft");
+  grid.insertRows(0);
+  assert.ok(grid.editing);
+  assert.equal(grid.editing!.row, 2); // moved with the content
+  assert.equal(grid.editing!.text, "draft");
+  grid.deleteRows(2);
+  assert.equal(grid.editing, null);
+  const conflict = grid.getDraftConflict();
+  assert.ok(conflict);
+  assert.equal(conflict!.text, "draft");
+  grid.destroy();
+});
+
+// GROVE-129: confirming an untouched rename field never undoes a peer's change.
+test("GROVE-129: confirming an untouched rename does not undo a peer change", () => {
+  const { grid, cmds, el } = domGrid();
+  const tab = el.querySelector<HTMLElement>('.grove-grid-tab[data-sheet-id="s1"]')!;
+  tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  const input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+  const peer = structuredClone(grid.getEnvelope());
+  peer.content.sheets[0].name = "PeerName";
+  grid.adoptSnapshot(peer);
+  input.dispatchEvent(new Event("blur", { bubbles: true }));
+  assert.equal(cmds.length, 0); // nothing submitted
+  assert.equal(grid.getSheet().name, "PeerName"); // peer change preserved
+  grid.destroy();
+});
+
+// GROVE-129: a rejected rename keeps the draft and the explanation visible.
+test("GROVE-129: a rejected rename keeps the draft and the error visible", () => {
+  const wb = newEnvelope();
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  let grid: GroveGrid;
+  grid = createGroveGrid({
+    workbook: wb,
+    element: el,
+    submitCommand: (cmd) => {
+      if (cmd.type === "workbook.renameSheet") throw new Error("rename rejected");
+      return apply(grid.getEnvelope(), cmd);
+    },
+  });
+  const tab = el.querySelector<HTMLElement>('.grove-grid-tab[data-sheet-id="s1"]')!;
+  tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  const input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+  input.value = "New";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.ok(el.querySelector(".grove-grid-tab-rename")); // draft kept
+  assert.ok(el.querySelector(".grove-grid-actionerror")); // error visible
+  assert.equal(grid.getSheet().name, "Sheet1"); // unchanged
+  grid.destroy();
+});
+
+// GROVE-130: a discarded optimistic structural edit restores the confirmed selection
+// and republishes presence.
+test("GROVE-130: a discarded structural edit restores the confirmed selection", () => {
+  const wb = newEnvelope();
+  wb.content.sheets[0].cells = [
+    { row: 0, col: 0, value: "a" },
+    { row: 1, col: 0, value: "b" },
+  ];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const seen: { row: number; col: number }[] = [];
+  let grid: GroveGrid;
+  grid = createGroveGrid({
+    workbook: wb,
+    element: el,
+    submitCommand: (cmd) => apply(grid.getEnvelope(), cmd),
+    onSelection: (s) => seen.push({ ...s.focus }),
+  });
+  grid.setActive(1, 0); // A2
+  const confirmed = structuredClone(grid.getEnvelope());
+  grid.insertRows(1); // optimistic shift moves the cursor to A3
+  assert.deepEqual(grid.active, { row: 2, col: 0 });
+  grid.adoptSnapshot(confirmed); // rejection + discard rolls back to the confirmed head
+  assert.deepEqual(grid.active, { row: 1, col: 0 }); // restored to A2
+  assert.deepEqual(grid.getSelection(), { anchor: { row: 1, col: 0 }, focus: { row: 1, col: 0 } });
+  assert.deepEqual(seen[seen.length - 1], { row: 1, col: 0 }); // presence republished
+  grid.destroy();
+});
+
+// GROVE-131: the menu is clamped inside a narrow viewport so every action is reachable.
+test("GROVE-131: the menu stays inside a narrow viewport", () => {
+  const { grid, el } = domGrid();
+  const win = el.ownerDocument.defaultView!;
+  const ow = win.innerWidth;
+  const oh = win.innerHeight;
+  Object.defineProperty(win, "innerWidth", { value: 500, configurable: true });
+  Object.defineProperty(win, "innerHeight", { value: 330, configurable: true });
+  try {
+    const td = el.querySelector<HTMLElement>('td[data-row="4"][data-col="3"]')!;
+    td.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 480, clientY: 320 }));
+    const menu = el.querySelector<HTMLElement>(".grove-grid-menu")!;
+    const left = parseInt(menu.style.left, 10);
+    const top = parseInt(menu.style.top, 10);
+    const mw = menu.offsetWidth || 168;
+    const mh = menu.offsetHeight || 6 * 30 + 8;
+    assert.ok(left >= 0 && left + mw <= 500);
+    assert.ok(top >= 0 && top + mh <= 330);
+  } finally {
+    Object.defineProperty(win, "innerWidth", { value: ow, configurable: true });
+    Object.defineProperty(win, "innerHeight", { value: oh, configurable: true });
+  }
   grid.destroy();
 });
