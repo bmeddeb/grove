@@ -4770,6 +4770,726 @@
         },
         "hash": "dd11d9aa0254beab6b2176fc9ae940a853fc5523bfa46671c200e41f4916858d"
       }
+    },
+    {
+      "name": "hex numeric text coerces like Go",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "0x1p2"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1+2"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "0x1p2"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 6,
+                    "formula": "=A1+2"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "17fd3876905deea5fcd8ee53337d2dc0e152ffcac2f428cf33054249c679d94c"
+      }
+    },
+    {
+      "name": "hex fraction numeric text",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "0x1.8p2"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "0x1.8p2"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 6,
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "067503c4cf0312a90bb543193fb027f4c57d1737f45ed12ad97364c59ddc1dd6"
+      }
+    },
+    {
+      "name": "hex numeric text negative exponent",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "0x1p-2"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "0x1p-2"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 0.25,
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "ec5f71e04688ec2420253a87f6ec30a52853978d44d1edcf5d3630c91969ee99"
+      }
+    },
+    {
+      "name": "hex numeric text overflow is value error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "0x1p9999"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "0x1p9999"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "5901ca1b45a7e26de233a7bf5777a01d4d7b0ea26437941f290422db8ea46be6"
+      }
+    },
+    {
+      "name": "hex numeric text underflow rounds to zero",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "0x1p-1075"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "0x1p-1075"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 0,
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "ee39593cf6d108f166c0a222e5ac193ab84f00da9943231927fb06c3d2ad7801"
+      }
+    },
+    {
+      "name": "hex underscore after prefix accepted",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "0x_1p2"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "0x_1p2"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 4,
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "2ca1becf9af385b0b973981363f13ade1585eca43c57a4b4cfd231fc14dfecd2"
+      }
+    },
+    {
+      "name": "hex underscore before exponent rejected",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "0x1_p2"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "0x1_p2"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "12de665a6cd8b6ed61822cfc0ff9e0dcfcea3b0b5eb30f1b87c0b24cce91d528"
+      }
+    },
+    {
+      "name": "signed NaN text is value error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "+NaN"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "+NaN"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "b3b531469089bddfa490cd3d9288882f5618c1be1e7d70f5113f1348a0a7f6fd"
+      }
+    },
+    {
+      "name": "negative NaN text is value error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "-NaN"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "-NaN"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "67093382bf3768e9ed567109e8b669775dc7bc4138dc6cd7313f2c5b6ff6ddda"
+      }
+    },
+    {
+      "name": "unsigned NaN text is num error",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "NaN"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "NaN"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#NUM!",
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "44dcd06e84c27ef164967ae18020096f843e9d37ef4444cfd596b1134c83dae7"
+      }
+    },
+    {
+      "name": "unicode NEL whitespace trims like Go",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "5"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "5"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 5,
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "5f3dd0e51e7f76125a61131746f6a0922738965f5c154001f9f8d12feee0edb8"
+      }
+    },
+    {
+      "name": "BOM is not coercion whitespace",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "﻿5"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": null,
+                  "formula": "=A1*1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "﻿5"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "#VALUE!",
+                    "formula": "=A1*1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "b442b792a9b6bdda36a0682caf3793fdb734508f348e2103551ccf2f0ed5f5e1"
+      }
     }
   ]
 }

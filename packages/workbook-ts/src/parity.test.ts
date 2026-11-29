@@ -1,4 +1,5 @@
-// Focused parity tests for the GROVE-108/110/111/114 and GROVE-115/116/119 batches.
+// Focused parity tests for the GROVE-108/110/111/114, GROVE-115/116/119, and
+// GROVE-120 batches.
 // The corpus runner binds recorded Go-authoritative snapshots; these guard the
 // semantics and the runtime wire-shape validations that cannot be encoded as Go
 // corpus cases (Go rejects them at JSON decode, before Apply).
@@ -220,4 +221,40 @@ test("boundary insert guards formula references", () => {
   assert.doesNotThrow(() => validate(out));
   assert.equal(out.content.sheets[0].cells[0].formula, "=A1");
   assert.equal(e.content.sheets[0].cells[0].formula, "=A1");
+});
+
+// GROVE-120: numeric-text coercion mirrors strconv.ParseFloat(TrimSpace(x)) — hex
+// floats with a required p exponent, Go underscore placement, unsigned NaN only,
+// and Go's Unicode whitespace set (U+0085 trims, U+FEFF does not).
+test("numeric text grammar aligned with Go", () => {
+  const cases: Array<[string, any]> = [
+    ["0x1p2", 4],
+    ["0x1.8p2", 6],
+    ["0x1p-2", 0.25],
+    ["0x_1p2", 4],
+    ["0x1p2_0", 1048576],
+    ["0x1p-1075", 0],
+    ["0x3p-1075", 1e-323],
+    ["0x1p9999", "#VALUE!"],
+    ["0x1_p2", "#VALUE!"],
+    ["0x1", "#VALUE!"],
+    ["+NaN", "#VALUE!"],
+    ["-NaN", "#VALUE!"],
+    ["NaN", "#NUM!"],
+    ["+Inf", "#NUM!"],
+    ["\u00855\u0085", 5],
+    ["\ufeff5", "#VALUE!"],
+    ["\u200b5", "#VALUE!"],
+    ["1_000", 1000],
+    ["1e-999", 0],
+  ];
+  for (const [text, want] of cases) {
+    const e = newEnvelope();
+    e.content.sheets[0].cells = [
+      { row: 0, col: 0, value: text },
+      { row: 0, col: 1, value: null, formula: "=A1*1" },
+    ];
+    const out = apply(e, { type: "workbook.read", target: {} });
+    assert.deepEqual(out.content.sheets[0].cells.find((c) => c.col === 1)!.value, want, text);
+  }
 });

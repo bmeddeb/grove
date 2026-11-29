@@ -37,10 +37,23 @@ function sanitizeResult(v: any): any {
   return v;
 }
 
+// goTrimSpace mirrors strings.TrimSpace / unicode.IsSpace: the ASCII whitespace
+// Go trims plus U+0085, U+00A0 and the Unicode space separators. It deliberately
+// differs from String.prototype.trim, which also strips U+FEFF but not U+0085
+// (GROVE-120).
+const GO_SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+export function goTrimSpace(s: string): string {
+  let start = 0;
+  let end = s.length;
+  while (start < end && GO_SPACE.test(s[start])) start++;
+  while (end > start && GO_SPACE.test(s[end - 1])) end--;
+  return s.slice(start, end);
+}
+
 // parseA1 converts an A1 reference (column letters + 1-based row) to zero-based
 // (row, col), or null when malformed or beyond MAX_COORDINATE.
 export function parseA1(ref: string): { row: number; col: number } | null {
-  ref = ref.trim().toUpperCase();
+  ref = goTrimSpace(ref).toUpperCase();
   let i = 0;
   while (i < ref.length && ref[i] >= "A" && ref[i] <= "Z") i++;
   if (i === 0 || i === ref.length) return null;
@@ -579,41 +592,113 @@ function toNumber(v: any): [number, FormulaError | null] {
   if (typeof v === "boolean") return [v ? 1 : 0, null];
   if (isFE(v)) return [0, v];
   if (typeof v === "string") {
-    const f = parseGoFloat(v.trim());
+    const f = parseGoFloat(goTrimSpace(v));
     if (f !== null) return [f, null];
     return [0, VALUE()];
   }
   return [0, VALUE()];
 }
 
-// parseGoFloat mirrors strconv.ParseFloat(s, 64) for the decimal text Go coerces in
-// cells: optional sign, digit underscores, fraction, exponent, and Inf/NaN. It
-// returns null when Go returns an error (including overflow), so toNumber yields
-// #VALUE! identically (GROVE-108). Hex-float syntax is outside the cell contract.
+// parseGoFloat mirrors strconv.ParseFloat(s, 64) for the text Go coerces in cells:
+// optional sign, digit underscores, decimal fraction/exponent, hexadecimal floats
+// (0x mantissa with a required p exponent), and Inf/NaN. NaN is accepted only
+// unsigned; signed NaN is a syntax error in Go. It returns null when Go returns an
+// error (syntax or overflow), so toNumber yields #VALUE! identically. Underflow
+// rounds to 0 without error, matching Go (GROVE-108, GROVE-120).
 function parseGoFloat(s: string): number | null {
   if (s === "") return null;
   let sign = 1;
   let t = s;
+  let hadSign = false;
   if (t[0] === "+" || t[0] === "-") {
+    hadSign = true;
     if (t[0] === "-") sign = -1;
     t = t.slice(1);
   }
   const lower = t.toLowerCase();
   if (lower === "inf" || lower === "infinity") return sign * Infinity;
-  if (lower === "nan") return NaN;
-  // Go permits '_' only between successive digits.
-  for (let i = 0; i < t.length; i++) {
-    if (t[i] === "_") {
-      const a = t[i - 1];
-      const b = t[i + 1];
-      if (!(a >= "0" && a <= "9" && b >= "0" && b <= "9")) return null;
-    }
-  }
+  if (lower === "nan") return hadSign ? null : NaN;
+  const hex = /^0[xX]/.test(t);
+  if (!underscoreOK(t, hex)) return null;
   const cleaned = t.replace(/_/g, "");
+  if (hex) {
+    const m = /^0[xX]([0-9a-fA-F]*)\.?([0-9a-fA-F]*)[pP]([+-]?\d+)$/.exec(cleaned);
+    if (!m) return null;
+    if (m[1] === "" && m[2] === "") return null;
+    const mant = BigInt("0x" + m[1] + m[2]);
+    const exp = parseInt(m[3], 10) - 4 * m[2].length;
+    const f = scalePow2(mant, exp);
+    if (f === null) return null;
+    return sign * f;
+  }
   if (!/^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(cleaned)) return null;
   const f = Number(cleaned);
   if (!Number.isFinite(f)) return null; // overflow → Go ErrRange → #VALUE!
   return sign * f;
+}
+
+// underscoreOK mirrors strconv.underscoreOK: each '_' must separate successive
+// digits (hex digits when a 0x prefix is present); the prefix itself counts as a
+// digit, so "0x_1p2" is legal but "0x1_p2" is not.
+function underscoreOK(s: string, hex: boolean): boolean {
+  let saw = "^";
+  let i = 0;
+  if (s.length >= 2 && s[0] === "0" && (s[1] === "x" || s[1] === "X")) {
+    i = 2;
+    saw = "0";
+  }
+  for (; i < s.length; i++) {
+    const c = s[i];
+    const digit =
+      (c >= "0" && c <= "9") ||
+      (hex && ((c >= "a" && c <= "f") || (c >= "A" && c <= "F")));
+    if (digit) {
+      saw = "0";
+      continue;
+    }
+    if (c === "_") {
+      if (saw !== "0") return false;
+      saw = "_";
+      continue;
+    }
+    if (saw === "_") return false;
+    saw = c;
+  }
+  return saw !== "_";
+}
+
+// scalePow2 converts mantissa * 2^exp to a float64 with Go's round-to-nearest-even
+// semantics: normalize the BigInt mantissa to 53 bits, round subnormal shifts the
+// same way, overflow returns null (Go ErrRange), underflow returns 0.
+function scalePow2(m: bigint, exp: number): number | null {
+  if (m === 0n) return 0;
+  let e = exp;
+  const bits = m.toString(2).length;
+  if (bits > 53) {
+    const shift = BigInt(bits - 53);
+    const rem = m & ((1n << shift) - 1n);
+    const half = 1n << (shift - 1n);
+    m >>= shift;
+    e += bits - 53;
+    if (rem > half || (rem === half && (m & 1n) === 1n)) m += 1n;
+    if (m === 1n << 53n) {
+      m >>= 1n;
+      e += 1;
+    }
+  }
+  if (e < -1074) {
+    const shift = -1074 - e;
+    if (shift > m.toString(2).length) return 0;
+    const sb = BigInt(shift);
+    const rem = m & ((1n << sb) - 1n);
+    const half = 1n << (sb - 1n);
+    m >>= sb;
+    e = -1074;
+    if (rem > half || (rem === half && (m & 1n) === 1n)) m += 1n;
+  }
+  if (e > 1023) return null;
+  const f = Number(m) * Math.pow(2, e);
+  return Number.isFinite(f) ? f : null;
 }
 
 // numericOnly returns the number when v is a number (not bool/text/empty), else null.
