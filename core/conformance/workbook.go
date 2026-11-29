@@ -15,12 +15,70 @@ type WorkbookExpect struct {
 	Error    string             `json:"error,omitempty"`
 }
 
-// WorkbookCase is a single workbook conformance case.
+// WorkbookCase is a single workbook conformance case. Base and Command retain
+// their original wire JSON so regeneration preserves authored distinctions —
+// omitted vs explicit coordinates, null vs empty vs absent metadata — that a
+// typed struct round-trip would erase (GROVE-121).
 type WorkbookCase struct {
-	Name    string            `json:"name"`
+	Name    string             `json:"name"`
 	Base    *workbook.Envelope `json:"base"`
-	Command workbook.Command  `json:"command"`
-	Expect  *WorkbookExpect   `json:"expect,omitempty"`
+	Command workbook.Command   `json:"command"`
+	Expect  *WorkbookExpect    `json:"expect,omitempty"`
+
+	rawBase    json.RawMessage
+	rawCommand json.RawMessage
+}
+
+type workbookCaseWire struct {
+	Name    string          `json:"name"`
+	Base    json.RawMessage `json:"base"`
+	Command json.RawMessage `json:"command"`
+	Expect  *WorkbookExpect `json:"expect,omitempty"`
+}
+
+// UnmarshalJSON decodes the typed fields used for execution while keeping the
+// authored wire bytes for base and command.
+func (c *WorkbookCase) UnmarshalJSON(data []byte) error {
+	var w workbookCaseWire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*c = WorkbookCase{Name: w.Name, Expect: w.Expect, rawBase: w.Base, rawCommand: w.Command}
+	if len(w.Base) > 0 {
+		var env workbook.Envelope
+		if err := json.Unmarshal(w.Base, &env); err != nil {
+			return err
+		}
+		c.Base = &env
+	}
+	if len(w.Command) > 0 {
+		if err := json.Unmarshal(w.Command, &c.Command); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MarshalJSON re-emits the authored wire input when present, falling back to the
+// typed fields for programmatically constructed cases.
+func (c WorkbookCase) MarshalJSON() ([]byte, error) {
+	base := c.rawBase
+	if len(base) == 0 && c.Base != nil {
+		b, err := json.Marshal(c.Base)
+		if err != nil {
+			return nil, err
+		}
+		base = b
+	}
+	cmd := c.rawCommand
+	if len(cmd) == 0 {
+		b, err := json.Marshal(c.Command)
+		if err != nil {
+			return nil, err
+		}
+		cmd = b
+	}
+	return json.Marshal(workbookCaseWire{Name: c.Name, Base: base, Command: cmd, Expect: c.Expect})
 }
 
 // WorkbookCorpus is the full set of workbook cases. Like the document corpus, it is

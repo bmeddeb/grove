@@ -3889,7 +3889,8 @@
               ]
             }
           ]
-        }
+        },
+        "metadata": {}
       },
       "command": {
         "type": "workbook.read",
@@ -3939,7 +3940,8 @@
               ]
             }
           ]
-        }
+        },
+        "metadata": null
       },
       "command": {
         "type": "workbook.read",
@@ -4038,8 +4040,6 @@
               "name": "Sheet1",
               "cells": [
                 {
-                  "row": 0,
-                  "col": 0,
                   "value": 5
                 }
               ]
