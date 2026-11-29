@@ -21,6 +21,11 @@ export const isFormula = (s: string): boolean => s.startsWith("=");
 
 const MAX_RANGE_CELLS = 1 << 20;
 
+// MAX_COORDINATE mirrors the Go core's maxCoordinate (2^53-1): the largest integer
+// both runtimes represent and increment exactly. References beyond it are rejected
+// so range loops never stall at unsafe JavaScript numbers (GROVE-114).
+const MAX_COORDINATE = Number.MAX_SAFE_INTEGER;
+
 // sanitizeResult coerces a raw evaluation result into the scalar cell-value contract:
 // a range-valued result becomes #VALUE! and a non-finite arithmetic result becomes
 // #NUM!, so an accepted snapshot always validates, hashes, round-trips, and stays
@@ -33,7 +38,7 @@ function sanitizeResult(v: any): any {
 }
 
 // parseA1 converts an A1 reference (column letters + 1-based row) to zero-based
-// (row, col), or null when malformed.
+// (row, col), or null when malformed or beyond MAX_COORDINATE.
 export function parseA1(ref: string): { row: number; col: number } | null {
   ref = ref.trim().toUpperCase();
   let i = 0;
@@ -44,7 +49,13 @@ export function parseA1(ref: string): { row: number; col: number } | null {
   if (!/^\d+$/.test(digits)) return null;
   let c = 0;
   for (const ch of letters) c = c * 26 + (ch.charCodeAt(0) - 64);
-  const r = parseInt(digits, 10);
+  if (!Number.isSafeInteger(c) || c - 1 > MAX_COORDINATE) return null;
+  // Compare the row digits precisely against 2^53 (the largest accepted 1-based
+  // row) so parseInt rounding cannot admit an unsafe coordinate at the boundary.
+  const d = digits.replace(/^0+/, "") || "0";
+  const maxRow = String(MAX_COORDINATE + 1);
+  if (d.length > maxRow.length || (d.length === maxRow.length && d > maxRow)) return null;
+  const r = parseInt(d, 10);
   if (r < 1) return null;
   return { row: r - 1, col: c - 1 };
 }
@@ -102,7 +113,9 @@ function lexFormula(s: string): Token[] {
       while (j < s.length && (isDigit(s[j]) || s[j] === ".")) j++;
       const text = s.slice(i, j);
       const f = Number(text);
-      if (!Number.isFinite(f) || !/^\d*\.?\d+$/.test(text)) throw new Error(`invalid number "${text}"`);
+      // Go scans digits/dots then ParseFloat, which accepts trailing-dot ("1.") and
+      // leading-dot (".5") literals; reject only what ParseFloat rejects (GROVE-108).
+      if (!Number.isFinite(f) || !/^(\d+\.?\d*|\.\d+)$/.test(text)) throw new Error(`invalid number "${text}"`);
       toks.push({ kind: "number", text, num: f });
       i = j;
     } else if (isLetter(ch)) {
@@ -393,8 +406,23 @@ function evalComparison(op: string, l: any, r: any): any {
   const rn = numericOnly(r);
   if (ln !== null && rn !== null) return compareOrder(op, ln, rn);
   if (typeof l === "string" && typeof r === "string")
-    return compareOrder(op, l < r ? -1 : l > r ? 1 : 0, 0);
+    return compareOrder(op, compareStrings(l, r), 0);
   return VALUE();
+}
+
+// compareStrings orders strings by Unicode code point, matching Go strings.Compare
+// (UTF-8 byte order). JS `<` orders by UTF-16 code unit, which misorders supplementary
+// characters relative to the BMP (GROVE-108).
+function compareStrings(a: string, b: string): number {
+  const ai = Array.from(a);
+  const bi = Array.from(b);
+  const n = Math.min(ai.length, bi.length);
+  for (let i = 0; i < n; i++) {
+    const x = ai[i].codePointAt(0)!;
+    const y = bi[i].codePointAt(0)!;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return ai.length < bi.length ? -1 : ai.length > bi.length ? 1 : 0;
 }
 
 function compareOrder(op: string, l: number, r: number): boolean {
@@ -541,14 +569,41 @@ function toNumber(v: any): [number, FormulaError | null] {
   if (typeof v === "boolean") return [v ? 1 : 0, null];
   if (isFE(v)) return [0, v];
   if (typeof v === "string") {
-    const t = v.trim();
-    if (t !== "" && /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) {
-      const f = Number(t);
-      if (Number.isFinite(f)) return [f, null];
-    }
+    const f = parseGoFloat(v.trim());
+    if (f !== null) return [f, null];
     return [0, VALUE()];
   }
   return [0, VALUE()];
+}
+
+// parseGoFloat mirrors strconv.ParseFloat(s, 64) for the decimal text Go coerces in
+// cells: optional sign, digit underscores, fraction, exponent, and Inf/NaN. It
+// returns null when Go returns an error (including overflow), so toNumber yields
+// #VALUE! identically (GROVE-108). Hex-float syntax is outside the cell contract.
+function parseGoFloat(s: string): number | null {
+  if (s === "") return null;
+  let sign = 1;
+  let t = s;
+  if (t[0] === "+" || t[0] === "-") {
+    if (t[0] === "-") sign = -1;
+    t = t.slice(1);
+  }
+  const lower = t.toLowerCase();
+  if (lower === "inf" || lower === "infinity") return sign * Infinity;
+  if (lower === "nan") return NaN;
+  // Go permits '_' only between successive digits.
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === "_") {
+      const a = t[i - 1];
+      const b = t[i + 1];
+      if (!(a >= "0" && a <= "9" && b >= "0" && b <= "9")) return null;
+    }
+  }
+  const cleaned = t.replace(/_/g, "");
+  if (!/^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(cleaned)) return null;
+  const f = Number(cleaned);
+  if (!Number.isFinite(f)) return null; // overflow → Go ErrRange → #VALUE!
+  return sign * f;
 }
 
 // numericOnly returns the number when v is a number (not bool/text/empty), else null.

@@ -53,8 +53,8 @@ func validateCells(s *Sheet) error {
 		if c == nil {
 			return errf(CodeInvalidSchema, "nil cell in sheet %q", s.ID)
 		}
-		if c.Row < 0 || c.Col < 0 {
-			return errf(CodeInvalidOffset, "cell address (%d,%d) must be non-negative", c.Row, c.Col)
+		if !validCoord(c.Row) || !validCoord(c.Col) {
+			return errf(CodeInvalidOffset, "cell address (%d,%d) out of range", c.Row, c.Col)
 		}
 		if !ValidValue(c.Value) {
 			return errf(CodeInvalidValue, "cell (%d,%d) value must be a string, number, bool, or null", c.Row, c.Col)

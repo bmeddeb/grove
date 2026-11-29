@@ -7,7 +7,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/corpus.test.js dist/formula.test.js dist/grid.test.js dist/session.test.js"
+    "test": "npm run build && node --test dist/*.test.js"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",

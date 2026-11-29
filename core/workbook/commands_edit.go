@@ -4,8 +4,8 @@ import "github.com/bmeddeb/grove/core/canonical"
 
 func setCell(e *Envelope, cmd Command) error {
 	t := cmd.Target
-	if t.Row < 0 || t.Col < 0 {
-		return errf(CodeInvalidOffset, "cell address (%d,%d) must be non-negative", t.Row, t.Col)
+	if !validCoord(t.Row) || !validCoord(t.Col) {
+		return errf(CodeInvalidOffset, "cell address (%d,%d) out of range", t.Row, t.Col)
 	}
 	if !ValidValue(cmd.Value) {
 		return errf(CodeInvalidValue, "cell value must be a string, number, bool, or null")
@@ -35,8 +35,8 @@ func applyCellValue(s *Sheet, row, col int, value any) error {
 
 func clearCell(e *Envelope, cmd Command) error {
 	t := cmd.Target
-	if t.Row < 0 || t.Col < 0 {
-		return errf(CodeInvalidOffset, "cell address (%d,%d) must be non-negative", t.Row, t.Col)
+	if !validCoord(t.Row) || !validCoord(t.Col) {
+		return errf(CodeInvalidOffset, "cell address (%d,%d) out of range", t.Row, t.Col)
 	}
 	s, err := requireSheet(e, t.SheetID)
 	if err != nil {
@@ -100,11 +100,14 @@ func clearRange(e *Envelope, cmd Command) error {
 	return nil
 }
 
-// validateRange checks a rectangular range target: non-negative top-left and a
-// bottom-right at or after it (inclusive bounds).
+// validateRange checks a rectangular range target: coordinates within the shared
+// contract and a bottom-right at or after the top-left (inclusive bounds).
 func validateRange(t Target) error {
-	if t.Row < 0 || t.Col < 0 {
-		return errf(CodeInvalidOffset, "range start (%d,%d) must be non-negative", t.Row, t.Col)
+	if !validCoord(t.Row) || !validCoord(t.Col) {
+		return errf(CodeInvalidOffset, "range start (%d,%d) out of range", t.Row, t.Col)
+	}
+	if !validCoord(t.ToRow) || !validCoord(t.ToCol) {
+		return errf(CodeInvalidOffset, "range end (%d,%d) out of range", t.ToRow, t.ToCol)
 	}
 	if t.ToRow < t.Row || t.ToCol < t.Col {
 		return errf(CodeInvalidTarget, "range end (%d,%d) must be at or after start (%d,%d)", t.ToRow, t.ToCol, t.Row, t.Col)
@@ -117,17 +120,25 @@ func validateRange(t Target) error {
 // band and moves cells below it up.
 func shiftRows(e *Envelope, cmd Command, insert bool) error {
 	t := cmd.Target
-	if t.Count < 1 {
-		return errf(CodeInvalidCommand, "row count must be >= 1")
+	if t.Count < 1 || !validCoord(t.Count) {
+		return errf(CodeInvalidCommand, "row count must be in [1, 2^53-1]")
 	}
-	if t.Row < 0 {
-		return errf(CodeInvalidOffset, "row index %d must be non-negative", t.Row)
+	if !validCoord(t.Row) {
+		return errf(CodeInvalidOffset, "row index %d out of range", t.Row)
 	}
 	s, err := requireSheet(e, t.SheetID)
 	if err != nil {
 		return err
 	}
 	if insert {
+		// Reject before mutating if any shifted cell would leave the coordinate
+		// contract; this keeps Go and TypeScript from rounding distinct addresses
+		// together (GROVE-110).
+		for _, c := range s.Cells {
+			if c.Row >= t.Row && c.Row+t.Count > maxCoordinate {
+				return errf(CodeInvalidOffset, "row insert would exceed the coordinate limit")
+			}
+		}
 		for _, c := range s.Cells {
 			if c.Row >= t.Row {
 				c.Row += t.Count
@@ -135,6 +146,9 @@ func shiftRows(e *Envelope, cmd Command, insert bool) error {
 		}
 		rewriteFormulas(s, "row", t.Row, t.Count, true)
 		return nil
+	}
+	if t.Row+t.Count > maxCoordinate {
+		return errf(CodeInvalidOffset, "row delete band exceeds the coordinate limit")
 	}
 	kept := s.Cells[:0]
 	for _, c := range s.Cells {
@@ -157,11 +171,11 @@ func shiftRows(e *Envelope, cmd Command, insert bool) error {
 // shiftRows along the column axis.
 func shiftCols(e *Envelope, cmd Command, insert bool) error {
 	t := cmd.Target
-	if t.Count < 1 {
-		return errf(CodeInvalidCommand, "column count must be >= 1")
+	if t.Count < 1 || !validCoord(t.Count) {
+		return errf(CodeInvalidCommand, "column count must be in [1, 2^53-1]")
 	}
-	if t.Col < 0 {
-		return errf(CodeInvalidOffset, "column index %d must be non-negative", t.Col)
+	if !validCoord(t.Col) {
+		return errf(CodeInvalidOffset, "column index %d out of range", t.Col)
 	}
 	s, err := requireSheet(e, t.SheetID)
 	if err != nil {
@@ -169,12 +183,20 @@ func shiftCols(e *Envelope, cmd Command, insert bool) error {
 	}
 	if insert {
 		for _, c := range s.Cells {
+			if c.Col >= t.Col && c.Col+t.Count > maxCoordinate {
+				return errf(CodeInvalidOffset, "column insert would exceed the coordinate limit")
+			}
+		}
+		for _, c := range s.Cells {
 			if c.Col >= t.Col {
 				c.Col += t.Count
 			}
 		}
 		rewriteFormulas(s, "col", t.Col, t.Count, true)
 		return nil
+	}
+	if t.Col+t.Count > maxCoordinate {
+		return errf(CodeInvalidOffset, "column delete band exceeds the coordinate limit")
 	}
 	kept := s.Cells[:0]
 	for _, c := range s.Cells {

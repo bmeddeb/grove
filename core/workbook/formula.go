@@ -60,8 +60,19 @@ func IsFormula(s string) bool {
 	return strings.HasPrefix(s, "=")
 }
 
+// maxCoordinate bounds zero-based row/column indices (and shift counts) to the
+// largest integer both Go and JavaScript can represent and increment exactly
+// (2^53-1). Keeping the coordinate contract aligned avoids client-side range loops
+// that stall at unsafe JavaScript numbers (GROVE-114) and structural shifts that
+// round distinct addresses together (GROVE-110).
+const maxCoordinate = (1 << 53) - 1
+
+// validCoord reports whether v is an accepted coordinate/count magnitude.
+func validCoord(v int) bool { return v >= 0 && v <= maxCoordinate }
+
 // parseA1 converts an A1-style reference (column letters + 1-based row, e.g. "A1",
-// "AB12") to zero-based (row, col). It returns ok=false for malformed references.
+// "AB12") to zero-based (row, col). It returns ok=false for malformed references or
+// coordinates beyond maxCoordinate.
 func parseA1(ref string) (row, col int, ok bool) {
 	ref = strings.ToUpper(strings.TrimSpace(ref))
 	i := 0
@@ -80,7 +91,11 @@ func parseA1(ref string) (row, col int, ok bool) {
 	if err != nil || r < 1 {
 		return 0, 0, false
 	}
-	return r - 1, c - 1, true
+	row, col = r-1, c-1
+	if !validCoord(row) || !validCoord(col) {
+		return 0, 0, false
+	}
+	return row, col, true
 }
 
 // cellKey addresses a cell within a sheet for recalculation lookups.

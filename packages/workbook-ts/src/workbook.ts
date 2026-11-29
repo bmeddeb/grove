@@ -61,6 +61,14 @@ export class GroveError extends Error {
 
 const err = (code: string, message: string) => new GroveError(code, message);
 
+// MAX_COORDINATE bounds zero-based row/column indices and shift counts to the
+// largest integer both Go and JavaScript represent and increment exactly (2^53-1).
+// It mirrors the Go core's maxCoordinate so the coordinate/range contract stays
+// aligned and client range loops never stall at unsafe numbers (GROVE-114/110).
+export const MAX_COORDINATE = Number.MAX_SAFE_INTEGER;
+
+const validCoord = (v: number): boolean => Number.isSafeInteger(v) && v >= 0 && v <= MAX_COORDINATE;
+
 export const normalizeString = (s: string) => s.normalize("NFC");
 
 // ---- canonical JSON (RFC 8785 subset) + hash ----
@@ -169,6 +177,9 @@ function setFormulaCell(s: Sheet, row: number, col: number, formula: string): vo
 // ---- normalization ----
 
 export function normalize(e: Envelope): void {
+  // Go encodes Metadata with `omitempty`, so a nil or empty map is absent from the
+  // canonical snapshot. Drop it here so the TS object and hash match (GROVE-111).
+  if (e && (e.metadata == null || Object.keys(e.metadata).length === 0)) delete e.metadata;
   if (!e?.content) return;
   for (const s of e.content.sheets) {
     if (!s) continue;
@@ -181,6 +192,9 @@ function normalizeCells(cells: Cell[]): Cell[] {
   const out: Cell[] = [];
   for (const c of cells) {
     if (!c) continue;
+    // Go decodes omitted row/col into 0; default them so canonical form matches.
+    if (c.row === undefined) c.row = 0;
+    if (c.col === undefined) c.col = 0;
     if (typeof c.value === "string") c.value = normalizeString(c.value);
     if (c.formula) c.formula = normalizeString(c.formula);
     else delete c.formula;
@@ -219,25 +233,27 @@ export function validate(e: Envelope): void {
 }
 
 function validateCells(s: Sheet): void {
-  let prev: Cell | null = null;
+  let prev: { row: number; col: number } | null = null;
   for (const c of s.cells ?? []) {
     if (!c) throw err("invalid_schema", `nil cell in sheet ${s.id}`);
-    if (c.row < 0 || c.col < 0)
-      throw err("invalid_offset", `cell address (${c.row},${c.col}) must be non-negative`);
+    const row = c.row ?? 0;
+    const col = c.col ?? 0;
+    if (!validCoord(row) || !validCoord(col))
+      throw err("invalid_offset", `cell address (${row},${col}) out of range`);
     if (!validValue(c.value))
-      throw err("invalid_value", `cell (${c.row},${c.col}) value must be a string, number, bool, or null`);
+      throw err("invalid_value", `cell (${row},${col}) value must be a string, number, bool, or null`);
     if (c.formula) {
       if (!isFormula(c.formula))
-        throw err("invalid_schema", `cell (${c.row},${c.col}) formula must start with '='`);
+        throw err("invalid_schema", `cell (${row},${col}) formula must start with '='`);
       try {
         parseFormula(c.formula);
       } catch (e) {
-        throw err("invalid_schema", `cell (${c.row},${c.col}) invalid formula: ${(e as Error).message}`);
+        throw err("invalid_schema", `cell (${row},${col}) invalid formula: ${(e as Error).message}`);
       }
     }
-    if (prev && prev.row === c.row && prev.col === c.col)
-      throw err("invalid_schema", `duplicate cell address (${c.row},${c.col}) in sheet ${s.id}`);
-    prev = c;
+    if (prev && prev.row === row && prev.col === col)
+      throw err("invalid_schema", `duplicate cell address (${row},${col}) in sheet ${s.id}`);
+    prev = { row, col };
   }
 }
 
@@ -255,6 +271,10 @@ export function validValue(v: any): boolean {
 
 export function apply(e: Envelope, cmd: Command): Envelope {
   validate(e);
+  // Validate runtime wire shapes before optimistic application (GROVE-110): Go
+  // decodes sheetId as a string and values as [][]any, rejecting other shapes.
+  if (cmd.target?.sheetId !== undefined && typeof cmd.target.sheetId !== "string")
+    throw err("invalid_command", "sheetId must be a string");
   const out = structuredClone(e);
   for (const s of out.content.sheets) if (s && !s.cells) s.cells = [];
   switch (cmd.type) {
@@ -336,7 +356,7 @@ function setCell(e: Envelope, cmd: Command): void {
   const t = cmd.target;
   const row = t.row ?? 0;
   const col = t.col ?? 0;
-  if (row < 0 || col < 0) throw err("invalid_offset", `cell address (${row},${col}) must be non-negative`);
+  if (!validCoord(row) || !validCoord(col)) throw err("invalid_offset", `cell address (${row},${col}) out of range`);
   if (!validValue(cmd.value)) throw err("invalid_value", "cell value must be a string, number, bool, or null");
   const s = requireSheet(e, t.sheetId);
   applyCellValue(s, row, col, cmd.value);
@@ -346,7 +366,7 @@ function clearCell(e: Envelope, cmd: Command): void {
   const t = cmd.target;
   const row = t.row ?? 0;
   const col = t.col ?? 0;
-  if (row < 0 || col < 0) throw err("invalid_offset", `cell address (${row},${col}) must be non-negative`);
+  if (!validCoord(row) || !validCoord(col)) throw err("invalid_offset", `cell address (${row},${col}) out of range`);
   const s = requireSheet(e, t.sheetId);
   setCellLiteral(s, row, col, null);
 }
@@ -356,7 +376,8 @@ function validateRange(t: Target): void {
   const col = t.col ?? 0;
   const toRow = t.toRow ?? 0;
   const toCol = t.toCol ?? 0;
-  if (row < 0 || col < 0) throw err("invalid_offset", `range start (${row},${col}) must be non-negative`);
+  if (!validCoord(row) || !validCoord(col)) throw err("invalid_offset", `range start (${row},${col}) out of range`);
+  if (!validCoord(toRow) || !validCoord(toCol)) throw err("invalid_offset", `range end (${toRow},${toCol}) out of range`);
   if (toRow < row || toCol < col)
     throw err("invalid_target", `range end (${toRow},${toCol}) must be at or after start (${row},${col})`);
 }
@@ -368,10 +389,12 @@ function setRange(e: Envelope, cmd: Command): void {
   const col = t.col ?? 0;
   const rows = (t.toRow ?? 0) - row + 1;
   const cols = (t.toCol ?? 0) - col + 1;
-  const values = cmd.values ?? [];
+  const values = cmd.values;
+  if (!Array.isArray(values)) throw err("invalid_target", "setRange values must be an array of rows");
   if (values.length !== rows)
     throw err("invalid_target", `setRange expects ${rows} rows of values, got ${values.length}`);
   for (let i = 0; i < values.length; i++) {
+    if (!Array.isArray(values[i])) throw err("invalid_target", `setRange row ${i} must be an array`);
     if (values[i].length !== cols)
       throw err("invalid_target", `setRange row ${i} expects ${cols} values, got ${values[i].length}`);
     for (const v of values[i])
@@ -397,14 +420,19 @@ function shiftRows(e: Envelope, cmd: Command, insert: boolean): void {
   const t = cmd.target;
   const count = t.count ?? 0;
   const row = t.row ?? 0;
-  if (count < 1) throw err("invalid_command", "row count must be >= 1");
-  if (row < 0) throw err("invalid_offset", `row index ${row} must be non-negative`);
+  if (count < 1 || !validCoord(count)) throw err("invalid_command", "row count must be in [1, 2^53-1]");
+  if (!validCoord(row)) throw err("invalid_offset", `row index ${row} out of range`);
   const s = requireSheet(e, t.sheetId);
   if (insert) {
+    // Reject before mutating if a shifted cell would leave the coordinate contract,
+    // so distinct addresses never round together at unsafe numbers (GROVE-110).
+    for (const c of s.cells) if (c.row >= row && c.row + count > MAX_COORDINATE)
+      throw err("invalid_offset", "row insert would exceed the coordinate limit");
     for (const c of s.cells) if (c.row >= row) c.row += count;
     rewriteFormulas(s, "row", row, count, true);
     return;
   }
+  if (row + count > MAX_COORDINATE) throw err("invalid_offset", "row delete band exceeds the coordinate limit");
   const kept: Cell[] = [];
   for (const c of s.cells) {
     if (c.row >= row && c.row < row + count) continue;
@@ -419,14 +447,17 @@ function shiftCols(e: Envelope, cmd: Command, insert: boolean): void {
   const t = cmd.target;
   const count = t.count ?? 0;
   const col = t.col ?? 0;
-  if (count < 1) throw err("invalid_command", "column count must be >= 1");
-  if (col < 0) throw err("invalid_offset", `column index ${col} must be non-negative`);
+  if (count < 1 || !validCoord(count)) throw err("invalid_command", "column count must be in [1, 2^53-1]");
+  if (!validCoord(col)) throw err("invalid_offset", `column index ${col} out of range`);
   const s = requireSheet(e, t.sheetId);
   if (insert) {
+    for (const c of s.cells) if (c.col >= col && c.col + count > MAX_COORDINATE)
+      throw err("invalid_offset", "column insert would exceed the coordinate limit");
     for (const c of s.cells) if (c.col >= col) c.col += count;
     rewriteFormulas(s, "col", col, count, true);
     return;
   }
+  if (col + count > MAX_COORDINATE) throw err("invalid_offset", "column delete band exceeds the coordinate limit");
   const kept: Cell[] = [];
   for (const c of s.cells) {
     if (c.col >= col && c.col < col + count) continue;
