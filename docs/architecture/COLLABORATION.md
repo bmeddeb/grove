@@ -142,6 +142,13 @@ base differs from the confirmed snapshot. If a remote update interrupts a grid
 edit that has yet to be submitted, `mounted.grid?.getDraftConflict()` exposes
 the draft text and original cell.
 
+An open cell draft keeps the revision where its target was selected. When a
+peer advances the head, an edit based on a confirmed view can submit from its
+opening revision. The server follows the recorded row and column changes, and
+the grid shows the confirmed values until acknowledgement. A draft based on
+pending local edits can continue when those edits confirm in order. If the
+session loses that ordering, it preserves the draft for review.
+
 ## Run across service replicas
 
 Use `store.Open` for local SQLite. It upgrades the unit catalog on open.

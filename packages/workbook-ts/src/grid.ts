@@ -42,6 +42,8 @@ interface OptimisticEdits {
   rolledBackKeys: readonly string[];
 }
 
+type CellEditSubmit = (command: Command) => Envelope;
+
 export interface GroveGridOptions {
   workbook: Envelope;
   element?: HTMLElement;
@@ -50,6 +52,8 @@ export interface GroveGridOptions {
   minCols?: number;
   // An optimistic host can record the submission key for a structural command.
   submitCommand?: (command: Command, recordKey?: (key: string) => void) => Envelope;
+  // Capture a submitter against the view where a cell edit begins.
+  captureCellEdit?: () => CellEditSubmit | undefined;
   onChange?: (env: Envelope, hash: string) => void;
   onSelection?: (selection: GridSelection) => void;
 }
@@ -112,6 +116,7 @@ export function parseEditInput(text: string): any {
 export class GroveGrid {
   private env: Envelope;
   private submitCommand?: GroveGridOptions["submitCommand"];
+  private captureCellEdit?: GroveGridOptions["captureCellEdit"];
   private onChange?: GroveGridOptions["onChange"];
   private onSelection?: GroveGridOptions["onSelection"];
   private minRows: number;
@@ -133,6 +138,9 @@ export class GroveGrid {
   private draftConflict: GridDraftConflict | null = null;
   private blockedDraft: "inline" | "formulaBar" | null = null;
   private formulaBarDirty = false;
+  private inlineDraftSubmit?: CellEditSubmit;
+  private inlineDraftSawSnapshot = false;
+  private formulaBarDraftSubmit?: CellEditSubmit;
 
   private table?: HTMLTableElement;
   private formulaBar?: HTMLInputElement;
@@ -155,6 +163,7 @@ export class GroveGrid {
     this.env = structuredClone(opts.workbook);
     normalize(this.env);
     this.submitCommand = opts.submitCommand;
+    this.captureCellEdit = opts.captureCellEdit;
     this.onChange = opts.onChange;
     this.onSelection = opts.onSelection;
     this.minRows = opts.minRows ?? 20;
@@ -219,6 +228,7 @@ export class GroveGrid {
     this.focus = { row, col };
     if (!extend) this.anchor = { row, col };
     this.editing = null;
+    this.inlineDraftSubmit = undefined;
     this.blockedDraft = null;
     this.pendingRestore = null;
     this.selectionBeforeEdits.clear();
@@ -238,6 +248,7 @@ export class GroveGrid {
     this.anchor = { row: 0, col: 0 };
     this.focus = { row: 0, col: 0 };
     this.editing = null;
+    this.inlineDraftSubmit = undefined;
     this.blockedDraft = null;
     this.pendingRestore = null;
     this.selectionBeforeEdits.clear();
@@ -248,10 +259,16 @@ export class GroveGrid {
   // ---- editing ----
 
   beginEdit(initial?: string): void {
+    this.startEdit(initial, this.captureCellEdit?.());
+  }
+
+  private startEdit(initial: string | undefined, submit: CellEditSubmit | undefined): void {
     if (this.blockedDraft) return;
     const original = this.cellAt(this.active.row, this.active.col);
     const text = initial !== undefined ? initial : cellText(original);
     this.editing = { row: this.active.row, col: this.active.col, text, initial: text, original };
+    this.inlineDraftSubmit = submit;
+    this.inlineDraftSawSnapshot = false;
     this.editError = null;
     this.render();
     this.focusEditor();
@@ -272,6 +289,7 @@ export class GroveGrid {
 
   cancelEdit(): void {
     this.editing = null;
+    this.inlineDraftSubmit = undefined;
     this.editError = null;
     this.draftConflict = null;
     this.blockedDraft = null;
@@ -295,7 +313,7 @@ export class GroveGrid {
           ? { type: "workbook.clearCell", target: { sheetId: this.sheetId, row, col } }
           : { type: "workbook.setCell", target: { sheetId: this.sheetId, row, col }, value };
       try {
-        this.apply(cmd);
+        this.applyCommand(cmd, undefined, this.inlineDraftSubmit);
       } catch (e) {
         this.editError = (e as Error).message;
         this.render();
@@ -304,6 +322,7 @@ export class GroveGrid {
       }
     }
     this.editing = null;
+    this.inlineDraftSubmit = undefined;
     this.editError = null;
     if (moveDown) this.setActive(row + 1, col);
     else this.render();
@@ -357,6 +376,8 @@ export class GroveGrid {
     };
     this.applyCommand(cmd, before);
     this.shiftDraft(axis, at, count, insert);
+    this.inlineDraftSubmit = this.editing ? this.captureCellEdit?.() : undefined;
+    this.inlineDraftSawSnapshot = false;
     this.shiftPositions(axis, at, count, insert);
     this.notifySelection();
     this.render();
@@ -370,12 +391,17 @@ export class GroveGrid {
     const ed = this.editing;
     if (!ed) return;
     const v = ed[axis];
-    if (insert) {
-      if (v >= at) ed[axis] = Math.min(MAX_COORDINATE, v + count);
-    } else if (v >= at && v < at + count) {
+    // Applying a local shift to the visible coordinates is safe only while
+    // the open draft is still based on that view. Keep the original address
+    // and text for review if a collaborator may have moved the target first.
+    if (this.inlineDraftSawSnapshot || (!insert && v >= at && v < at + count)) {
       this.draftConflict = { sheetId: this.sheetId, row: ed.row, col: ed.col, text: ed.text, reason: "cell_changed" };
       this.blockedDraft = "inline";
       this.editing = null;
+      return;
+    }
+    if (insert) {
+      if (v >= at) ed[axis] = Math.min(MAX_COORDINATE, v + count);
     } else if (v >= at + count) {
       ed[axis] = v - count;
     }
@@ -448,10 +474,10 @@ export class GroveGrid {
     return this.applyCommand(cmd);
   }
 
-  private applyCommand(cmd: Command, before?: SelectionBeforeEdit): Envelope {
+  private applyCommand(cmd: Command, before?: SelectionBeforeEdit, submitCommand = this.submitCommand): Envelope {
     let key: string | undefined;
     const recordKey = before && ((submissionKey: string) => { key = submissionKey; });
-    const result = this.submitCommand ? this.submitCommand(cmd, recordKey) : apply(this.env, cmd);
+    const result = submitCommand ? submitCommand(cmd, recordKey) : apply(this.env, cmd);
     if (before) {
       if (key !== undefined) this.selectionBeforeEdits.set(key, before);
       else this.pendingRestore = { ...before, hash: contentHash(this.env) };
@@ -496,6 +522,7 @@ export class GroveGrid {
 
     const bar = this.formulaBar;
     const inline = this.editing;
+    if (inline && this.inlineDraftSubmit) this.inlineDraftSawSnapshot = true;
     const { row, col } = inline ?? this.active;
     const before = this.cellAt(row, col);
     const formulaDraft = !inline && bar && (this.blockedDraft === "formulaBar" || this.formulaBarDirty ||
@@ -566,6 +593,7 @@ export class GroveGrid {
     this.anchor = { row: 0, col: 0 };
     this.focus = { row: 0, col: 0 };
     this.editing = null;
+    this.inlineDraftSubmit = undefined;
     this.editError = null;
     this.draftConflict = null;
     this.blockedDraft = null;
@@ -607,7 +635,10 @@ export class GroveGrid {
     const input = doc.createElement("input");
     input.className = "grove-grid-formulainput";
     input.addEventListener("input", () => {
-      this.formulaBarDirty = input.value !== this.formulaBarProjection();
+      const dirty = input.value !== this.formulaBarProjection();
+      if (dirty && !this.formulaBarDirty) this.formulaBarDraftSubmit = this.captureCellEdit?.();
+      if (!dirty) this.formulaBarDraftSubmit = undefined;
+      this.formulaBarDirty = dirty;
       if (this.blockedDraft === "formulaBar" && this.draftConflict) this.draftConflict.text = input.value;
     });
     input.addEventListener("keydown", (e) => {
@@ -622,7 +653,8 @@ export class GroveGrid {
           // cell text) submits the authoritative cell text via beginEdit with no initial,
           // preserving CR/LF in multiline quoted formulas; a real edit uses the input's
           // value (GROVE-140).
-          this.beginEdit(input.value === this.formulaBarProjection() ? undefined : input.value);
+          const initial = input.value === this.formulaBarProjection() ? undefined : input.value;
+          this.startEdit(initial, this.formulaBarDraftSubmit ?? this.captureCellEdit?.());
           this.commitEdit(true); // focuses the grid on success, keeps the editor on failure
         }
         e.preventDefault();
@@ -1027,6 +1059,7 @@ export class GroveGrid {
     if (this.formulaBar) {
       this.formulaBar.value = this.editing ? this.editing.text : this.formulaBarText();
       this.formulaBarDirty = false;
+      this.formulaBarDraftSubmit = undefined;
       this.refreshNameBox();
     }
 

@@ -182,16 +182,20 @@ class TestWorkbookSocket extends EventTarget {
   }
 }
 
-function mountLiveGrid(t: TestContext) {
+function mountLiveGrid(t: TestContext, initial = setCell(setCell(newEnvelope(), 1, 0, "selected cell"), 2, 0, "different cell")) {
   const dom = new JSDOM("<main></main>");
   const element = dom.window.document.querySelector("main")!;
-  const socket = new TestWorkbookSocket();
+  const sockets: TestWorkbookSocket[] = [];
   let nextKey = 0;
   const session = createWorkbookCollaborationSession({
     workbookId: "workbook",
     baseUrl: "https://grove.test/",
     token: "test-token",
-    socketFactory: () => socket,
+    socketFactory: () => {
+      const socket = new TestWorkbookSocket();
+      sockets.push(socket);
+      return socket;
+    },
     createKey: () => `edit-${++nextKey}`,
   });
   const mounted = mountCollaborativeWorkbookGrid({ session, element, minRows: 5, minCols: 3 });
@@ -200,10 +204,10 @@ function mountLiveGrid(t: TestContext) {
     session.destroy();
     dom.window.close();
   });
-  const initial = setCell(setCell(newEnvelope(), 1, 0, "selected cell"), 2, 0, "different cell");
+  const [socket] = sockets;
   socket.receive({ type: "snapshot", revision: 1, snapshot: initial });
   const publishedSelection = () => socket.sent.filter((frame) => frame.type === "presence").at(-1)?.selection;
-  return { element, grid: mounted.grid!, initial, publishedSelection, session, socket };
+  return { element, grid: mounted.grid!, initial, publishedSelection, session, socket, sockets };
 }
 
 for (const { name, navigate } of [
@@ -269,4 +273,186 @@ test("rolls back selection to the last accepted structural edit when multiple in
   assert.equal(grid.cellAt(2, 0)?.value, "selected cell");
   assert.deepEqual(grid.active, { row: 2, col: 0 });
   assert.deepEqual(publishedSelection(), { sheetId: "s1", row: 2, col: 0, toRow: 2, toCol: 0 });
+});
+
+for (const scenario of [
+  {
+    name: "preserves the target of a blank-cell inline draft across a peer row insert",
+    initial: setCell(newEnvelope(), 1, 1, "invoice"),
+    origin: { row: 1, col: 0 }, moved: { row: 2, col: 0 },
+    structure: { type: "workbook.insertRows", target: { sheetId: "s1", row: 1, count: 1 } },
+    value: undefined, formulaBar: false,
+  },
+  {
+    name: "preserves the target of a formula-bar draft across a peer column insert with equal cell values",
+    initial: setCell(setCell(setCell(newEnvelope(), 0, 0, "existing"), 0, 1, "existing"), 1, 1, "invoice"),
+    origin: { row: 0, col: 1 }, moved: { row: 0, col: 2 },
+    structure: { type: "workbook.insertCols", target: { sheetId: "s1", col: 0, count: 1 } },
+    value: "existing", formulaBar: true,
+  },
+  {
+    name: "preserves the draft target across reconnect when a peer insert leaves an empty snapshot identical",
+    initial: newEnvelope(),
+    origin: { row: 1, col: 0 }, moved: { row: 2, col: 0 },
+    structure: { type: "workbook.insertRows", target: { sheetId: "s1", row: 1, count: 1 } },
+    value: undefined, formulaBar: false, reconnect: true,
+  },
+]) {
+  test(scenario.name, (t) => {
+    const { element, grid, session, socket, sockets } = mountLiveGrid(t, scenario.initial);
+    const { row, col } = scenario.origin;
+    grid.setActive(row, col);
+    if (!scenario.formulaBar) grid.beginEdit();
+    const input = element.querySelector<HTMLInputElement>(scenario.formulaBar ? ".grove-grid-formulainput" : ".grove-grid-editor")!;
+    input.focus();
+    input.value = "invoice memo";
+    const win = element.ownerDocument.defaultView!;
+    input.dispatchEvent(new win.Event("input", { bubbles: true }));
+
+    const shifted = apply(scenario.initial, scenario.structure);
+    socket.receive({ type: "snapshot", revision: 2, snapshot: shifted });
+    assert.equal(session.state.confirmed?.revision, 2);
+    assert.equal(grid.cellAt(row, col)?.value, scenario.value);
+    input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    assert.equal(grid.cellAt(row, col)?.value, scenario.value, "confirming the draft must preserve the reused cell");
+
+    const submit = socket.sent.find((frame) => frame.type === "submit");
+    assert.ok(submit);
+    assert.equal(submit.baseRevision, 1);
+    assert.deepEqual(submit.command, {
+      type: "workbook.setCell", target: { sheetId: "s1", row, col }, value: "invoice memo",
+    });
+    assert.equal(grid.cellAt(scenario.moved.row, scenario.moved.col)?.value, scenario.value);
+
+    let acknowledging = socket;
+    if (scenario.reconnect) {
+      assert.equal(contentHash(shifted), contentHash(scenario.initial));
+      session.reconnect();
+      acknowledging = sockets[1];
+      acknowledging.receive({ type: "snapshot", revision: 2, snapshot: shifted });
+      assert.deepEqual(acknowledging.sent.filter((frame) => frame.type === "submit"), [submit]);
+      assert.equal(grid.cellAt(row, col)?.value, scenario.value);
+    }
+
+    // The Go server rebases the original target before acknowledging the edit.
+    const accepted = apply(shifted, { ...submit.command, target: { sheetId: "s1", ...scenario.moved } });
+    acknowledging.receive({ type: "ack", key: submit.key, revision: 3, snapshot: accepted, hash: contentHash(accepted) });
+    assert.equal(grid.cellAt(row, col)?.value, scenario.value);
+    assert.equal(grid.cellAt(scenario.moved.row, scenario.moved.col)?.value, "invoice memo");
+    assert.deepEqual(session.state.pending, []);
+  });
+}
+
+test("preserves a queued draft for review when its predecessor acknowledgment skips an invisible insert", (t) => {
+  const { element, grid, initial, session, socket } = mountLiveGrid(t, newEnvelope());
+  grid.apply({ type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: "local predecessor" });
+  const submit = socket.sent.find((frame) => frame.type === "submit");
+  assert.ok(submit);
+
+  grid.setActive(1, 0);
+  grid.beginEdit("invoice memo");
+  const input = element.querySelector<HTMLInputElement>(".grove-grid-editor")!;
+  input.dispatchEvent(new element.ownerDocument.defaultView!.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  const draft = session.state.pending[1];
+  assert.ok(draft);
+  assert.equal(draft.status, "queued");
+
+  const shifted = apply(initial, { type: "workbook.insertRows", target: { sheetId: "s1", row: 1, count: 1 } });
+  assert.equal(contentHash(shifted), contentHash(initial));
+  const accepted = apply(shifted, submit.command);
+  socket.receive({ type: "ack", key: submit.key, revision: 3, snapshot: accepted, hash: contentHash(accepted) });
+
+  assert.deepEqual(socket.sent.filter((frame) => frame.type === "submit"), [submit]);
+  assert.deepEqual(session.state.pending.map(({ key, status }) => ({ key, status })), [{ key: draft.key, status: "conflict" }]);
+  assert.equal(session.state.pending[0].command.value, "invoice memo");
+  assert.equal(grid.cellAt(1, 0), null);
+});
+
+test("preserves a queued draft for review after a matching-revision predecessor is discarded", (t) => {
+  const { grid, initial, session, socket } = mountLiveGrid(t, newEnvelope());
+  grid.apply({ type: "workbook.clearCell", target: { sheetId: "s1", row: 1, col: 0 } });
+  const predecessor = socket.sent.find((frame) => frame.type === "submit");
+  assert.ok(predecessor);
+
+  grid.setActive(2, 0);
+  grid.beginEdit("invoice memo");
+  grid.commitEdit(false);
+  const draft = session.state.pending[1];
+  assert.ok(draft);
+  assert.equal(draft.status, "queued");
+
+  const shifted = apply(initial, { type: "workbook.deleteRows", target: { sheetId: "s1", row: 1, count: 1 } });
+  assert.equal(contentHash(shifted), contentHash(initial));
+  socket.receive({
+    type: "error", code: "conflict", message: "deleted rows or columns overlap the target range",
+    key: predecessor.key, revision: 2, snapshot: shifted,
+  });
+  session.discard(predecessor.key);
+
+  assert.deepEqual(socket.sent.filter((frame) => frame.type === "submit"), [predecessor]);
+  assert.deepEqual(session.state.pending.map(({ key, status }) => ({ key, status })), [{ key: draft.key, status: "conflict" }]);
+  assert.equal(session.state.pending[0].command.value, "invoice memo");
+  assert.equal(grid.cellAt(2, 0), null);
+});
+
+test("retains an anchored draft for review when a peer deletes its row", (t) => {
+  const { grid, initial, session, socket } = mountLiveGrid(t, newEnvelope());
+  grid.setActive(1, 0);
+  grid.beginEdit("invoice memo");
+  const shifted = apply(initial, { type: "workbook.deleteRows", target: { sheetId: "s1", row: 1, count: 1 } });
+  socket.receive({ type: "snapshot", revision: 2, snapshot: shifted });
+
+  grid.commitEdit(false);
+  const submit = socket.sent.find((frame) => frame.type === "submit");
+  assert.ok(submit);
+  assert.equal(submit.baseRevision, 1);
+  socket.receive({
+    type: "error", code: "conflict", message: "deleted rows or columns overlap the target range",
+    key: submit.key, revision: 2, snapshot: shifted,
+  });
+
+  assert.equal(grid.cellAt(1, 0), null);
+  assert.equal(session.state.pending.length, 1);
+  assert.equal(session.state.pending[0].status, "conflict");
+  assert.deepEqual(session.state.pending[0].command, {
+    type: "workbook.setCell", target: { sheetId: "s1", row: 1, col: 0 }, value: "invoice memo",
+  });
+});
+
+test("submits an open draft after its predecessor is confirmed at the next revision", (t) => {
+  const { grid, initial, socket } = mountLiveGrid(t, newEnvelope());
+  grid.apply({ type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: "local predecessor" });
+  const predecessor = socket.sent.find((frame) => frame.type === "submit");
+  assert.ok(predecessor);
+
+  grid.setActive(1, 0);
+  grid.beginEdit("invoice memo");
+  const accepted = apply(initial, predecessor.command);
+  socket.receive({ type: "ack", key: predecessor.key, revision: 2, snapshot: accepted, hash: contentHash(accepted) });
+
+  grid.commitEdit(false);
+  const submits = socket.sent.filter((frame) => frame.type === "submit");
+  assert.equal(submits.length, 2);
+  assert.equal(submits[1].baseRevision, 2);
+  assert.deepEqual(submits[1].command, {
+    type: "workbook.setCell", target: { sheetId: "s1", row: 1, col: 0 }, value: "invoice memo",
+  });
+  assert.equal(grid.cellAt(1, 0)?.value, "invoice memo");
+});
+
+test("preserves the opening address for review if a local shift follows a peer shift during an edit", (t) => {
+  const { grid, initial, socket } = mountLiveGrid(t, newEnvelope());
+  grid.setActive(1, 0);
+  grid.beginEdit("invoice memo");
+  const shifted = apply(initial, { type: "workbook.insertRows", target: { sheetId: "s1", row: 1, count: 1 } });
+  socket.receive({ type: "snapshot", revision: 2, snapshot: shifted });
+
+  grid.insertCols(0);
+  grid.commitEdit(false);
+  assert.deepEqual(grid.getDraftConflict(), {
+    sheetId: "s1", row: 1, col: 0, text: "invoice memo", reason: "cell_changed",
+  });
+  const submitted = socket.sent.filter((frame) => frame.type === "submit");
+  assert.deepEqual(submitted.map(({ command }) => command.type), ["workbook.insertCols"]);
+  assert.equal(grid.cellAt(1, 1), null);
 });

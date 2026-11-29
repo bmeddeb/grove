@@ -4,7 +4,7 @@ import type { WorkbookRangeSelection } from "./workbook-sync.js";
 import type { Envelope } from "./workbook.js";
 
 export interface CollaborativeWorkbookGridOptions {
-  session: Pick<WorkbookCollaborationSession, "state" | "subscribe" | "submit" | "setSelection">;
+  session: Pick<WorkbookCollaborationSession, "state" | "subscribe" | "submit" | "setSelection" | "captureCellEdit">;
   element?: HTMLElement;
   minRows?: number;
   minCols?: number;
@@ -40,6 +40,21 @@ export function mountCollaborativeWorkbookGrid({
     session.setSelection(selected);
   };
 
+  const submitLocal = (submit: () => string, recordKey?: (key: string) => void) => {
+    if (!grid) throw new Error("collaborative grid is detached");
+    submitting = true;
+    try {
+      // The grid applies this response locally. Ignore the synchronous echo.
+      const key = submit();
+      lastSnapshot = visibleSnapshot(session.state);
+      if (!lastSnapshot) throw new Error("collaboration has no workbook snapshot");
+      recordKey?.(key);
+      return structuredClone(lastSnapshot);
+    } finally {
+      submitting = false;
+    }
+  };
+
   const unsubscribe = session.subscribe((state) => {
     const snapshot = visibleSnapshot(state);
     if (detached || submitting || !snapshot || snapshot === lastSnapshot) return;
@@ -60,19 +75,11 @@ export function mountCollaborativeWorkbookGrid({
       workbook: snapshot, element, minRows, minCols,
       onSelection: publishSelection,
       submitCommand(command, recordKey) {
-        if (!grid) throw new Error("collaborative grid is detached");
-        submitting = true;
-        try {
-          // The grid applies this response as a local edit. Ignore the session's
-          // synchronous echo so the grid doesn't treat it as a remote conflict.
-          const key = session.submit(command);
-          lastSnapshot = visibleSnapshot(session.state);
-          if (!lastSnapshot) throw new Error("collaboration has no workbook snapshot");
-          recordKey?.(key);
-          return structuredClone(lastSnapshot);
-        } finally {
-          submitting = false;
-        }
+        return submitLocal(() => session.submit(command), recordKey);
+      },
+      captureCellEdit() {
+        const submit = session.captureCellEdit?.();
+        return submit && ((command) => submitLocal(() => submit(command)));
       },
     });
     publishSelection();

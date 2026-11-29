@@ -1,4 +1,4 @@
-import { apply, canonicalJSON, findSheet, GroveError, type Command, type Envelope } from "./workbook.js";
+import { apply, canonicalJSON, contentHash, findSheet, GroveError, type Command, type Envelope } from "./workbook.js";
 import {
   readWorkbookSyncMessage,
   validWorkbookSelection,
@@ -48,6 +48,7 @@ export interface WorkbookCollaborationSession {
   readonly state: WorkbookCollaborationState;
   subscribe(listener: (state: WorkbookCollaborationState) => void): () => void;
   submit(command: Command): string;
+  captureCellEdit?(): (command: Command) => string;
   setSelection(selection: WorkbookRangeSelection | null): void;
   retry(key: string, command: Command): string;
   discard(key: string): void;
@@ -59,7 +60,10 @@ interface Pending {
   key: string;
   command: Command;
   basis: string;
-  request?: string;
+  request?: { baseRevision: number; serialized: string };
+  accepted?: { revision: number; hash: string };
+  projectedBase?: { revision: number; queueGeneration: number };
+  deferredDraft?: Envelope;
   error?: WorkbookSyncProblem;
 }
 
@@ -89,13 +93,13 @@ function editBasis(command: Command, env: Envelope): string {
   return canonicalJSON(env.content);
 }
 
-function requestFor(item: Pending, baseRevision: number): string {
+function requestFor(item: Pending, baseRevision: number): NonNullable<Pending["request"]> {
   const message: WorkbookSyncSubmission = { type: "submit", key: item.key, baseRevision, command: item.command };
   const serialized = JSON.stringify(message);
   if (new TextEncoder().encode(serialized).length > maxFrameBytes) {
     throw new GroveError("payload_too_large", "The workbook edit exceeds the collaboration message limit");
   }
-  return serialized;
+  return { baseRevision, serialized };
 }
 
 class Session implements WorkbookCollaborationSession {
@@ -104,6 +108,8 @@ class Session implements WorkbookCollaborationSession {
   readonly #createKey: () => string;
   readonly #listeners = new Set<(state: WorkbookCollaborationState) => void>();
   readonly #queue: Pending[] = [];
+  // Replacing or dropping a predecessor invalidates drafts based on its edits.
+  #queueGeneration = 0;
   #connection: WorkbookCollaborationState["connection"] = "connecting";
   #confirmed: WorkbookSyncRevision | null = null;
   #optimistic: Envelope | null = null;
@@ -147,6 +153,53 @@ class Session implements WorkbookCollaborationSession {
   }
 
   submit(command: Command): string {
+    return this.#submit(command);
+  }
+
+  captureCellEdit(): (command: Command) => string {
+    const openingHead = this.#confirmed;
+    const openingView = this.#optimistic;
+    const dependencies = [...this.#queue];
+    const first = dependencies[0];
+    const basedOnHead = first
+      ? first.request?.baseRevision === openingHead?.revision
+      : openingHead?.snapshot === openingView;
+    return (command) => {
+      if (command.type !== "workbook.setCell" && command.type !== "workbook.clearCell") {
+        throw new GroveError("invalid_command", "A cell draft can only set or clear one cell");
+      }
+      const ambiguous = new GroveError("conflict", "The workbook changed while this draft was open. Review the cell before submitting again.");
+      if (!basedOnHead || !openingHead || !openingView || !this.#confirmed || !this.#optimistic) throw ambiguous;
+
+      // A sequence of contiguous acknowledgements can confirm the view on
+      // which this edit started. Equal cell values alone cannot prove that
+      // coordinates survived a skipped structural revision.
+      let acceptedCount = 0;
+      for (const item of dependencies) {
+        if (!item.accepted) break;
+        if (item.accepted.revision !== openingHead.revision + acceptedCount + 1) throw ambiguous;
+        acceptedCount++;
+      }
+      const expectedRevision = openingHead.revision + dependencies.length;
+      if (acceptedCount === dependencies.length && !this.#queue.length) {
+        const last = dependencies.at(-1);
+        if (last && last.accepted?.hash !== contentHash(openingView)) throw ambiguous;
+        if (this.#confirmed.revision > expectedRevision) {
+          return this.#submit(command, { revision: expectedRevision, snapshot: openingView });
+        }
+        return this.#submit(command);
+      }
+      const remaining = dependencies.slice(acceptedCount);
+      if (this.#confirmed.revision !== openingHead.revision + acceptedCount ||
+        this.#queue.length !== remaining.length || !remaining.every((item, i) => item === this.#queue[i]) ||
+        (openingView !== this.#optimistic && contentHash(openingView) !== contentHash(this.#optimistic))) {
+        throw ambiguous;
+      }
+      return this.#submit(command, undefined, expectedRevision);
+    };
+  }
+
+  #submit(command: Command, openingHead?: WorkbookSyncRevision, requiredBaseRevision?: number): string {
     this.#requireOpen();
     if (!this.#confirmed || !this.#optimistic) {
       throw new GroveError("not_ready", "Wait for the initial workbook snapshot");
@@ -154,12 +207,22 @@ class Session implements WorkbookCollaborationSession {
     if (this.#queue.some((item) => item.error)) {
       throw new GroveError("conflict", "Resolve the pending conflict before editing");
     }
-    const item = this.#makePending(command, this.#optimistic);
-    const result = apply(this.#optimistic, item.command);
-    const request = requestFor(item, this.#confirmed.revision);
+    if (this.#queue[0]?.deferredDraft) {
+      throw new GroveError("conflict", "Wait for the server to resolve the earlier cell edit");
+    }
+    const base = openingHead?.snapshot ?? this.#optimistic;
+    const item = this.#makePending(command, base);
+    if (requiredBaseRevision !== undefined) {
+      item.projectedBase = { revision: requiredBaseRevision, queueGeneration: this.#queueGeneration };
+    }
+    const result = apply(base, item.command);
+    const request = requestFor(item, openingHead?.revision ?? this.#confirmed.revision);
     if (this.#queue.length === 0) item.request = request;
+    // When the server must rebase an older address, keep the open view on the
+    // confirmed head and retain the draft on its original snapshot for review.
+    if (openingHead) item.deferredDraft = result;
+    else this.#optimistic = result;
     this.#queue.push(item);
-    this.#optimistic = result;
     this.#sendNext();
     this.#notify();
     return item.key;
@@ -180,6 +243,7 @@ class Session implements WorkbookCollaborationSession {
     const item = this.#makePending(command, head.snapshot);
     const result = apply(head.snapshot, item.command);
     item.request = requestFor(item, head.revision);
+    this.#queueGeneration++;
     this.#queue[0] = item;
     this.#project(result, 1);
     this.#sendNext();
@@ -189,6 +253,7 @@ class Session implements WorkbookCollaborationSession {
 
   discard(key: string): void {
     const head = this.#requireConflict(key);
+    this.#queueGeneration++;
     this.#queue.shift();
     this.#project(head.snapshot);
     this.#sendNext();
@@ -242,12 +307,20 @@ class Session implements WorkbookCollaborationSession {
     for (const listener of [...this.#listeners]) listener(state);
   }
 
+  #matchesDraftBase(item: Pending, revision?: number): boolean {
+    const base = item.projectedBase;
+    return !base || (base.queueGeneration === this.#queueGeneration && (revision === undefined || base.revision === revision));
+  }
+
   #project(base: Envelope, start = 0): void {
     let current = base;
     for (let index = start; index < this.#queue.length; index++) {
       const item = this.#queue[index];
-      if (item.error) break;
+      if (item.error || item.deferredDraft) break;
       try {
+        if (!item.request && !this.#matchesDraftBase(item, index === 0 ? this.#confirmed?.revision : undefined)) {
+          throw new GroveError("conflict", "The workbook changed around this pending cell edit");
+        }
         if (item.basis !== editBasis(item.command, current)) {
           throw new GroveError("conflict", "The workbook changed around this pending edit");
         }
@@ -264,7 +337,9 @@ class Session implements WorkbookCollaborationSession {
         break;
       }
     }
-    this.#draft = this.#queue.some((item) => item.error) ? this.#draft ?? this.#optimistic : null;
+    this.#draft = this.#queue.some((item) => item.error)
+      ? this.#draft ?? this.#queue[0]?.deferredDraft ?? this.#optimistic
+      : null;
     this.#optimistic = current;
   }
 
@@ -356,7 +431,7 @@ class Session implements WorkbookCollaborationSession {
       || !item?.request || item.error) return;
     this.#sentKey = item.key;
     this.#watch(socket);
-    this.#send(socket, item.request);
+    this.#send(socket, item.request.serialized);
   }
 
   #acceptHead(head: WorkbookSyncRevision): void {
@@ -372,7 +447,7 @@ class Session implements WorkbookCollaborationSession {
     if (next && !next.error && head.revision > ack.revision) {
       // Preserve the last known base of the next intent. Only the server has
       // the intervening operations to decide whether it can be moved safely.
-      if (next.basis === editBasis(next.command, ack.snapshot)) {
+      if (this.#matchesDraftBase(next, ack.revision) && next.basis === editBasis(next.command, ack.snapshot)) {
         try {
           next.request = requestFor(next, ack.revision);
           return;
@@ -395,12 +470,15 @@ class Session implements WorkbookCollaborationSession {
         this.#connection = "connected";
         this.#reconnectAttempts = 0;
         this.#problem = undefined;
-        if (!this.#queue[0]?.request || this.#queue[0].error) this.#project(this.#confirmed!.snapshot);
+        if (!this.#queue[0]?.request || this.#queue[0].error || this.#queue[0].deferredDraft) {
+          this.#project(this.#confirmed!.snapshot);
+        }
         if (first && this.#selection) this.#sendPresence();
         break;
       }
       case "ack":
         if (message.key !== this.#sentKey || this.#queue[0]?.key !== message.key) return;
+        this.#queue[0].accepted = { revision: message.revision, hash: message.hash };
         this.#clearWatch();
         this.#queue.shift();
         this.#problem = undefined;
