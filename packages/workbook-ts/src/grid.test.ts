@@ -884,3 +884,47 @@ test("GROVE-131: the menu stays inside a narrow viewport", () => {
   }
   grid.destroy();
 });
+
+// GROVE-136: in a viewport shorter than the menu, repositioning alone leaves the bottom
+// actions clipped below the screen. The menu must cap its height to the viewport and
+// scroll internally so all six actions stay reachable, while a viewport tall enough to
+// fit it keeps the normal clamped placement (GROVE-131) with no height cap.
+test("GROVE-136: the menu caps its height and scrolls in a short viewport", () => {
+  const { grid, el } = domGrid();
+  const win = el.ownerDocument.defaultView!;
+  const ow = win.innerWidth;
+  const oh = win.innerHeight;
+  Object.defineProperty(win, "innerWidth", { value: 500, configurable: true });
+  try {
+    const td = el.querySelector<HTMLElement>('td[data-row="4"][data-col="3"]')!;
+    // 140px tall: the six-action menu estimates 188px, so it must cap and scroll.
+    Object.defineProperty(win, "innerHeight", { value: 140, configurable: true });
+    td.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 480, clientY: 130 }));
+    let menu = el.querySelector<HTMLElement>(".grove-grid-menu")!;
+    const items = menu.querySelectorAll<HTMLElement>(".grove-grid-menu-item");
+    assert.equal(items.length, 6);
+    // The previously clipped bottom action is present and reachable.
+    assert.equal(items[items.length - 1].textContent, "Delete column");
+    assert.equal(menu.style.top, "0px");
+    assert.equal(menu.style.maxHeight, "140px");
+    assert.equal(menu.style.overflowY, "auto");
+    assert.ok(parseInt(menu.style.maxHeight, 10) <= 140);
+    // Keyboard focus reaches the last action inside the scroll container.
+    items[items.length - 1].focus();
+    assert.equal(el.ownerDocument.activeElement, items[items.length - 1]);
+    // Dismiss, then reopen in a tall viewport: placement is retained and uncapped.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    assert.equal(el.querySelector(".grove-grid-menu"), null);
+    Object.defineProperty(win, "innerHeight", { value: 330, configurable: true });
+    td.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 480, clientY: 320 }));
+    menu = el.querySelector<HTMLElement>(".grove-grid-menu")!;
+    const top = parseInt(menu.style.top, 10);
+    const mh = menu.offsetHeight || 6 * 30 + 8;
+    assert.ok(top >= 0 && top + mh <= 330);
+    assert.equal(menu.style.maxHeight, "");
+  } finally {
+    Object.defineProperty(win, "innerWidth", { value: ow, configurable: true });
+    Object.defineProperty(win, "innerHeight", { value: oh, configurable: true });
+  }
+  grid.destroy();
+});

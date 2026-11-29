@@ -972,7 +972,9 @@ export class GroveGrid {
   // clampMenuToViewport keeps the fixed-position menu inside the usable viewport so
   // every action stays reachable near an edge; it cannot be scrolled into view
   // otherwise (GROVE-131). Measurements fall back to estimates when the host reports
-  // zero size (e.g. jsdom).
+  // zero size (e.g. jsdom). When the menu is taller than the viewport, repositioning
+  // alone cannot reveal the bottom actions, so it is pinned to the top and its height
+  // capped to let the list scroll internally (GROVE-136).
   private clampMenuToViewport(menu: HTMLElement, x: number, y: number, itemCount: number): void {
     const win = menu.ownerDocument.defaultView;
     const vw = win?.innerWidth ?? 0;
@@ -980,7 +982,12 @@ export class GroveGrid {
     const mw = menu.offsetWidth || 168;
     const mh = menu.offsetHeight || itemCount * 30 + 8;
     const left = vw > 0 ? Math.max(0, Math.min(x, vw - mw)) : x;
-    const top = vh > 0 ? Math.max(0, Math.min(y, vh - mh)) : y;
+    let top = vh > 0 ? Math.max(0, Math.min(y, vh - mh)) : y;
+    if (vh > 0 && mh > vh) {
+      top = 0;
+      menu.style.maxHeight = `${vh}px`;
+      menu.style.overflowY = "auto";
+    }
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
   }
