@@ -7,15 +7,20 @@
 //	grove-core apply        # stdin {"base":<envelope>,"command":<cmd>} -> {"snapshot","hash"} or {"error"}
 //	grove-core hash         # stdin <envelope> -> {"hash"}
 //	grove-core gen-corpus <path>   # fill recorded expectations in a corpus file
+//	grove-core workbook-import <csv|xlsx>  # stdin file -> workbook JSON snapshot
+//	grove-core workbook-export <csv|xlsx> [sheetId]  # stdin workbook JSON -> file
 package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/bmeddeb/grove/core/conformance"
 	"github.com/bmeddeb/grove/core/document"
+	"github.com/bmeddeb/grove/core/importexport"
 	"github.com/bmeddeb/grove/core/workbook"
 )
 
@@ -57,6 +62,26 @@ func main() {
 		if err := runWorkbookHash(); err != nil {
 			fail(err)
 		}
+	case "workbook-import":
+		if len(os.Args) != 3 {
+			usage()
+			os.Exit(2)
+		}
+		if err := runWorkbookImport(os.Args[2]); err != nil {
+			fail(err)
+		}
+	case "workbook-export":
+		if len(os.Args) < 3 || len(os.Args) > 4 || (len(os.Args) == 4 && os.Args[2] != "csv") {
+			usage()
+			os.Exit(2)
+		}
+		var sheetID string
+		if len(os.Args) == 4 {
+			sheetID = os.Args[3]
+		}
+		if err := runWorkbookExport(os.Args[2], sheetID); err != nil {
+			fail(err)
+		}
 	default:
 		usage()
 		os.Exit(2)
@@ -65,6 +90,8 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: grove-core <apply|hash|gen-corpus <path>|workbook-apply|workbook-hash|gen-workbook-corpus <path>>")
+	fmt.Fprintln(os.Stderr, "       grove-core workbook-import <csv|xlsx>")
+	fmt.Fprintln(os.Stderr, "       grove-core workbook-export <csv [sheetId]|xlsx>")
 }
 
 func fail(err error) {
@@ -73,6 +100,8 @@ func fail(err error) {
 		writeJSON(map[string]any{"error": map[string]string{"code": de.Code, "message": de.Message}})
 	} else if we, ok := err.(*workbook.Error); ok {
 		writeJSON(map[string]any{"error": map[string]string{"code": we.Code, "message": we.Message}})
+	} else if errors.Is(err, importexport.ErrInputTooLarge) {
+		writeJSON(map[string]any{"error": map[string]string{"code": "payload_too_large", "message": err.Error()}})
 	} else {
 		writeJSON(map[string]any{"error": map[string]string{"code": "internal", "message": err.Error()}})
 	}
@@ -188,4 +217,56 @@ func runWorkbookHash() error {
 	}
 	writeJSON(map[string]any{"hash": hash})
 	return nil
+}
+
+func runWorkbookImport(format string) error {
+	var convert func([]byte) (*workbook.Envelope, error)
+	var limit int64
+	switch format {
+	case "csv":
+		convert, limit = importexport.ImportCSV, importexport.MaxCSVBytes
+	case "xlsx":
+		convert, limit = importexport.ImportXLSX, importexport.MaxXLSXBytes
+	default:
+		return &workbook.Error{Code: "invalid_format", Message: "workbook import format must be csv or xlsx"}
+	}
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > limit {
+		return importexport.ErrInputTooLarge
+	}
+	env, err := convert(data)
+	if err != nil {
+		if errors.Is(err, importexport.ErrInputTooLarge) {
+			return err
+		}
+		return &workbook.Error{Code: workbook.CodeInvalidSchema, Message: err.Error()}
+	}
+	return json.NewEncoder(os.Stdout).Encode(env)
+}
+
+func runWorkbookExport(format, sheetID string) error {
+	if format != "csv" && format != "xlsx" {
+		return &workbook.Error{Code: "invalid_format", Message: "workbook export format must be csv or xlsx"}
+	}
+	var env workbook.Envelope
+	decoder := json.NewDecoder(os.Stdin)
+	decoder.UseNumber()
+	if err := decoder.Decode(&env); err != nil {
+		return &workbook.Error{Code: workbook.CodeInvalidSchema, Message: err.Error()}
+	}
+	var data []byte
+	var err error
+	if format == "csv" {
+		data, err = importexport.ExportCSV(&env, sheetID)
+	} else {
+		data, err = importexport.ExportXLSX(&env)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(data)
+	return err
 }
