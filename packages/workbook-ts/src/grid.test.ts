@@ -156,3 +156,67 @@ test("keyboard navigation moves the active cell", () => {
   assert.deepEqual(grid.selectionRange(), { row: 1, col: 1, toRow: 1, toCol: 2 });
   grid.destroy();
 });
+
+// GROVE-102: keystrokes in the focused formula bar stay with the bar. Ordinary
+// editing issues no clear commands, and Enter commits once and advances once.
+test("formula bar editing keeps keystrokes and does not clear cells", () => {
+  const wb = newEnvelope();
+  wb.content.sheets[0].cells = [
+    { row: 0, col: 0, value: 1 },
+    { row: 0, col: 1, value: 2 },
+    { row: 1, col: 0, value: 3 },
+    { row: 1, col: 1, value: 4 },
+  ];
+  const cmds: Command[] = [];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  let grid: GroveGrid;
+  grid = createGroveGrid({
+    workbook: wb,
+    element: el,
+    submitCommand: (cmd) => {
+      cmds.push(cmd);
+      return apply(grid.getEnvelope(), cmd);
+    },
+  });
+  grid.setActive(0, 0);
+  grid.moveActive(1, 1, true); // multi-cell selection (0,0)-(1,1), active (1,1)
+  const input = el.querySelector<HTMLInputElement>(".grove-grid-formulainput")!;
+  input.focus();
+  for (const key of ["Backspace", "Delete", "a", "ArrowLeft", "ArrowRight", "Escape"]) {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+  assert.equal(cmds.length, 0); // no clear/hijack commands from formula-bar typing
+  assert.equal(grid.cellAt(0, 0)?.value, 1);
+  assert.equal(grid.cellAt(1, 1)?.value, 4);
+
+  input.value = "99";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(cmds.length, 1); // committed once
+  assert.equal(cmds[0].type, "workbook.setCell");
+  assert.equal(cmds[0].value, 99);
+  assert.deepEqual(cmds[0].target, { sheetId: "s1", row: 1, col: 1 });
+  assert.deepEqual(grid.active, { row: 2, col: 1 }); // advanced exactly once
+  grid.destroy();
+});
+
+// GROVE-103: a sparse workbook far from A1 renders a bounded window, and far cells
+// stay reachable as navigation scrolls the window.
+test("sparse far cells render a bounded reachable window", () => {
+  const wb = newEnvelope();
+  wb.content.sheets[0].cells = [{ row: 100, col: 100, value: "far" }];
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const grid = createGroveGrid({ workbook: wb, element: el, minRows: 20, minCols: 10 });
+  const table = el.querySelector("table.grove-grid-table")!;
+  assert.equal(table.querySelectorAll("td.grove-grid-cell").length, 200); // bounded 20x10
+  grid.setActive(100, 100);
+  assert.equal(table.querySelectorAll("td.grove-grid-cell").length, 200); // still bounded
+  const far = table.querySelector('td[data-row="100"][data-col="100"]')!;
+  assert.ok(far);
+  assert.equal(far.textContent, "far");
+  grid.setActive(0, 0); // scroll back
+  assert.equal(table.querySelectorAll("td.grove-grid-cell").length, 200);
+  assert.ok(table.querySelector('td[data-row="0"][data-col="0"]'));
+  grid.destroy();
+});

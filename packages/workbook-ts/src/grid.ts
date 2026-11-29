@@ -81,6 +81,11 @@ export class GroveGrid {
   private onSelection?: GroveGridOptions["onSelection"];
   private minRows: number;
   private minCols: number;
+  // Top-left of the bounded render window. The grid renders a fixed viewport of
+  // minRows x minCols cells and scrolls this origin to follow the active cell, so a
+  // sparse workbook far from A1 never produces a dense table (GROVE-103).
+  private rowOffset = 0;
+  private colOffset = 0;
 
   sheetId: string;
   active: CellPos = { row: 0, col: 0 };
@@ -278,12 +283,19 @@ export class GroveGrid {
     const input = doc.createElement("input");
     input.className = "grove-grid-formulainput";
     input.addEventListener("keydown", (e) => {
+      // Keep every keystroke with the focused formula bar: stop propagation so the
+      // grid never sees Backspace/Delete (which would clear the selection), printable
+      // keys (which would hijack the draft into an inline edit), or Enter (which
+      // would advance a second time). Text editing and arrows stay native (GROVE-102).
+      e.stopPropagation();
       if (e.key === "Enter") {
         this.beginEdit(input.value);
         this.commitEdit(true);
+        this.root?.focus();
         e.preventDefault();
       } else if (e.key === "Escape") {
         this.cancelEdit();
+        this.root?.focus();
         e.preventDefault();
       }
     });
@@ -310,23 +322,32 @@ export class GroveGrid {
     this.render();
   }
 
-  private extent(): { rows: number; cols: number } {
-    let maxRow = 0;
-    let maxCol = 0;
-    for (const c of this.getSheet().cells) {
-      if (c.row > maxRow) maxRow = c.row;
-      if (c.col > maxCol) maxCol = c.col;
-    }
-    maxRow = Math.max(maxRow, this.active.row, this.focus.row);
-    maxCol = Math.max(maxCol, this.active.col, this.focus.col);
-    return { rows: Math.max(this.minRows, maxRow + 2), cols: Math.max(this.minCols, maxCol + 2) };
+  // viewport is the bounded number of rows/columns rendered at once. It is fixed
+  // (minRows x minCols) regardless of how far the data or active cell extends.
+  private viewport(): { rows: number; cols: number } {
+    return { rows: this.minRows, cols: this.minCols };
+  }
+
+  // ensureVisible scrolls the render window so the active cell stays inside it,
+  // keeping far sparse cells reachable while the DOM size stays bounded.
+  private ensureVisible(): void {
+    const { rows, cols } = this.viewport();
+    if (this.active.row < this.rowOffset) this.rowOffset = this.active.row;
+    else if (this.active.row >= this.rowOffset + rows) this.rowOffset = this.active.row - rows + 1;
+    if (this.active.col < this.colOffset) this.colOffset = this.active.col;
+    else if (this.active.col >= this.colOffset + cols) this.colOffset = this.active.col - cols + 1;
+    this.rowOffset = Math.max(0, this.rowOffset);
+    this.colOffset = Math.max(0, this.colOffset);
   }
 
   render(): void {
     if (!this.table || !this.root) return;
     const doc = this.table.ownerDocument;
     const sheet = this.getSheet();
-    const { rows, cols } = this.extent();
+    this.ensureVisible();
+    const { rows, cols } = this.viewport();
+    const rowStart = this.rowOffset;
+    const colStart = this.colOffset;
     const sel = this.selectionRange();
     const byPos = new Map<string, Cell>();
     for (const c of sheet.cells) byPos.set(`${c.row},${c.col}`, c);
@@ -357,7 +378,7 @@ export class GroveGrid {
     const corner = doc.createElement("th");
     corner.className = "grove-grid-corner";
     headRow.appendChild(corner);
-    for (let c = 0; c < cols; c++) {
+    for (let c = colStart; c < colStart + cols; c++) {
       const th = doc.createElement("th");
       th.className = "grove-grid-colhead";
       th.textContent = colName(c);
@@ -367,13 +388,13 @@ export class GroveGrid {
     this.table.appendChild(thead);
 
     const tbody = doc.createElement("tbody");
-    for (let r = 0; r < rows; r++) {
+    for (let r = rowStart; r < rowStart + rows; r++) {
       const tr = doc.createElement("tr");
       const rh = doc.createElement("th");
       rh.className = "grove-grid-rowhead";
       rh.textContent = String(r + 1);
       tr.appendChild(rh);
-      for (let c = 0; c < cols; c++) {
+      for (let c = colStart; c < colStart + cols; c++) {
         const td = doc.createElement("td");
         td.className = "grove-grid-cell";
         td.dataset.row = String(r);

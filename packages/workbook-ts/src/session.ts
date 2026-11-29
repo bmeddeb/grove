@@ -44,6 +44,9 @@ export interface WorkbookSession {
   user: GroveUser;
   state: SessionState;
   flush: () => Promise<void>;
+  // pendingCommands returns the unapplied intents retained for recovery (e.g. after
+  // an accepted snapshot invalidated a later edit). Empty once fully confirmed.
+  pendingCommands: () => Command[];
   destroy: () => void;
 }
 
@@ -78,6 +81,9 @@ export async function createWorkbookSession(opts: SessionOptions): Promise<Workb
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<void> | null = null;
   let lastError = false;
+  // conflict is set when an accepted authoritative snapshot invalidates a pending
+  // edit; the queue is retained for recovery and draining pauses (GROVE-104).
+  let conflict = false;
   let destroyed = false;
 
   const setState = (s: SessionState) => {
@@ -85,15 +91,25 @@ export async function createWorkbookSession(opts: SessionOptions): Promise<Workb
     opts.onState?.(s);
   };
 
-  const reconcile = (snapshot: Envelope) => {
+  // reconcile replays the pending intents onto an accepted authoritative snapshot.
+  // It returns true when every queued intent still applies. If one fails, the
+  // snapshot invalidates a pending edit: retain the whole queue for recovery, show
+  // the authoritative state, and surface a conflict instead of silently discarding
+  // the edits and reporting confirmed (GROVE-104).
+  const reconcile = (snapshot: Envelope): boolean => {
     let expected = snapshot;
-    try {
-      for (const cmd of queue) expected = apply(expected, cmd);
-    } catch {
-      queue = [];
-      expected = snapshot;
+    for (const cmd of queue) {
+      try {
+        expected = apply(expected, cmd);
+      } catch {
+        conflict = true;
+        grid.reset(snapshot);
+        return false;
+      }
     }
+    conflict = false;
     if (canonicalJSON(grid.getEnvelope()) !== canonicalJSON(expected)) grid.reset(expected);
+    return true;
   };
 
   const drain = (): Promise<void> => {
@@ -113,8 +129,11 @@ export async function createWorkbookSession(opts: SessionOptions): Promise<Workb
         if (result.status === "accepted") {
           unacknowledged = null;
           baseRevision = result.revision;
-          if (result.snapshot) reconcile(result.snapshot);
-          setState({ status: queue.length ? "pending" : "confirmed", revision: baseRevision });
+          const ok = result.snapshot ? reconcile(result.snapshot) : true;
+          setState({
+            status: !ok ? "conflict" : queue.length ? "pending" : "confirmed",
+            revision: baseRevision,
+          });
         } else {
           const head = await opts.transport.load(opts.workbookId);
           if (destroyed) return;
@@ -130,7 +149,7 @@ export async function createWorkbookSession(opts: SessionOptions): Promise<Workb
         setState({ status: "pending", revision: baseRevision });
       } finally {
         inFlight = null;
-        if (!destroyed && !lastError && queue.length) void drain();
+        if (!destroyed && !lastError && !conflict && queue.length) void drain();
       }
     });
     inFlight = run;
@@ -172,9 +191,10 @@ export async function createWorkbookSession(opts: SessionOptions): Promise<Workb
       }
       while (!destroyed && (inFlight || unacknowledged || queue.length)) {
         await drain();
-        if (lastError) break;
+        if (lastError || conflict) break;
       }
     },
+    pendingCommands: () => queue.map((c) => ({ ...c, target: { ...c.target } })),
     destroy: () => {
       destroyed = true;
       if (timer) clearTimeout(timer);

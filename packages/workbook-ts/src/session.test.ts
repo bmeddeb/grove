@@ -99,3 +99,41 @@ test("submits pending edits one at a time against the accepted revision", async 
   assert.equal(session.state.revision, 3);
   session.destroy();
 });
+
+// GROVE-104: an accepted authoritative snapshot that removes a sheet invalidates a
+// later pending edit. The session must retain the unapplied intents (including an
+// unaffected queued edit), surface a conflict, and not report confirmed.
+test("accepted snapshot invalidating a later edit retains queue and conflicts", async () => {
+  const head = newEnvelope();
+  head.content.sheets[0].cells = [{ row: 0, col: 0, value: 1 }];
+  head.content.sheets.push({ id: "s2", name: "Sheet2", cells: [{ row: 0, col: 0, value: 2 }] });
+  let n = 0;
+  const transport = mockTransport({
+    head,
+    revision: 1,
+    onSubmit: (_cmd, base) => {
+      n++;
+      if (n === 1) {
+        // Authoritative state dropped sheet s2 entirely.
+        const snap = newEnvelope();
+        snap.content.sheets[0].cells = [{ row: 0, col: 0, value: 1 }];
+        return { status: "accepted", revision: base + 1, snapshot: snap };
+      }
+      return { status: "accepted", revision: base + 1 };
+    },
+  });
+  const session = await createWorkbookSession({ workbookId: "w1", transport, user: { id: "u1" }, saveDelayMs: 5 });
+  session.grid.apply({ type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: 10 });
+  session.grid.apply({ type: "workbook.setCell", target: { sheetId: "s2", row: 0, col: 0 }, value: 20 });
+  session.grid.apply({ type: "workbook.setCell", target: { sheetId: "s1", row: 1, col: 0 }, value: 30 });
+  await session.flush();
+
+  assert.equal(session.state.status, "conflict");
+  assert.equal(transport.submissions.length, 1); // later edits were not silently sent
+  const pending = session.pendingCommands();
+  assert.equal(pending.length, 2); // invalidated s2 edit + unaffected s1 edit retained
+  assert.equal(pending[0].target.sheetId, "s2");
+  assert.equal(pending[1].target.sheetId, "s1");
+  assert.equal(session.grid.getEnvelope().content.sheets.length, 1); // reset to authoritative
+  session.destroy();
+});
