@@ -73,7 +73,7 @@ The server sends a head snapshot on each connection. A submission key binds the 
 
 ## Run across service replicas
 
-Use `store.Open` for local SQLite. For multi-host service replicas, apply [the base migration](../../migrations/0001_init.sql) and [the collaboration migration](../../migrations/0002_collaboration.sql) to the same PostgreSQL primary, then initialize each Go service with `store.OpenPostgres(dsn)`. Configure all replicas with the same token issuer and origin policy, and route the WebSocket endpoint through an upgrade-capable load balancer. Connections can rejoin on any replica.
+Use `store.Open` for local SQLite. For multi-host service replicas, apply [the base migration](../../migrations/0001_init.sql), [the collaboration migration](../../migrations/0002_collaboration.sql), and [the agent-submission migration](../../migrations/0003_agent_submissions.sql) to the same PostgreSQL primary, then initialize each Go service with `store.OpenPostgres(dsn)`. Configure all replicas with the same token issuer and origin policy, and route the WebSocket endpoint through an upgrade-capable load balancer. Connections can rejoin on any replica.
 
 PostgreSQL locks the document row before checking the head and records the accepted command, resulting version, and submission outcome in one transaction. Replicas poll the shared head and presence, with a default interval of 500 ms. Active connections renew presence every five seconds and entries expire after 30 seconds. Presence uses a separate unlogged table and never produces a revision or operation. PostgreSQL is shared authority and remains the database capacity limit. This implementation does not require sticky sessions.
 

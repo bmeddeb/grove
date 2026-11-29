@@ -43,20 +43,11 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 	}
 	defer tx.Rollback()
 
-	// Serialize all writers, including legacy and agent submissions, with the
-	// same document row lock. SQLite takes the writer lock when beginning the tx.
-	query := "SELECT head_revision, tenant_id FROM document WHERE id=? AND deleted_at IS NULL"
-	if tx.postgres {
-		query += " FOR UPDATE"
-	}
-	var head int64
-	var tenantID string
-	if err := tx.QueryRow(query, docID).Scan(&head, &tenantID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
 		return nil, err
 	}
+	head := locked.revision
 
 	fingerprint := ""
 	if collaborative {
@@ -128,56 +119,102 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		}
 	}
 
-	newSnap, err := document.CanonicalJSON(result)
-	if err != nil {
-		return nil, err
-	}
-	hash, err := document.ContentHash(result)
-	if err != nil {
-		return nil, err
-	}
-	payload, err := json.Marshal(cmd)
-	if err != nil {
-		return nil, err
-	}
-
-	newRev := head + 1
-	verID, opID := s.nextID(), s.nextID()
-	now := time.Now()
-	_, err = tx.Exec(`INSERT INTO document_version (id,document_id,tenant_id,revision,parent_version_id,author_id,source,content_snapshot,content_hash,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, docID, tenantID, newRev, baseID, actor, "editor", string(newSnap), hash, now)
-	if err != nil {
-		return nil, err
-	}
-	var legacyKey any
-	if !collaborative && key != "" {
+	var legacyKey string
+	if !collaborative {
 		legacyKey = key
 	}
-	_, err = tx.Exec(`INSERT INTO document_operation (id,document_id,tenant_id,base_version_id,resulting_version_id,actor_id,operation_type,payload,idempotency_key,outcome,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, opID, docID, tenantID, baseID, verID, actor, cmd.Type, string(payload), legacyKey, "accepted", now)
+	written, _, err := s.writeCommand(tx, commandWrite{
+		head: locked, baseID: baseID, actor: actor, source: "editor", key: legacyKey,
+		command: cmd, snapshot: result,
+	})
 	if err != nil {
 		return nil, err
-	}
-	updated, err := tx.Exec("UPDATE document SET head_revision=?, updated_at=? WHERE id=? AND head_revision=?", newRev, now, docID, head)
-	if err != nil {
-		return nil, err
-	}
-	n, err := updated.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	if n != 1 {
-		return nil, ErrConflict
 	}
 	if collaborative {
-		if err := recordCollaboration(tx, docID, actor, key, fingerprint, "accepted", newRev, nil, nil); err != nil {
+		if err := recordCollaboration(tx, docID, actor, key, fingerprint, "accepted", written.Revision, nil, nil); err != nil {
 			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &SubmitResult{Revision: newRev, Hash: hash, Snapshot: result}, nil
+	return written, nil
+}
+
+type commandHead struct {
+	documentID string
+	tenantID   string
+	revision   int64
+}
+
+// lockCommandHead serializes command writers per document. SQLite acquires
+// the writer lock when opening the transaction.
+func lockCommandHead(tx *storeTx, docID string) (commandHead, error) {
+	query := "SELECT head_revision, tenant_id FROM document WHERE id=? AND deleted_at IS NULL"
+	if tx.postgres {
+		query += " FOR UPDATE"
+	}
+	head := commandHead{documentID: docID}
+	err := tx.QueryRow(query, docID).Scan(&head.revision, &head.tenantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return commandHead{}, ErrNotFound
+	}
+	return head, err
+}
+
+type commandWrite struct {
+	head     commandHead
+	baseID   string
+	actor    string
+	source   string
+	key      string
+	command  document.Command
+	snapshot *document.Envelope
+}
+
+// writeCommand saves the snapshot, operation, and updated head. Its caller
+// commits these together with any records specific to its submission path.
+func (s *Store) writeCommand(tx *storeTx, w commandWrite) (*SubmitResult, string, error) {
+	snapshot, err := document.CanonicalJSON(w.snapshot)
+	if err != nil {
+		return nil, "", err
+	}
+	hash, err := document.ContentHash(w.snapshot)
+	if err != nil {
+		return nil, "", err
+	}
+	payload, err := json.Marshal(w.command)
+	if err != nil {
+		return nil, "", err
+	}
+
+	revision := w.head.revision + 1
+	versionID, operationID := s.nextID(), s.nextID()
+	now := time.Now()
+	if _, err := tx.Exec(`INSERT INTO document_version (id,document_id,tenant_id,revision,parent_version_id,author_id,source,content_snapshot,content_hash,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, versionID, w.head.documentID, w.head.tenantID, revision, w.baseID, w.actor, w.source, string(snapshot), hash, now); err != nil {
+		return nil, "", err
+	}
+	var key any
+	if w.key != "" {
+		key = w.key
+	}
+	if _, err := tx.Exec(`INSERT INTO document_operation (id,document_id,tenant_id,base_version_id,resulting_version_id,actor_id,operation_type,payload,idempotency_key,outcome,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, operationID, w.head.documentID, w.head.tenantID, w.baseID, versionID, w.actor, w.command.Type, string(payload), key, "accepted", now); err != nil {
+		return nil, "", err
+	}
+	updated, err := tx.Exec("UPDATE document SET head_revision=?, updated_at=? WHERE id=? AND head_revision=?", revision, now, w.head.documentID, w.head.revision)
+	if err != nil {
+		return nil, "", err
+	}
+	n, err := updated.RowsAffected()
+	if err != nil {
+		return nil, "", err
+	}
+	if n != 1 {
+		return nil, "", ErrConflict
+	}
+	return &SubmitResult{Revision: revision, Hash: hash, Snapshot: w.snapshot}, operationID, nil
 }
 
 func loadRevision(tx *storeTx, docID string, revision int64) (string, *document.Envelope, error) {

@@ -144,6 +144,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS asset_ref_node ON asset_reference (document_id
 CREATE TABLE IF NOT EXISTS agent_run (id TEXT PRIMARY KEY, tenant_id TEXT, document_id TEXT, principal_id TEXT, status TEXT, toolset_version TEXT, base_revision INT, result_revision INT, started_at TIMESTAMP, completed_at TIMESTAMP);
 CREATE TABLE IF NOT EXISTS agent_action (id TEXT PRIMARY KEY, agent_run_id TEXT, operation_id TEXT, action_name TEXT, input TEXT, result TEXT, status TEXT, created_at TIMESTAMP);
 CREATE TABLE IF NOT EXISTS agent_proposal (id TEXT PRIMARY KEY, document_id TEXT, principal_id TEXT, base_revision INT, command TEXT, status TEXT, created_at TIMESTAMP);
+CREATE TABLE IF NOT EXISTS agent_submission (
+  document_id TEXT NOT NULL, actor_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL, run_id TEXT NOT NULL, result_revision INT, error_code TEXT, error_message TEXT,
+  PRIMARY KEY (document_id, actor_id, idempotency_key)
+);
 CREATE TABLE IF NOT EXISTS collaboration_submission (
   document_id TEXT NOT NULL, actor_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
   request_hash TEXT NOT NULL, outcome TEXT NOT NULL, result_revision INT,
@@ -212,6 +217,15 @@ func (s *Store) MembershipRole(tenantID, principalID string) (string, error) {
 // ---- documents ----
 
 func (s *Store) CreateDocument(tenantID, creator, kind, title string, metadata map[string]any, env *document.Envelope) (*Document, error) {
+	return s.createDocument(tenantID, creator, kind, title, metadata, env, "system")
+}
+
+// ImportDocument saves the imported snapshot and its owner's grant together.
+func (s *Store) ImportDocument(tenantID, creator, title string, env *document.Envelope) (*Document, error) {
+	return s.createDocument(tenantID, creator, "document", title, nil, env, "import")
+}
+
+func (s *Store) createDocument(tenantID, creator, kind, title string, metadata map[string]any, env *document.Envelope, source string) (*Document, error) {
 	if err := document.Validate(env); err != nil {
 		return nil, err
 	}
@@ -238,9 +252,15 @@ func (s *Store) CreateDocument(tenantID, creator, kind, title string, metadata m
 		return nil, err
 	}
 	_, err = tx.Exec(`INSERT INTO document_version (id,document_id,tenant_id,revision,parent_version_id,author_id,source,content_snapshot,content_hash,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, docID, tenantID, 1, nil, creator, "system", string(snap), hash, now)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, verID, docID, tenantID, 1, nil, creator, source, string(snap), hash, now)
 	if err != nil {
 		return nil, err
+	}
+	if source == "import" {
+		if _, err := tx.Exec("INSERT INTO document_permission (document_id,principal_id,role,granted_by) VALUES (?,?,?,?)",
+			docID, creator, "owner", creator); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

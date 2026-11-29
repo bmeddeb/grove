@@ -4,6 +4,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"time"
@@ -24,6 +25,9 @@ func wrap(err error) error {
 	if err == nil {
 		return nil
 	}
+	if typed, ok := err.(*Error); ok {
+		return typed
+	}
 	switch err {
 	case store.ErrNotFound:
 		return &Error{Code: "not_found", Message: "document not found"}
@@ -31,6 +35,8 @@ func wrap(err error) error {
 		return &Error{Code: "conflict", Message: "base revision does not match head"}
 	case store.ErrIdempotencyMismatch:
 		return &Error{Code: "idempotency_mismatch", Message: "the key already identifies a different submission"}
+	case store.ErrProposalNotPending:
+		return &Error{Code: "proposal_not_pending", Message: "proposal has already been reviewed"}
 	case store.ErrReferenced:
 		return &Error{Code: "asset_referenced", Message: "asset is pinned by a reference"}
 	}
@@ -45,6 +51,8 @@ type Service struct {
 	Tokens  *auth.TokenService
 	Objects ObjectStore
 	Limiter *RateLimiter
+	// VerifyHostIdentity verifies an opaque host assertion before token exchange.
+	VerifyHostIdentity func(context.Context, string) (issuer, subject string, err error)
 	// SyncOrigins permits explicitly configured cross-origin WebSocket requests.
 	// Without patterns, browsers must connect from the same origin.
 	SyncOrigins      []string
@@ -70,6 +78,13 @@ func canWrite(role string) bool { return role == roleOwner || role == roleEditor
 // authorize resolves the effective role (per-document override, else tenant
 // membership) and checks read/write access.
 func (s *Service) authorize(docID, principal string, write bool) (*store.Document, error) {
+	active, err := s.Store.PrincipalActive(principal)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	if !active {
+		return nil, &Error{Code: "permission_denied", Message: "principal lacks access"}
+	}
 	doc, err := s.Store.GetDocument(docID)
 	if err != nil {
 		return nil, wrap(err)
@@ -139,6 +154,17 @@ func (s *Service) Delete(docID, principal string) error {
 }
 
 func (s *Service) Submit(docID, principal string, baseRevision int64, idempotencyKey string, cmd document.Command) (*store.SubmitResult, error) {
+	kind, err := s.Store.PrincipalKind(principal)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	if isAgent(kind) {
+		res, err := s.AgentApply(docID, principal, baseRevision, idempotencyKey, cmd, "")
+		if err != nil {
+			return nil, err
+		}
+		return res.SubmitResult, nil
+	}
 	if _, err := s.authorize(docID, principal, true); err != nil {
 		return nil, err
 	}

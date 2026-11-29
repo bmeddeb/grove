@@ -7,15 +7,21 @@ import (
 
 // PrincipalActive reports whether a verified identity still names an enabled principal.
 func (s *Store) PrincipalActive(principalID string) (bool, error) {
+	kind, err := s.PrincipalKind(principalID)
+	return kind != "", err
+}
+
+// PrincipalKind returns the kind of an enabled principal or an empty string.
+func (s *Store) PrincipalKind(principalID string) (string, error) {
 	if principalID == "" || !s.validID(principalID) {
-		return false, nil
+		return "", nil
 	}
-	var found int
-	err := s.db.QueryRow("SELECT 1 FROM principal WHERE id=? AND disabled_at IS NULL", principalID).Scan(&found)
+	var kind string
+	err := s.db.QueryRow("SELECT kind FROM principal WHERE id=? AND disabled_at IS NULL", principalID).Scan(&kind)
 	if err == sql.ErrNoRows {
-		return false, nil
+		return "", nil
 	}
-	return err == nil, err
+	return kind, err
 }
 
 // MapExternalIdentity links a host IdP issuer/subject pair to a Grove principal.

@@ -16,8 +16,8 @@ import (
 )
 
 var (
-	ErrInvalidToken   = errors.New("invalid_token")
-	ErrExpiredToken   = errors.New("expired_token")
+	ErrInvalidToken    = errors.New("invalid_token")
+	ErrExpiredToken    = errors.New("expired_token")
 	ErrUnknownIdentity = errors.New("unknown_identity")
 )
 
@@ -31,8 +31,15 @@ func NewTokenService(secret string, ttl time.Duration) *TokenService {
 }
 
 type claims struct {
-	Principal string `json:"principal"`
-	Exp       int64  `json:"exp"`
+	Principal     string `json:"principal"`
+	Exp           int64  `json:"exp"`
+	AgentDocument string `json:"agentDocument,omitempty"`
+}
+
+// Identity contains the verified actor and its optional agent document scope.
+type Identity struct {
+	Principal     string
+	AgentDocument string
 }
 
 func (t *TokenService) sign(payload string) string {
@@ -42,7 +49,22 @@ func (t *TokenService) sign(payload string) string {
 }
 
 func (t *TokenService) Issue(principal string) (string, error) {
-	c := claims{Principal: principal, Exp: time.Now().Add(t.ttl).Unix()}
+	return t.issue(principal, "")
+}
+
+// IssueAgent is for trusted hosts provisioning an agent for one document.
+func (t *TokenService) IssueAgent(principal, documentID string) (string, error) {
+	if documentID == "" {
+		return "", ErrInvalidToken
+	}
+	return t.issue(principal, documentID)
+}
+
+func (t *TokenService) issue(principal, documentID string) (string, error) {
+	if principal == "" {
+		return "", ErrInvalidToken
+	}
+	c := claims{Principal: principal, Exp: time.Now().Add(t.ttl).Unix(), AgentDocument: documentID}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return "", err
@@ -52,25 +74,38 @@ func (t *TokenService) Issue(principal string) (string, error) {
 }
 
 func (t *TokenService) Verify(token string) (string, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 2 {
+	identity, err := t.VerifyIdentity(token)
+	if err != nil {
+		return "", err
+	}
+	if identity.AgentDocument != "" {
 		return "", ErrInvalidToken
 	}
+	return identity.Principal, nil
+}
+
+// VerifyIdentity verifies signatures and returns the bound scope. A caller
+// admitting scoped credentials must check the scope against its target.
+func (t *TokenService) VerifyIdentity(token string) (Identity, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return Identity{}, ErrInvalidToken
+	}
 	if !hmac.Equal([]byte(t.sign(parts[0])), []byte(parts[1])) {
-		return "", ErrInvalidToken
+		return Identity{}, ErrInvalidToken
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", ErrInvalidToken
+		return Identity{}, ErrInvalidToken
 	}
 	var c claims
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return "", ErrInvalidToken
+	if err := json.Unmarshal(raw, &c); err != nil || c.Principal == "" {
+		return Identity{}, ErrInvalidToken
 	}
-	if time.Now().Unix() > c.Exp {
-		return "", ErrExpiredToken
+	if time.Now().Unix() >= c.Exp {
+		return Identity{}, ErrExpiredToken
 	}
-	return c.Principal, nil
+	return Identity{Principal: c.Principal, AgentDocument: c.AgentDocument}, nil
 }
 
 // Adapter exchanges a host IdP assertion for a short-lived Grove token.

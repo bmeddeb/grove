@@ -53,8 +53,11 @@ func optionalJSON(value string) any {
 }
 
 func (s *Store) GetAgentRun(id string) (*AgentRun, error) {
+	if !s.validID(id) {
+		return nil, ErrNotFound
+	}
 	r := &AgentRun{}
-	err := s.db.QueryRow(`SELECT id,document_id,principal_id,status,toolset_version,base_revision,result_revision FROM agent_run WHERE id=?`, id).
+	err := s.db.QueryRow(`SELECT id,document_id,principal_id,status,COALESCE(toolset_version,''),COALESCE(base_revision,0),COALESCE(result_revision,0) FROM agent_run WHERE id=?`, id).
 		Scan(&r.ID, &r.DocumentID, &r.PrincipalID, &r.Status, &r.ToolsetVersion, &r.BaseRevision, &r.ResultRevision)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
@@ -80,10 +83,18 @@ type Proposal struct {
 	Status       string
 }
 
+const selectProposal = "SELECT id,document_id,principal_id,base_revision,command,status FROM agent_proposal WHERE id=?"
+
 func (s *Store) GetProposal(id string) (*Proposal, error) {
+	if !s.validID(id) {
+		return nil, ErrNotFound
+	}
+	return scanProposal(s.db.QueryRow(selectProposal, id))
+}
+
+func scanProposal(row *sql.Row) (*Proposal, error) {
 	p := &Proposal{}
-	err := s.db.QueryRow(`SELECT id,document_id,principal_id,base_revision,command,status FROM agent_proposal WHERE id=?`, id).
-		Scan(&p.ID, &p.DocumentID, &p.PrincipalID, &p.BaseRevision, &p.CommandJSON, &p.Status)
+	err := row.Scan(&p.ID, &p.DocumentID, &p.PrincipalID, &p.BaseRevision, &p.CommandJSON, &p.Status)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}

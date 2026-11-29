@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	stdhtml "html"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -25,6 +26,8 @@ func safeHref(href string) bool {
 	l := strings.ToLower(href)
 	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "mailto:")
 }
+
+var hardBreakHTML = strings.NewReplacer("\r\n", "<br>", "\r", "<br>", "\n", "<br>")
 
 // ---- export ----
 
@@ -52,7 +55,13 @@ func writeBlockHTML(b *strings.Builder, n *document.Node) {
 		if n.Type == document.TypeOrderedList {
 			tag = "ol"
 		}
-		b.WriteString("<" + tag + ">")
+		b.WriteString("<" + tag)
+		if n.Type == document.TypeOrderedList {
+			if start, explicit := orderedListStart(n); explicit {
+				b.WriteString(` start="` + strconv.Itoa(start) + `"`)
+			}
+		}
+		b.WriteString(">")
 		for _, li := range n.Content {
 			b.WriteString("<li>")
 			for _, c := range li.Content {
@@ -69,7 +78,7 @@ func writeInlineHTML(b *strings.Builder, n *document.Node) {
 		if t.Type != document.TypeText {
 			continue
 		}
-		s := stdhtml.EscapeString(t.Text)
+		s := hardBreakHTML.Replace(stdhtml.EscapeString(t.Text))
 		for _, m := range t.Marks {
 			switch m.Type {
 			case document.MarkBold:
@@ -80,7 +89,9 @@ func writeInlineHTML(b *strings.Builder, n *document.Node) {
 				s = "<code>" + s + "</code>"
 			case document.MarkLink:
 				href, _ := m.Attrs["href"].(string)
-				s = `<a href="` + stdhtml.EscapeString(href) + `">` + s + "</a>"
+				if safeHref(href) {
+					s = `<a href="` + stdhtml.EscapeString(href) + `">` + s + "</a>"
+				}
 			}
 		}
 		b.WriteString(s)
@@ -99,6 +110,25 @@ func itoa(i int) string {
 	return string(d)
 }
 
+// orderedListStart supports both Go-created and JSON-decoded snapshot attributes.
+func orderedListStart(n *document.Node) (int, bool) {
+	switch start := n.Attrs["start"].(type) {
+	case int:
+		if start >= 0 {
+			return start, true
+		}
+	case float64:
+		// Guard the conversion at the upper limit since float64 rounds MaxInt
+		// up on 64-bit platforms.
+		if start >= 0 && start < float64(uint(1)<<(strconv.IntSize-1)) {
+			if i := int(start); float64(i) == start {
+				return i, true
+			}
+		}
+	}
+	return 1, false
+}
+
 func ExportText(e *document.Envelope) string {
 	var lines []string
 	var walk func(n *document.Node, prefix string)
@@ -113,10 +143,11 @@ func ExportText(e *document.Envelope) string {
 				}
 			}
 		case document.TypeOrderedList:
-			i := 1
+			start, _ := orderedListStart(n)
+			i := uint64(start)
 			for _, li := range n.Content {
 				for _, c := range li.Content {
-					walk(c, itoa(i)+". ")
+					walk(c, strconv.FormatUint(i, 10)+". ")
 				}
 				i++
 			}
@@ -160,116 +191,143 @@ func ImportHTML(src string) (*document.Envelope, error) {
 	if body == nil {
 		body = doc
 	}
-	var blocks []*document.Node
-	for c := body.FirstChild; c != nil; c = c.NextSibling {
-		blockFrom(c, &blocks)
-	}
-	env.Content.Content = blocks
+	env.Content.Content = htmlBlocksFrom(body, nil)
 	document.Normalize(env)
 	return env, nil
 }
 
 var dropTags = map[string]bool{"script": true, "style": true, "iframe": true, "object": true, "embed": true, "link": true, "meta": true, "template": true}
 
-func blockFrom(n *html.Node, out *[]*document.Node) {
+func para(content []*document.Node) *document.Node {
+	return &document.Node{Type: document.TypeParagraph, Attrs: map[string]any{"id": newID()}, Content: content}
+}
+
+// Text newlines in ordinary HTML collapse to spaces. Only a br should produce
+// the Grove newline that the exporter renders as a hard break.
+var htmlTextWhitespace = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ", "\f", " ")
+
+func htmlBlocksFrom(parent *html.Node, marks []document.Mark) []*document.Node {
+	var blocks, pending []*document.Node
+	flush := func() {
+		for _, run := range pending {
+			if strings.Trim(run.Text, " ") != "" {
+				blocks = append(blocks, para(pending))
+				break
+			}
+		}
+		pending = nil
+	}
+	addInline := func(run *document.Node) {
+		pending = append(pending, run)
+	}
+	addBlock := func(n *html.Node, marks []document.Mark) bool {
+		switch n.Data {
+		case "p":
+			flush()
+			blocks = append(blocks, para(inlineFrom(n, marks)))
+		case "h1", "h2", "h3", "h4", "h5", "h6":
+			flush()
+			heading := document.NewHeading(newID(), int(n.Data[1]-'0'))
+			heading.Content = inlineFrom(n, marks)
+			blocks = append(blocks, heading)
+		case "ul", "ol":
+			flush()
+			if list := htmlListFrom(n, marks); len(list.Content) > 0 {
+				blocks = append(blocks, list)
+			}
+		case "address", "article", "aside", "blockquote", "div", "figcaption",
+			"figure", "footer", "header", "main", "nav", "section":
+			flush()
+			children := htmlBlocksFrom(n, marks)
+			if n.Data == "div" && len(children) == 0 {
+				children = []*document.Node{para(nil)}
+			}
+			blocks = append(blocks, children...)
+		default:
+			return false
+		}
+		return true
+	}
+	for child := parent.FirstChild; child != nil; child = child.NextSibling {
+		walkHTML(child, marks, addInline, addBlock)
+	}
+	flush()
+	return blocks
+}
+
+func htmlListFrom(n *html.Node, marks []document.Mark) *document.Node {
+	list := &document.Node{Type: document.TypeBulletList}
+	if n.Data == "ol" {
+		list.Type = document.TypeOrderedList
+		// Keep starts that survive Grove's JavaScript-compatible canonical JSON.
+		const maxSafeStart = 1<<53 - 1
+		if start, err := strconv.Atoi(strings.TrimSpace(attr(n, "start"))); err == nil && start >= 0 && int64(start) <= maxSafeStart {
+			list.Attrs = map[string]any{"start": start}
+		}
+	}
+	for item := n.FirstChild; item != nil; item = item.NextSibling {
+		if item.Type != html.ElementNode || item.Data != "li" {
+			continue
+		}
+		blocks := htmlBlocksFrom(item, marks)
+		if len(blocks) == 0 {
+			blocks = []*document.Node{para(nil)}
+		}
+		list.Content = append(list.Content, &document.Node{Type: document.TypeListItem, Content: blocks})
+	}
+	return list
+}
+
+func inlineFrom(n *html.Node, marks []document.Mark) []*document.Node {
+	var out []*document.Node
+	addInline := func(run *document.Node) {
+		out = append(out, run)
+	}
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		walkHTML(child, marks, addInline, nil)
+	}
+	return out
+}
+
+// walkHTML strips unsupported elements while walking their content, except for
+// dropped subtrees. In a block container, addBlock consumes supported blocks and
+// flushes preceding inline content before appending them.
+func walkHTML(n *html.Node, marks []document.Mark, addInline func(*document.Node), addBlock func(*html.Node, []document.Mark) bool) {
 	if n.Type == html.TextNode {
-		if strings.TrimSpace(n.Data) != "" {
-			*out = append(*out, para([]*document.Node{{Type: document.TypeText, Text: n.Data}}))
+		if n.Data != "" {
+			addInline(document.NewText(htmlTextWhitespace.Replace(n.Data), marks...))
 		}
 		return
 	}
 	if n.Type != html.ElementNode || dropTags[n.Data] {
 		return
 	}
+	if n.Data == "br" {
+		addInline(document.NewText("\n", marks...))
+		return
+	}
+	if addBlock != nil && addBlock(n, marks) {
+		return
+	}
+	var mark document.Mark
 	switch n.Data {
-	case "ul", "ol":
-		listType := document.TypeBulletList
-		if n.Data == "ol" {
-			listType = document.TypeOrderedList
-		}
-		var items []*document.Node
-		for li := n.FirstChild; li != nil; li = li.NextSibling {
-			if li.Type != html.ElementNode || li.Data != "li" {
-				continue
-			}
-			var blocks []*document.Node
-			for c := li.FirstChild; c != nil; c = c.NextSibling {
-				blockFrom(c, &blocks)
-			}
-			if len(blocks) == 0 {
-				blocks = []*document.Node{para(inlineFrom(li, nil))}
-			}
-			items = append(items, &document.Node{Type: document.TypeListItem, Content: blocks})
-		}
-		if len(items) > 0 {
-			*out = append(*out, &document.Node{Type: listType, Content: items})
-		}
-	case "h1", "h2", "h3", "h4", "h5", "h6":
-		level := int(n.Data[1] - '0')
-		*out = append(*out, &document.Node{Type: document.TypeHeading, Attrs: map[string]any{"id": newID(), "level": level}, Content: inlineFrom(n, nil)})
-	case "p", "div":
-		if hasBlockChild(n) {
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				blockFrom(c, out)
-			}
-		} else {
-			*out = append(*out, para(inlineFrom(n, nil)))
-		}
-	default:
-		if in := inlineFrom(n, nil); len(in) > 0 {
-			*out = append(*out, para(in))
+	case "strong", "b":
+		mark.Type = document.MarkBold
+	case "em", "i":
+		mark.Type = document.MarkItalic
+	case "code":
+		mark.Type = document.MarkCode
+	case "a":
+		if href := attr(n, "href"); safeHref(href) {
+			mark = document.Mark{Type: document.MarkLink, Attrs: map[string]any{"href": href}}
 		}
 	}
-}
-
-func hasBlockChild(n *html.Node) bool {
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == html.ElementNode {
-			switch c.Data {
-			case "p", "div", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6":
-				return true
-			}
-		}
+	if mark.Type != "" {
+		marks = append(append([]document.Mark(nil), marks...), mark)
 	}
-	return false
-}
-
-func para(content []*document.Node) *document.Node {
-	return &document.Node{Type: document.TypeParagraph, Attrs: map[string]any{"id": newID()}, Content: content}
-}
-
-func inlineFrom(n *html.Node, marks []document.Mark) []*document.Node {
-	var out []*document.Node
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == html.TextNode {
-			if c.Data != "" {
-				out = append(out, &document.Node{Type: document.TypeText, Text: c.Data, Marks: marks})
-			}
-			continue
-		}
-		if c.Type != html.ElementNode || dropTags[c.Data] {
-			continue
-		}
-		next := marks
-		switch c.Data {
-		case "br":
-			out = append(out, &document.Node{Type: document.TypeText, Text: "\n", Marks: marks})
-			continue
-		case "strong", "b":
-			next = append(append([]document.Mark{}, marks...), document.Mark{Type: document.MarkBold})
-		case "em", "i":
-			next = append(append([]document.Mark{}, marks...), document.Mark{Type: document.MarkItalic})
-		case "code":
-			next = append(append([]document.Mark{}, marks...), document.Mark{Type: document.MarkCode})
-		case "a":
-			href := attr(c, "href")
-			if safeHref(href) {
-				next = append(append([]document.Mark{}, marks...), document.Mark{Type: document.MarkLink, Attrs: map[string]any{"href": href}})
-			}
-		}
-		out = append(out, inlineFrom(c, next)...)
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		walkHTML(child, marks, addInline, addBlock)
 	}
-	return out
 }
 
 func attr(n *html.Node, key string) string {

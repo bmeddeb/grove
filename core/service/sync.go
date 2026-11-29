@@ -228,6 +228,13 @@ func (socket *syncSocket) handle(ctx context.Context, req syncRequest) error {
 		if err := socket.authorize(true); err != nil {
 			return socket.sendError(ctx, req.Key, err)
 		}
+		kind, err := socket.service.Store.PrincipalKind(socket.peer.PrincipalID)
+		if err != nil {
+			return socket.sendError(ctx, req.Key, syncPublicError(wrap(err)))
+		}
+		if isAgent(kind) {
+			return socket.sendError(ctx, req.Key, &Error{Code: "permission_denied", Message: "agent edits require a document-scoped command endpoint"})
+		}
 		if strings.TrimSpace(req.Key) == "" || len(req.Key) > 128 || req.BaseRevision < 1 || req.Command == nil {
 			return socket.sendError(ctx, req.Key, &Error{Code: "invalid_command", Message: "a key, positive base revision and command are required"})
 		}

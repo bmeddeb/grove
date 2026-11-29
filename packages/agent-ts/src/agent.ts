@@ -3,7 +3,24 @@
 export interface AgentTool {
   name: string;
   description: string;
+  method: "GET" | "POST";
+  path: string;
   inputSchema: Record<string, unknown>;
+}
+
+export interface AgentVersion {
+  revision: number;
+  hash: string;
+  snapshot: unknown;
+  source: string;
+}
+
+export interface AgentInspection {
+  revision: number;
+  blockType: string;
+  length: number;
+  text: string;
+  target: { nodeId: string; from: number; to: number };
 }
 
 export interface GroveCommand {
@@ -64,19 +81,41 @@ export class AgentClient {
   }
 
   readDocument(documentId: string): Promise<{ envelope: unknown; revision: number }> {
-    return this.req("GET", `/v1/documents/${documentId}`);
+    return this.req("GET", `/v1/documents/${encodeURIComponent(documentId)}`);
   }
 
   applyCommand(
     documentId: string,
     baseRevision: number,
     command: GroveCommand,
-    idempotencyKey?: string,
-  ): Promise<{ revision: number; hash: string; snapshot: unknown; runId: string }> {
+    idempotencyKey: string,
+  ): Promise<{ revision: number; hash: string; snapshot: unknown; runId: string; replayed: boolean }> {
     return this.req("POST", "/v1/agent/apply", { documentId, baseRevision, command, idempotencyKey });
   }
 
-  getVersions(documentId: string): Promise<{ versions: unknown[] }> {
-    return this.req("GET", `/v1/documents/${documentId}/versions`);
+  getVersions(documentId: string, options: { after?: number; limit?: number } = {}): Promise<{ versions: unknown[] }> {
+    const query = new URLSearchParams();
+    if (options.after !== undefined) query.set("after", String(options.after));
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    const params = query.size ? `?${query}` : "";
+    return this.req("GET", `/v1/documents/${encodeURIComponent(documentId)}/versions${params}`);
+  }
+
+  getVersion(documentId: string, revision: number): Promise<AgentVersion> {
+    return this.req("GET", `/v1/agent/documents/${encodeURIComponent(documentId)}/versions/${revision}`);
+  }
+
+  inspectContent(
+    documentId: string,
+    nodeId: string,
+    options: { revision?: number; range?: { from: number; to: number } } = {},
+  ): Promise<AgentInspection> {
+    const query = new URLSearchParams({ nodeId });
+    if (options.revision !== undefined) query.set("revision", String(options.revision));
+    if (options.range) {
+      query.set("from", String(options.range.from));
+      query.set("to", String(options.range.to));
+    }
+    return this.req("GET", `/v1/agent/documents/${encodeURIComponent(documentId)}/inspect?${query}`);
   }
 }

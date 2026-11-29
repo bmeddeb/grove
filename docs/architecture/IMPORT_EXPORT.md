@@ -38,3 +38,24 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
   (GROVE-41) are prioritized future work, not part of this baseline.
 - DOCX links, nested lists beyond one level, and rich styles are out of scope for
   the current subset; they are documented here so callers know the limits.
+- HTML import preserves non-negative ordered-list starts within the JavaScript
+  safe integer range. Other start values fall back to the default of 1.
+
+## HTTP API
+
+Use a verified Grove bearer token and tenant write permission to import with
+`POST /v1/import`. Send `tenantId`, an optional `title`, and either `data` for
+HTML or `format: "docx"` with `dataBase64` for a DOCX archive. Omit `format` to
+import HTML. A successful import creates revision 1 with source `import`. The
+response is the created document with its `ID` and `HeadRevision`.
+
+Use `GET /v1/documents/{id}/export` with document read permission. Set
+`format=html`, `format=text`, or `format=docx`. HTML and text return
+`{ format, content }`, while DOCX returns `{ format, dataBase64 }`. Omit the
+query parameter to export HTML.
+
+Explicit unknown formats return `400 invalid_format`. Invalid payload fields
+and malformed documents return typed `400` errors. Imports are limited to
+4 MiB of HTML or a 16 MiB DOCX archive with at most 32 MiB of parsed XML. Requests
+that exceed the body or conversion limits return `413 payload_too_large`.
+Both HTTP operations are described at `/v1/openapi.json`.
