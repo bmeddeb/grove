@@ -57,7 +57,16 @@ func ExportDOCX(e *document.Envelope) ([]byte, error) {
 			writeDOCXParagraph(&body, block, 0, false)
 			continue
 		}
-		if block == nil || !document.IsList(block.Type) {
+		if block == nil {
+			continue
+		}
+		if block.Type == document.TypeTable {
+			walkDOCXBlocks(block, func(p *document.Node) {
+				writeDOCXParagraph(&body, p, 0, false)
+			})
+			continue
+		}
+		if !document.IsList(block.Type) {
 			continue
 		}
 		start, _ := orderedListStart(block)
@@ -65,7 +74,7 @@ func ExportDOCX(e *document.Envelope) ([]byte, error) {
 		for _, item := range block.Content {
 			first := true
 			// The DOCX subset flattens nested lists, preserving their text.
-			walkDOCXListBlocks(item, func(p *document.Node) {
+			walkDOCXBlocks(item, func(p *document.Node) {
 				writeDOCXParagraph(&body, p, len(lists), !first)
 				first = false
 			})
@@ -101,7 +110,7 @@ func ExportDOCX(e *document.Envelope) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func walkDOCXListBlocks(n *document.Node, visit func(*document.Node)) {
+func walkDOCXBlocks(n *document.Node, visit func(*document.Node)) {
 	if n == nil {
 		return
 	}
@@ -110,7 +119,7 @@ func walkDOCXListBlocks(n *document.Node, visit func(*document.Node)) {
 		return
 	}
 	for _, child := range n.Content {
-		walkDOCXListBlocks(child, visit)
+		walkDOCXBlocks(child, visit)
 	}
 }
 

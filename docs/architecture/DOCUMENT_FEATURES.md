@@ -1,12 +1,12 @@
 # First document experience
 
-This matrix describes the `grove.document@1` baseline for an embedded editor and
+This matrix describes the Grove document baseline for an embedded editor and
 a headless agent. REST sessions provide the single-writer path. Hosts that want
 multiple active editors can opt into the separate collaboration session.
 
 | Area | Supported capability | Boundary |
 | --- | --- | --- |
-| Document content | Paragraphs, headings 1–6, text, and nested bullet and ordered lists. Paragraphs and headings carry stable IDs that are unique within a snapshot. | The document schema supports text blocks and lists. Tables, inline images, page layout, headers, footers, comments, and suggestions are later features. [Document model](../../core/document/model.go) |
+| Document content | Paragraphs, headings 1–6, text, nested bullet and ordered lists, and rectangular tables. Text blocks and tables carry stable IDs. | Tables use schema version 2. Editors can insert and remove tables and edit cell content. [Document schema](DOCUMENT_SCHEMA.md) |
 | Formatting | Bold, italic, inline code, and links. Commands set or clear links, toggle marks on a text range, switch paragraphs and headings, and wrap or unwrap lists. | A text range targets one block by `nodeId` using Unicode code-point offsets. The inline toolbar clamps a selection to its first block. Links use the allowed HTTP, HTTPS, and mailto schemes. [Commands](../../core/document/command.go) · [Editor selection](../../packages/document-ts/src/editor.ts) |
 | Editing and clipboard | Type or replace text, split and merge blocks, use the toolbar, undo and redo local edits, and paste sanitized HTML or plain text. | The command-backed adapters persist edits they can represent as Grove commands. The host can receive an unsupported-edit draft when a native transaction has no matching command. [Editor](../../packages/document-ts/src/editor.ts) · [REST session](../../packages/document-ts/src/session.ts) |
 | File conversion | Import HTML or the supported DOCX subset. Export HTML, plain text, or DOCX. | Plain-text file export flattens formatting. The DOCX subset covers basic text, headings, marks, and lists. [Format fidelity and limits](IMPORT_EXPORT.md) |
@@ -15,6 +15,11 @@ multiple active editors can opt into the separate collaboration session.
 | Embedding | `createGroveEditor` mounts a framework-neutral editor. `GroveEditorView` provides a React wrapper. The package also exports a toolbar, plugin hooks, style injection, and `createDocumentSession` for host-provided persistence. | Hosts supply the container, transport, identity integration, and product UI. Grove provides editor and service components for that application. [SDK exports](../../packages/document-ts/src/index.ts) |
 | Agent actions | Discover tools, read the head or a specific revision, inspect a block or code-point range, and submit an intent command. The HTTP API also exposes audit run metadata and agent proposals with human review. | Agent writes require a verified document-scoped credential and current write permission. An authorized human reviewer decides proposals. [Agent API](AGENT_API.md) |
 | Collaboration | Hosts can opt into live editor sessions with revisions, presence, and draft recovery for conflicts. | The collaboration session works on Grove commands and has its own reconnect and conflict semantics. Durable offline replicas are outside this baseline. [Collaboration](COLLABORATION.md) |
+
+The editor toolbar inserts a 2-by-2 table. SDK callers can pass dimensions
+to `insertTable`. A standalone editor can paste a supported HTML table.
+Command-backed editors expose a rich table paste as an unsupported draft
+when the change cannot be represented by one Grove intent.
 
 Workbook editing uses a separate schema and command model. The Phase 7 workbook
 core and its planned integrations are documented independently of this document

@@ -215,6 +215,7 @@ func (s *Store) writeCommand(tx *storeTx, w commandWrite) (*SubmitResult, string
 	revision, operationID, err := s.appendCommand(tx, acceptedCommand{
 		head: w.head, baseID: w.baseID, actor: w.actor, source: w.source, key: w.key,
 		kind: w.command.Type, payload: payload, snapshot: snapshot, hash: hash,
+		schemaVersion: w.snapshot.SchemaVersion,
 	})
 	if err != nil {
 		return nil, "", err
@@ -228,6 +229,7 @@ type acceptedCommand struct {
 	kind                       string
 	payload, snapshot          []byte
 	hash                       string
+	schemaVersion              int // zero preserves the document's existing version
 }
 
 // appendCommand records an already validated, canonical change under the
@@ -248,7 +250,9 @@ func (s *Store) appendCommand(tx *storeTx, w acceptedCommand) (int64, string, er
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, operationID, w.head.documentID, w.head.tenantID, w.baseID, versionID, w.actor, w.kind, string(w.payload), key, "accepted", now); err != nil {
 		return 0, "", err
 	}
-	updated, err := tx.Exec("UPDATE document SET head_revision=?, updated_at=? WHERE id=? AND head_revision=?", revision, now, w.head.documentID, w.head.revision)
+	updated, err := tx.Exec(`UPDATE document SET head_revision=?, updated_at=?,
+		schema_version=COALESCE(NULLIF(?,0),schema_version) WHERE id=? AND head_revision=?`,
+		revision, now, w.schemaVersion, w.head.documentID, w.head.revision)
 	if err != nil {
 		return 0, "", err
 	}

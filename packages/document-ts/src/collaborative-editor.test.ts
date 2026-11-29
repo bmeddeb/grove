@@ -87,3 +87,36 @@ test("keeps native edits that cannot be represented as a single intent", (t) => 
   assert.equal(editor.state.doc.child(0).child(0).marks.length, 0);
   assert.equal(mounted.unsupportedDraft?.content.content?.[0].content?.[0].marks?.[0].type, "bold");
 });
+
+test("mounts a Table command and submits native text edits from its cell", (t) => {
+  const { mounted, editor, commands, selections, element } = stub();
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.apply({
+    type: "document.insertTable", target: { nodeId: "p", from: 0, to: 0 },
+    newId: "table-a", rows: 2, cols: 2,
+  });
+  assert.equal(editor.getEnvelope().schemaVersion, 2);
+  assert.equal(element.querySelectorAll("table td").length, 4);
+  let position = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isTextblock && node.attrs.id === "table-a:1") position = pos + 1;
+  });
+  assert.ok(position > 0);
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, position)));
+  assert.deepEqual(selections.at(-1), { nodeId: "table-a:1", from: 0, to: 0 });
+  editor.view!.dispatch(editor.state.tr.insertText("Cell", position));
+  assert.deepEqual(commands.at(-1), {
+    type: "document.insertText", target: { nodeId: "table-a:1", from: 0, to: 0 }, text: "Cell",
+  });
+  assert.equal(element.querySelector("td")?.textContent, "Cell");
+});
+
+test("keeps a Table paste as a version 2 draft when the session requires a single intent", (t) => {
+  const { mounted, editor, commands, element } = stub();
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.paste("<table><tr><td>Cell</td></tr></table>", null);
+  assert.equal(commands.length, 0);
+  assert.equal(editor.getEnvelope().schemaVersion, 1);
+  assert.equal(mounted.unsupportedDraft?.schemaVersion, 2);
+  assert.ok(mounted.unsupportedDraft?.content.content?.some((node) => node.type === "table"));
+});

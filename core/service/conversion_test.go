@@ -114,6 +114,26 @@ func TestImportRecordsSourceAndOwnership(t *testing.T) {
 	}
 }
 
+func TestDocumentTableImportAndExport(t *testing.T) {
+	f := setupAgent(t)
+	status, out := callJSON(t, f.handler, "POST", "/v1/import", f.ownerToken, map[string]any{
+		"tenantId": f.tenant, "data": "<table><tr><th>Name</th><td>Grove</td></tr></table>",
+	})
+	if status != http.StatusCreated || out["ID"] == nil {
+		t.Fatalf("import table: %d %v", status, out)
+	}
+	id := out["ID"].(string)
+	head, revision, err := f.service.Store.HeadSnapshot(id)
+	if err != nil || revision != 1 || head.SchemaVersion != 2 || head.Content.Content[0].Type != "table" {
+		t.Fatalf("imported head = %+v at %d, %v", head, revision, err)
+	}
+	status, out = callJSON(t, f.handler, "GET", "/v1/documents/"+id+"/export?format=html", f.ownerToken, nil)
+	want := "<table><tbody><tr><th><p>Name</p></th><td><p>Grove</p></td></tr></tbody></table>"
+	if status != http.StatusOK || out["content"] != want {
+		t.Fatalf("export table: %d %v; want %s", status, out, want)
+	}
+}
+
 func TestConversionOpenAPIRoutes(t *testing.T) {
 	f := setupAgent(t)
 	status, out := callJSON(t, f.handler, "GET", "/v1/openapi.json", "", nil)

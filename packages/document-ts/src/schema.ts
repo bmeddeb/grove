@@ -1,11 +1,14 @@
 // ProseMirror schema mirroring the Grove node/mark contract. ProseMirror is the
 // browser editing substrate; the Grove core remains the authoritative semantics.
 import { Schema } from "prosemirror-model";
-import { validLinkHref } from "./document.js";
+import { SCHEMA_VERSION, validLinkHref } from "./document.js";
 
 export const groveSchema = new Schema({
   nodes: {
-    doc: { content: "block*", attrs: { metadata: { default: null } } },
+    doc: { content: "(block | table)*", attrs: {
+      metadata: { default: null },
+      schemaVersion: { default: SCHEMA_VERSION },
+    } },
     paragraph: {
       content: "inline*",
       group: "block",
@@ -33,6 +36,15 @@ export const groveSchema = new Schema({
       },
     },
     listItem: { content: "block+", toDOM: () => ["li", 0] },
+    table: {
+      content: "tableRow+",
+      isolating: true,
+      attrs: { id: { default: "" } },
+      toDOM: (n) => ["table", { "data-id": typeof n.attrs.id === "string" ? n.attrs.id : "" }, ["tbody", 0]],
+    },
+    tableRow: { content: "(tableCell | tableHeader)+", toDOM: () => ["tr", 0] },
+    tableCell: { content: "block+", isolating: true, toDOM: () => ["td", 0] },
+    tableHeader: { content: "block+", isolating: true, toDOM: () => ["th", 0] },
     text: { group: "inline" },
   },
   marks: {

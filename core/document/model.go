@@ -8,8 +8,9 @@ package document
 
 // Schema identifiers for the Grove document envelope.
 const (
-	SchemaName    = "grove.document"
-	SchemaVersion = 1
+	SchemaName         = "grove.document"
+	SchemaVersion      = 1
+	TableSchemaVersion = 2
 )
 
 // Supported block and inline node types.
@@ -23,9 +24,9 @@ const (
 // Supported list node types. A list contains listItem nodes; a listItem contains
 // block nodes (and may contain nested lists).
 const (
-	TypeBulletList   = "bulletList"
-	TypeOrderedList  = "orderedList"
-	TypeListItem     = "listItem"
+	TypeBulletList  = "bulletList"
+	TypeOrderedList = "orderedList"
+	TypeListItem    = "listItem"
 )
 
 // IsList reports whether a node type is a list container.
@@ -67,7 +68,7 @@ type Envelope struct {
 	Metadata      map[string]any `json:"metadata,omitempty"`
 }
 
-// NewEnvelope returns an empty document envelope at the current schema version.
+// NewEnvelope returns an empty document at the baseline schema version.
 func NewEnvelope() *Envelope {
 	return &Envelope{
 		Schema:        SchemaName,
@@ -144,47 +145,27 @@ func (n *Node) TextRunes() []rune {
 	return out
 }
 
-// FindBlock returns the block node with the given stable ID, or nil. It searches
-// top-level blocks and recurses into lists and list items.
+// FindBlock returns the text block with the given stable ID, including blocks
+// inside lists and table cells.
 func (e *Envelope) FindBlock(id string) *Node {
-	parent, idx := e.locateBlock(id)
-	if parent == nil {
+	if e == nil {
 		return nil
 	}
-	return parent.Content[idx]
-}
-
-// locateBlock returns the container node (doc or listItem) whose Content holds
-// the block with the given ID, and the block's index within it.
-func (e *Envelope) locateBlock(id string) (*Node, int) {
-	if e == nil || e.Content == nil {
-		return nil, -1
-	}
-	var walk func(parent *Node) (*Node, int)
-	walk = func(parent *Node) (*Node, int) {
-		for i, child := range parent.Content {
-			if child.IsBlock() && child.ID() == id {
-				return parent, i
-			}
-			if IsList(child.Type) {
-				for _, li := range child.Content {
-					if li.Type == TypeListItem {
-						if p, idx := walk(li); p != nil {
-							return p, idx
-						}
-					}
-				}
-			}
+	var block *Node
+	walkAddressableNodes(e.Content, func(n *Node) bool {
+		if n.IsBlock() && n.ID() == id {
+			block = n
+			return false
 		}
-		return nil, -1
-	}
-	return walk(e.Content)
+		return true
+	})
+	return block
 }
 
 // blockLoc describes a block's position and its enclosing list context, used by
 // list-aware structural commands.
 type blockLoc struct {
-	parent     *Node // container holding the block (doc or listItem)
+	parent     *Node // document, list item, or table cell holding the block
 	idx        int   // block index within parent.Content
 	list       *Node // enclosing list, or nil for a top-level block
 	listParent *Node // container holding the list
@@ -198,14 +179,31 @@ func (e *Envelope) locateForList(id string) *blockLoc {
 	var walk func(parent, list, listParent *Node, listIdx int) *blockLoc
 	walk = func(parent, list, listParent *Node, listIdx int) *blockLoc {
 		for i, child := range parent.Content {
+			if child == nil {
+				continue
+			}
 			if child.IsBlock() && child.ID() == id {
 				return &blockLoc{parent: parent, idx: i, list: list, listParent: listParent, listIdx: listIdx}
 			}
 			if IsList(child.Type) {
 				for _, li := range child.Content {
-					if li.Type == TypeListItem {
+					if li != nil && li.Type == TypeListItem {
 						if loc := walk(li, child, parent, i); loc != nil {
 							return loc
+						}
+					}
+				}
+			}
+			if child.Type == TypeTable {
+				for _, row := range child.Content {
+					if row == nil || row.Type != TypeTableRow {
+						continue
+					}
+					for _, cell := range row.Content {
+						if cell != nil && isTableCell(cell.Type) {
+							if loc := walk(cell, nil, nil, -1); loc != nil {
+								return loc
+							}
 						}
 					}
 				}
@@ -214,6 +212,26 @@ func (e *Envelope) locateForList(id string) *blockLoc {
 		return nil
 	}
 	return walk(e.Content, nil, nil, -1)
+}
+
+// walkAddressableNodes visits table and text-block IDs in a validated tree.
+// Returning false from visit stops the walk.
+func walkAddressableNodes(n *Node, visit func(*Node) bool) bool {
+	if n == nil {
+		return true
+	}
+	if n.IsBlock() {
+		return visit(n)
+	}
+	if n.Type == TypeTable && !visit(n) {
+		return false
+	}
+	for _, child := range n.Content {
+		if !walkAddressableNodes(child, visit) {
+			return false
+		}
+	}
+	return true
 }
 
 // Clone returns a deep copy of the envelope so commands never mutate their input.

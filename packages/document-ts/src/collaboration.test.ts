@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCollaborationSession, type CollaborationSocket } from "./collaboration.js";
-import { findBlock, GroveError, type Command, type Envelope } from "./document.js";
+import { apply, findBlock, GroveError, type Command, type Envelope } from "./document.js";
 
 function doc(text: string): Envelope {
   return {
@@ -116,6 +116,24 @@ test("serializes submissions, emits pending status, and shows the authoritative 
   assert.equal(statuses[0], "connecting");
   assert.equal(statuses.at(-1), "connected");
   unsubscribe();
+  session.destroy();
+});
+
+test("accepts a Table snapshot and subsequent version 2 acknowledgements", () => {
+  const { session, sockets } = setup();
+  const socket = sockets[0];
+  const table = apply(doc("A"), {
+    type: "document.insertTable", target: { nodeId: "p1", from: 0, to: 0 }, newId: "t1", rows: 1, cols: 2,
+  });
+  socket.receive({ type: "snapshot", revision: 2, snapshot: table });
+  assert.equal(session.state.confirmed?.snapshot.schemaVersion, 2);
+  const cell: Command = { type: "document.insertText", target: { nodeId: "t1:2", from: 0, to: 0 }, text: "Cell" };
+  const key = session.submit(cell);
+  assert.deepEqual(socket.sent[0], { type: "submit", key, baseRevision: 2, command: cell });
+  socket.receive({ type: "ack", key, revision: 3, snapshot: apply(table, cell), hash: "hash" });
+  assert.equal(session.state.confirmed?.revision, 3);
+  assert.equal(findBlock(session.state.confirmed!.snapshot, "t1:2")?.content?.[0].text, "Cell");
+  assert.deepEqual(session.state.pending, []);
   session.destroy();
 });
 

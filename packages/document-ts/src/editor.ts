@@ -2,7 +2,7 @@
 // the command executor; ProseMirror holds the document and provides the editing
 // surface, keymap, and undo/redo. Mounts into a DOM element when provided, or runs
 // headlessly (EditorState only) for tests and automation.
-import { EditorState, Transaction, type Selection } from "prosemirror-state";
+import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from "prosemirror-state";
 import { Slice } from "prosemirror-model";
 import { EditorView } from "prosemirror-view";
 import { history, undo, redo } from "prosemirror-history";
@@ -11,7 +11,7 @@ import { baseKeymap } from "prosemirror-commands";
 import { groveSchema } from "./schema.js";
 import { toPM, fromPM } from "./convert.js";
 import { sanitizeHTML, plainTextNodes } from "./paste.js";
-import { apply, contentHash, normalize, type Command, type Envelope } from "./document.js";
+import { apply, contentHash, GroveError, normalize, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, type Command, type Envelope } from "./document.js";
 
 export interface GroveEditorOptions {
   doc: Envelope;
@@ -35,9 +35,9 @@ function ensureUniqueBlockIds(tr: Transaction): void {
   const seen = new Set<string>();
   const fixes: Array<{ pos: number; attrs: Record<string, any> }> = [];
   tr.doc.descendants((node, pos) => {
-    if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
+    if (node.type.name !== "paragraph" && node.type.name !== "heading" && node.type.name !== "table") return;
     const id = node.attrs.id as string;
-    if (seen.has(id)) fixes.push({ pos, attrs: { ...node.attrs, id: newBlockId() } });
+    if (!id || seen.has(id)) fixes.push({ pos, attrs: { ...node.attrs, id: newBlockId() } });
     else seen.add(id);
   });
   for (const fix of fixes) tr.setNodeMarkup(fix.pos, undefined, fix.attrs);
@@ -90,6 +90,12 @@ export class GroveEditor {
     // With a submitTransaction hook the host owns intent conversion (and split
     // IDs); otherwise fix duplicated block IDs from native commands here.
     if (!this.submitTransaction) ensureUniqueBlockIds(tr);
+    if (tr.docChanged && tr.doc.attrs.schemaVersion !== TABLE_SCHEMA_VERSION) {
+      let hasTable = false;
+      tr.doc.forEach((node) => { if (node.type.name === "table") hasTable = true; });
+      if (hasTable || this.env.schemaVersion === TABLE_SCHEMA_VERSION)
+        tr.setDocAttribute("schemaVersion", TABLE_SCHEMA_VERSION);
+    }
     const result = this.submitTransaction?.(tr);
     if (result === false) {
       this.view?.updateState(this.state);
@@ -99,15 +105,25 @@ export class GroveEditor {
   }
 
   private dispatch(tr: Transaction, submitted?: Envelope): void {
+    if (!submitted && tr.docChanged) {
+      const { content, schemaVersion } = fromPM(tr.doc);
+      const rebuilt = { ...this.env, schemaVersion, content };
+      normalize(rebuilt);
+      if (schemaVersion === TABLE_SCHEMA_VERSION) {
+        try {
+          validate(rebuilt);
+        } catch (error) {
+          if (!(error instanceof GroveError)) throw error;
+          // A native edit can fit the ProseMirror tree while leaving uneven rows.
+          this.view?.updateState(this.state);
+          return;
+        }
+      }
+      submitted = rebuilt;
+    }
     this.state = this.state.apply(tr);
     this.view?.updateState(this.state);
-    if (submitted) {
-      this.env = submitted;
-    } else if (tr.docChanged) {
-      const rebuilt = { ...this.env, content: fromPM(this.state.doc).content };
-      normalize(rebuilt);
-      this.env = rebuilt;
-    }
+    if (submitted) this.env = submitted;
     // Only content changes trigger a save; selection-only transactions notify
     // onSelection but never onChange.
     if (tr.docChanged) {
@@ -122,12 +138,50 @@ export class GroveEditor {
     const result = this.submitCommand ? this.submitCommand(cmd) : apply(this.env, cmd);
     const pm = toPM(result);
     const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, pm.content);
+    if (tr.doc.attrs.schemaVersion !== result.schemaVersion)
+      tr.setDocAttribute("schemaVersion", result.schemaVersion);
+    if (cmd.type === "document.insertTable") {
+      tr.doc.descendants((node, pos) => {
+        if (node.type.name === "paragraph" && node.attrs.id === `${cmd.newId}:1`)
+          tr.setSelection(TextSelection.create(tr.doc, pos + 1));
+      });
+    } else if (cmd.type === "document.removeTable") {
+      let removedAt = 0;
+      this.state.doc.forEach((node, pos) => {
+        if (node.type.name === "table" && node.attrs.id === cmd.target.nodeId) removedAt = pos;
+      });
+      tr.setSelection(Selection.near(tr.doc.resolve(Math.min(removedAt, tr.doc.content.size))));
+    }
     this.dispatch(tr, result);
     return this.env;
   }
 
   getEnvelope(): Envelope {
     return this.env;
+  }
+
+  // Insert a rectangular table after the current top-level block or table.
+  insertTable(rows = 2, cols = 2): Envelope {
+    const selected = this.selectionRootBlock();
+    const nodeId = selected?.attrs.id ?? "";
+    return this.apply({
+      type: "document.insertTable", target: { nodeId, from: 0, to: 0 },
+      newId: newBlockId(), rows, cols,
+    });
+  }
+
+  removeSelectedTable(): void {
+    const selected = this.selectionRootBlock();
+    if (selected?.type.name !== "table") return;
+    this.apply({
+      type: "document.removeTable", target: { nodeId: selected.attrs.id, from: 0, to: 0 },
+    });
+  }
+
+  private selectionRootBlock() {
+    const selection = this.state.selection;
+    if (selection instanceof NodeSelection && selection.$from.depth === 0) return selection.node;
+    return selection.$from.depth > 0 ? selection.$from.node(1) : null;
   }
 
   // selectionBlockTarget maps the current selection to its block's full code-point
@@ -176,8 +230,13 @@ export class GroveEditor {
 
   // insertNodes inserts Grove inline/block nodes at the current selection.
   insertNodes(nodes: Envelope["content"][]): void {
-    const pm = toPM({ schema: "grove.document", schemaVersion: 1, content: { type: "doc", content: nodes } });
-    const tr = this.state.tr.replaceSelection(new Slice(pm.content, 0, 0));
+    const hasTable = nodes.some((node) => node.type === "table");
+    const schemaVersion = hasTable ? TABLE_SCHEMA_VERSION : SCHEMA_VERSION;
+    const pm = toPM({ schema: SCHEMA_NAME, schemaVersion, content: { type: "doc", content: nodes } });
+    const { $to } = this.state.selection;
+    const tr = hasTable
+      ? this.state.tr.insert($to.depth > 0 ? $to.after(1) : $to.pos, pm.content)
+      : this.state.tr.replaceSelection(new Slice(pm.content, 0, 0));
     this.dispatchNative(tr);
   }
 

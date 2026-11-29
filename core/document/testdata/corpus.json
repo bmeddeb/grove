@@ -4008,6 +4008,856 @@
         },
         "hash": "62d493215e24621accc83745a1e56575ed19bc2bd669568c15b864277f73b432"
       }
+    },
+    {
+      "name": "insertTable upgrades v1 after a top-level paragraph",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "a"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Before"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "b"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "After"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertTable",
+        "target": {
+          "nodeId": "a",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "matrix",
+        "rows": 2,
+        "cols": 2
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 2,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "a"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Before"
+                  }
+                ]
+              },
+              {
+                "type": "table",
+                "attrs": {
+                  "id": "matrix"
+                },
+                "content": [
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:1"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:2"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:3"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:4"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "b"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "0848d1f615e0287974e224ba9ea469642c3032f3e7346e4781d4f34fa977f013"
+      }
+    },
+    {
+      "name": "formatRange edits a table header",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 2,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "matrix"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableHeader",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:1"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Name"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "tableHeader",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:2"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Count"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:3"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Green 🌱"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:4"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "2"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.formatRange",
+        "target": {
+          "nodeId": "matrix:2",
+          "from": 0,
+          "to": 5
+        },
+        "mark": "bold",
+        "action": "add"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 2,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "table",
+                "attrs": {
+                  "id": "matrix"
+                },
+                "content": [
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableHeader",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:1"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Name"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "tableHeader",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:2"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Count",
+                                "marks": [
+                                  {
+                                    "type": "bold"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:3"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Green 🌱"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:4"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "2"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "b3db3cb1a3ff08f4d812d173034e2adae415782a0e6f756f54a0ac547cba95a4"
+      }
+    },
+    {
+      "name": "insertText edits a table cell at code-point offsets",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 2,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "matrix"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableHeader",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:1"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Name"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "tableHeader",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:2"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Count"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:3"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Green 🌱"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:4"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "2"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertText",
+        "target": {
+          "nodeId": "matrix:3",
+          "from": 7,
+          "to": 7
+        },
+        "text": "!"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 2,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "table",
+                "attrs": {
+                  "id": "matrix"
+                },
+                "content": [
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableHeader",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:1"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Name"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "tableHeader",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:2"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Count"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "tableRow",
+                    "content": [
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:3"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Green 🌱!"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "tableCell",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "id": "matrix:4"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "2"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "1b1ce3f89e32dc78b0076973889e71f418ac5c209b8ac2aafc91c695bab83614"
+      }
+    },
+    {
+      "name": "removeTable retains version 2",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 2,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "matrix"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableHeader",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:1"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Name"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "tableHeader",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:2"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Count"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:3"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Green 🌱"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:4"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "2"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "a"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Keep"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.removeTable",
+        "target": {
+          "nodeId": "matrix",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.document",
+          "schemaVersion": 2,
+          "content": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "a"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Keep"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "c47c4efccefc3e440e57912810dde47109cf2192e9c76e5f5f70a3074f67f55f"
+      }
+    },
+    {
+      "name": "insertTable rejects generated cell ID collisions",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "id": "matrix:2"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Existing"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.insertTable",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        },
+        "newId": "matrix",
+        "rows": 2,
+        "cols": 1
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "table content requires schema version 2",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "id": "matrix"
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableHeader",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:1"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Name"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "tableHeader",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:2"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Count"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:3"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Green 🌱"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "tableCell",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "id": "matrix:4"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "2"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "document.read",
+        "target": {
+          "nodeId": "",
+          "from": 0,
+          "to": 0
+        }
+      },
+      "expect": {
+        "error": "unknown_node"
+      }
     }
   ]
 }

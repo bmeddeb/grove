@@ -1,6 +1,5 @@
 # Grove import/export fidelity notes
 
-Status: Phase 5 baseline
 Scope: HTML, plain text, and a native OOXML (DOCX) subset.
 
 ## Approach and library selection (GROVE-38)
@@ -25,7 +24,8 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
 | Bold / italic / code | ✔ | ✔ | ✘ (plain) | ✔ | ✔ |
 | Link (safe schemes)| ✔ | ✔ | ✘ | ✘ | ✘ |
 | Bullet / ordered list | ✔ | ✔ | ✔ (prefixed) | ✔ | ✔ |
-| Tables / images    | ✘ | ✘ | ✘ | ✘ | ✘ |
+| Rectangular tables | ✔ | ✔ | Cell content | ✘ | Cell content |
+| Images             | ✘ | ✘ | ✘ | ✘ | ✘ |
 | Page layout / headers/footers | ✘ | ✘ | ✘ | ✘ | ✘ |
 
 ## Round-trip guarantees
@@ -38,8 +38,12 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
 
 ## Known boundaries / deferred (prioritized)
 
-- Tables, images, page layout, headers/footers (GROVE-40) and comments/suggestions
-  (GROVE-41) are prioritized future work, not part of this baseline.
+- HTML import preserves rectangular tables up to 64 rows and 32 columns,
+  including header cells. Tables with spans, captions, or uneven rows
+  contribute their readable content. Text and DOCX exports emit cell content
+  in row order.
+- Images, page layout, headers/footers (GROVE-40), and comments/suggestions
+  (GROVE-41) are future work.
 - DOCX import keeps hyperlink labels as text. The DOCX subset supports lists
   one level deep and the formatting shown in the feature matrix.
 - HTML import preserves non-negative ordered-list starts within the JavaScript

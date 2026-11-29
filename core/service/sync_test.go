@@ -159,6 +159,48 @@ func TestSyncConvergesAndReplaysAcrossReplicas(t *testing.T) {
 	testSyncConvergence(t, setupSync(t))
 }
 
+func TestSyncTableEditsAcrossReplicas(t *testing.T) {
+	testSyncTableEdits(t, setupSync(t))
+}
+
+func TestSyncTableEditsAcrossPostgresReplicas(t *testing.T) {
+	dsn := os.Getenv("GROVE_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("GROVE_TEST_POSTGRES_DSN requires a disposable database with Grove migrations applied")
+	}
+	testSyncTableEdits(t, setupSyncStores(t, func() (*store.Store, error) { return store.OpenPostgres(dsn) }))
+}
+
+func testSyncTableEdits(t *testing.T, f syncFixture) {
+	t.Helper()
+	if err := f.stores[0].GrantPermission(f.docID, f.editor, roleEditor, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	connect := func(replica int, actor string) *websocket.Conn {
+		return dialSync(t, f.urls[replica], &websocket.DialOptions{
+			Subprotocols: []string{syncProtocol, syncAuthPrefix + syncToken(t, f.tokens, actor)},
+		})
+	}
+	writer, editor := connect(0, f.owner), connect(1, f.editor)
+	expectSyncSnapshot(t, writer, 1, "abcdef")
+	expectSyncSnapshot(t, editor, 1, "abcdef")
+
+	table := document.Command{Type: document.CmdInsertTable, NewID: "t1", Rows: 1, Cols: 2}
+	writeSyncRequest(t, writer, syncRequest{Type: "submit", Key: "table", BaseRevision: 1, Command: &table})
+	ack := expectSyncEvent(t, writer, func(event syncEvent) bool { return event.Type == "ack" && event.Key == "table" })
+	got := expectSyncEvent(t, editor, func(event syncEvent) bool { return event.Type == "snapshot" && event.Revision == 2 })
+	if ack.Revision != 2 || got.Snapshot.SchemaVersion != 2 || got.Snapshot.FindBlock("t1:2") == nil {
+		t.Fatalf("table sync = %+v / %+v", ack, got)
+	}
+	text := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "t1:2"}, Text: "Cell"}
+	writeSyncRequest(t, editor, syncRequest{Type: "submit", Key: "cell", BaseRevision: 2, Command: &text})
+	expectSyncEvent(t, editor, func(event syncEvent) bool { return event.Type == "ack" && event.Key == "cell" })
+	got = expectSyncEvent(t, writer, func(event syncEvent) bool { return event.Type == "snapshot" && event.Revision == 3 })
+	if block := got.Snapshot.FindBlock("t1:2"); block == nil || string(block.TextRunes()) != "Cell" {
+		t.Fatalf("remote cell = %+v, want Cell", block)
+	}
+}
+
 func TestSyncConvergesAndReplaysAcrossPostgresReplicas(t *testing.T) {
 	dsn := os.Getenv("GROVE_TEST_POSTGRES_DSN")
 	if dsn == "" {

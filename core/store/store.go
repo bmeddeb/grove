@@ -232,7 +232,7 @@ func (s *Store) createDocument(tenantID, creator, kind, title string, metadata m
 		return nil, err
 	}
 	return s.createSnapshotRecord(tenantID, creator, kind, title, metadata, initialSnapshot{
-		schema: document.SchemaName, version: document.SchemaVersion, data: snap, hash: hash,
+		schema: document.SchemaName, version: env.SchemaVersion, data: snap, hash: hash,
 		source: source, grantOwner: source == "import",
 	})
 }

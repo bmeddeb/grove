@@ -121,7 +121,7 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
     if (!tr.docChanged) return base;
     try {
       const cmd = commandFor(tr);
-      const draft = { ...base, content: fromPM(tr.doc).content };
+      const draft = fromPM(tr.doc);
       normalize(draft);
       if (cmd && canonicalJSON(apply(base, cmd).content) === canonicalJSON(draft.content)) {
         return submit(cmd);
@@ -130,7 +130,7 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
       // Keep the draft when the transaction cannot be converted or the session
       // is resolving a conflicting command.
     }
-    const draft = { ...base, content: fromPM(tr.doc).content };
+    const draft = fromPM(tr.doc);
     normalize(draft);
     unsupportedDraft = draft;
     opts.onUnsupportedEdit?.(draft);

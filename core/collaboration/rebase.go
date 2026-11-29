@@ -46,7 +46,8 @@ func Rebase(cmd document.Command, transitions []Transition) (document.Command, e
 	}
 	if !isTextCommand(cmd.Type) && !isMarkCommand(cmd.Type) {
 		switch cmd.Type {
-		case document.CmdSetBlockType, document.CmdSplitBlock, document.CmdMergeWithPrevious, document.CmdToggleList:
+		case document.CmdSetBlockType, document.CmdSplitBlock, document.CmdMergeWithPrevious, document.CmdToggleList,
+			document.CmdInsertTable, document.CmdRemoveTable:
 			return cmd, conflict("structural command needs a current revision")
 		default:
 			return cmd, &document.Error{Code: document.CodeInvalidCommand, Message: "unknown command"}
@@ -142,7 +143,7 @@ func transformTarget(pending document.Command, before, after inline, accepted do
 	target := pending.Target
 	// Commands aimed elsewhere can still modify this block, for example a merge
 	// with the preceding block or normalization of a noncanonical snapshot.
-	if accepted.Target.NodeID != target.NodeID || accepted.Type == document.CmdRead {
+	if accepted.Target.NodeID != target.NodeID || accepted.Type == document.CmdRead || accepted.Type == document.CmdInsertTable {
 		if !slices.Equal(before.text, after.text) || !equalMarks(before, 0, after, 0, len(before.text)) {
 			return target, conflict("another command changed the target block")
 		}

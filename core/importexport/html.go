@@ -45,6 +45,24 @@ func writeBlockHTML(b *strings.Builder, n *document.Node) {
 		b.WriteString("<" + tag + ">")
 		writeInlineHTML(b, n)
 		b.WriteString("</" + tag + ">")
+	case document.TypeTable:
+		b.WriteString("<table><tbody>")
+		for _, row := range n.Content {
+			b.WriteString("<tr>")
+			for _, cell := range row.Content {
+				tag := "td"
+				if cell.Type == document.TypeTableHeader {
+					tag = "th"
+				}
+				b.WriteString("<" + tag + ">")
+				for _, block := range cell.Content {
+					writeBlockHTML(b, block)
+				}
+				b.WriteString("</" + tag + ">")
+			}
+			b.WriteString("</tr>")
+		}
+		b.WriteString("</tbody></table>")
 	case document.TypeBulletList, document.TypeOrderedList:
 		tag := "ul"
 		if n.Type == document.TypeOrderedList {
@@ -131,6 +149,10 @@ func ExportText(e *document.Envelope) string {
 		switch n.Type {
 		case document.TypeParagraph, document.TypeHeading:
 			lines = append(lines, prefix+blockText(n))
+		case document.TypeTable, document.TypeTableRow, document.TypeTableCell, document.TypeTableHeader:
+			for _, child := range n.Content {
+				walk(child, prefix)
+			}
 		case document.TypeBulletList:
 			for _, li := range n.Content {
 				for _, c := range li.Content {
@@ -192,7 +214,13 @@ func ImportHTML(src string) (*document.Envelope, error) {
 	if body == nil {
 		body = doc
 	}
-	env.Content.Content = htmlBlocksFrom(body, nil)
+	env.Content.Content = htmlBlocksFrom(body, nil, true)
+	for _, node := range env.Content.Content {
+		if node.Type == document.TypeTable {
+			env.SchemaVersion = document.TableSchemaVersion
+			break
+		}
+	}
 	document.Normalize(env)
 	return env, nil
 }
@@ -207,7 +235,7 @@ func para(content []*document.Node) *document.Node {
 // the Grove newline that the exporter renders as a hard break.
 var htmlTextWhitespace = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ", "\f", " ")
 
-func htmlBlocksFrom(parent *html.Node, marks []document.Mark) []*document.Node {
+func htmlBlocksFrom(parent *html.Node, marks []document.Mark, allowTables bool) []*document.Node {
 	var blocks, pending []*document.Node
 	flush := func() {
 		for _, run := range pending {
@@ -236,10 +264,20 @@ func htmlBlocksFrom(parent *html.Node, marks []document.Mark) []*document.Node {
 			if list := htmlListFrom(n, marks); len(list.Content) > 0 {
 				blocks = append(blocks, list)
 			}
-		case "address", "article", "aside", "blockquote", "div", "figcaption",
-			"figure", "footer", "header", "main", "nav", "section":
+		case "table":
 			flush()
-			children := htmlBlocksFrom(n, marks)
+			if allowTables {
+				if table := htmlTableFrom(n, marks); table != nil {
+					blocks = append(blocks, table)
+					return true
+				}
+			}
+			blocks = append(blocks, htmlBlocksFrom(n, marks, false)...)
+		case "address", "article", "aside", "blockquote", "div", "figcaption",
+			"figure", "footer", "header", "main", "nav", "section",
+			"caption", "thead", "tbody", "tfoot", "tr", "td", "th":
+			flush()
+			children := htmlBlocksFrom(n, marks, allowTables)
 			if n.Data == "div" && len(children) == 0 {
 				children = []*document.Node{para(nil)}
 			}
@@ -270,13 +308,112 @@ func htmlListFrom(n *html.Node, marks []document.Mark) *document.Node {
 		if item.Type != html.ElementNode || item.Namespace != "" || item.Data != "li" {
 			continue
 		}
-		blocks := htmlBlocksFrom(item, marks)
+		blocks := htmlBlocksFrom(item, marks, false)
 		if len(blocks) == 0 {
 			blocks = []*document.Node{para(nil)}
 		}
 		list.Content = append(list.Content, &document.Node{Type: document.TypeListItem, Content: blocks})
 	}
 	return list
+}
+
+// Import one rectangular grid from parsed HTML. A nil result lets the caller
+// preserve unsupported table content as ordinary document blocks.
+func htmlTableFrom(n *html.Node, marks []document.Mark) *document.Node {
+	rows := htmlTableCells(n)
+	if len(rows) == 0 {
+		return nil
+	}
+	table := &document.Node{Type: document.TypeTable, Attrs: map[string]any{"id": newID()}}
+	for _, cells := range rows {
+		row := &document.Node{Type: document.TypeTableRow}
+		for _, cell := range cells {
+			kind := document.TypeTableCell
+			if cell.Data == "th" {
+				kind = document.TypeTableHeader
+			}
+			blocks := htmlBlocksFrom(cell, marks, false)
+			if len(blocks) == 0 {
+				blocks = []*document.Node{para(nil)}
+			}
+			row.Content = append(row.Content, &document.Node{Type: kind, Content: blocks})
+		}
+		table.Content = append(table.Content, row)
+	}
+	return table
+}
+
+// Check the entire shape before allocating Grove blocks and copying cell text.
+func htmlTableCells(table *html.Node) [][]*html.Node {
+	var rows [][]*html.Node
+	addRow := func(row *html.Node) bool {
+		if row.Type != html.ElementNode || row.Data != "tr" || len(rows) == document.MaxTableRows {
+			return false
+		}
+		var cells []*html.Node
+		for cell := row.FirstChild; cell != nil; cell = cell.NextSibling {
+			if skipTableNode(cell) {
+				continue
+			}
+			if !isUnspannedCell(cell) || len(cells) == document.MaxTableCols {
+				return false
+			}
+			cells = append(cells, cell)
+		}
+		if len(cells) == 0 || (len(rows) > 0 && len(cells) != len(rows[0])) {
+			return false
+		}
+		rows = append(rows, cells)
+		return true
+	}
+	for child := table.FirstChild; child != nil; child = child.NextSibling {
+		if skipTableNode(child) {
+			continue
+		}
+		if child.Type != html.ElementNode {
+			return nil
+		}
+		switch child.Data {
+		case "colgroup":
+			continue
+		case "thead", "tbody", "tfoot":
+			for row := child.FirstChild; row != nil; row = row.NextSibling {
+				if !skipTableNode(row) && !addRow(row) {
+					return nil
+				}
+			}
+		default:
+			if !addRow(child) {
+				return nil
+			}
+		}
+	}
+	return rows
+}
+
+func skipTableNode(n *html.Node) bool {
+	switch n.Type {
+	case html.ElementNode:
+		return n.Namespace != "" || dropTags[n.Data]
+	case html.TextNode:
+		return strings.TrimSpace(n.Data) == ""
+	default:
+		return true
+	}
+}
+
+func isUnspannedCell(n *html.Node) bool {
+	if n.Type != html.ElementNode || (n.Data != "td" && n.Data != "th") {
+		return false
+	}
+	for _, a := range n.Attr {
+		if a.Namespace == "" && (a.Key == "rowspan" || a.Key == "colspan") {
+			if value, err := strconv.Atoi(strings.TrimSpace(a.Val)); err != nil || value != 1 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func inlineFrom(n *html.Node, marks []document.Mark) []*document.Node {

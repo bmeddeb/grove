@@ -1,0 +1,377 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:grove:schema:document:2",
+  "title": "Grove document snapshot version 2",
+  "description": "The grove.document@2 envelope adds rectangular top-level tables. Runtime validation also checks matching row widths, unique table and block IDs, and link schemes.",
+  "type": "object",
+  "required": [
+    "schema",
+    "schemaVersion",
+    "content"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "grove.document"
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 2
+    },
+    "content": {
+      "$ref": "#/$defs/document"
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Content-scoped metadata such as locale. The document record holds product metadata."
+    }
+  },
+  "$defs": {
+    "document": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "doc"
+        },
+        "attrs": {
+          "$ref": "#/$defs/attributes"
+        },
+        "content": {
+          "$ref": "#/$defs/rootBlocks"
+        }
+      }
+    },
+    "attributes": {
+      "type": "object",
+      "$comment": "Persisted revisions may carry opaque attributes on the text and list structures inherited from version 1. New content follows the authored attribute allowlist."
+    },
+    "blockId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable text block ID. The runtime requires uniqueness across tables and text blocks."
+    },
+    "paragraph": {
+      "type": "object",
+      "required": [
+        "type",
+        "attrs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "paragraph"
+        },
+        "attrs": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/blockId"
+            }
+          }
+        },
+        "content": {
+          "$ref": "#/$defs/inlineRuns"
+        }
+      }
+    },
+    "heading": {
+      "type": "object",
+      "required": [
+        "type",
+        "attrs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "heading"
+        },
+        "attrs": {
+          "type": "object",
+          "required": [
+            "id",
+            "level"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/blockId"
+            },
+            "level": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6
+            }
+          }
+        },
+        "content": {
+          "$ref": "#/$defs/inlineRuns"
+        }
+      }
+    },
+    "bulletList": {
+      "type": "object",
+      "required": [
+        "type",
+        "content"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "bulletList"
+        },
+        "attrs": {
+          "$ref": "#/$defs/attributes"
+        },
+        "content": {
+          "$ref": "#/$defs/listItems"
+        }
+      }
+    },
+    "orderedList": {
+      "type": "object",
+      "required": [
+        "type",
+        "content"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "orderedList"
+        },
+        "attrs": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "content": {
+          "$ref": "#/$defs/listItems"
+        }
+      }
+    },
+    "listItems": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "listItem"
+          },
+          "attrs": {
+            "$ref": "#/$defs/attributes"
+          },
+          "content": {
+            "$ref": "#/$defs/blocks"
+          }
+        }
+      }
+    },
+    "inlineRuns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "text"
+          },
+          "text": {
+            "type": "string"
+          },
+          "attrs": {
+            "$ref": "#/$defs/attributes"
+          },
+          "marks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/mark"
+            }
+          }
+        }
+      }
+    },
+    "mark": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "bold",
+                "italic",
+                "code"
+              ]
+            },
+            "attrs": {
+              "$ref": "#/$defs/attributes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "attrs"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "link"
+            },
+            "attrs": {
+              "type": "object",
+              "required": [
+                "href"
+              ],
+              "properties": {
+                "href": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Stored links use an HTTP, HTTPS, or mailto scheme. New links require an http://, https://, or mailto: prefix without ASCII control characters."
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "rootBlocks": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/paragraph"
+          },
+          {
+            "$ref": "#/$defs/heading"
+          },
+          {
+            "$ref": "#/$defs/bulletList"
+          },
+          {
+            "$ref": "#/$defs/orderedList"
+          },
+          {
+            "$ref": "#/$defs/table"
+          }
+        ]
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/paragraph"
+          },
+          {
+            "$ref": "#/$defs/heading"
+          },
+          {
+            "$ref": "#/$defs/bulletList"
+          },
+          {
+            "$ref": "#/$defs/orderedList"
+          }
+        ]
+      }
+    },
+    "table": {
+      "type": "object",
+      "required": [
+        "type",
+        "attrs",
+        "content"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "table"
+        },
+        "attrs": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "content": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/tableRow"
+          }
+        }
+      }
+    },
+    "tableRow": {
+      "type": "object",
+      "required": [
+        "type",
+        "content"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "tableRow"
+        },
+        "content": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/tableCell"
+          }
+        }
+      }
+    },
+    "tableCell": {
+      "type": "object",
+      "required": [
+        "type",
+        "content"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "tableCell",
+            "tableHeader"
+          ]
+        },
+        "content": {
+          "$ref": "#/$defs/blocks",
+          "minItems": 1
+        }
+      }
+    }
+  }
+}

@@ -179,7 +179,7 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
     if (!tr.docChanged) return base;
     try {
       const cmd = commandFor(tr);
-      const draft = { ...base, content: fromPM(tr.doc).content };
+      const draft = fromPM(tr.doc);
       normalize(draft);
       if (cmd && canonicalJSON(apply(base, cmd).content) === canonicalJSON(draft.content)) {
         return submitCommand(cmd);
@@ -187,7 +187,7 @@ export async function createDocumentSession(opts: SessionOptions): Promise<Docum
     } catch {
       // fall through to unsupported
     }
-    const draft = { ...base, content: fromPM(tr.doc).content };
+    const draft = fromPM(tr.doc);
     normalize(draft);
     opts.onUnsupportedEdit?.(draft);
     return false;

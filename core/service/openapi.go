@@ -220,10 +220,10 @@ const openapiSpec = `{
       },
       "DocumentSnapshotV1": {
         "type": "object", "required": ["schema", "schemaVersion", "content"],
-        "description": "Grove document envelope. See core/document/schema_v1.json for its recursive structural constraints.",
+        "description": "Grove document envelope. Version 2 supports tables. See core/document/schema_v1.json and core/document/schema_v2.json for structural constraints.",
         "properties": {
           "schema": { "type": "string", "enum": ["grove.document"] },
-          "schemaVersion": { "type": "integer", "enum": [1] },
+          "schemaVersion": { "type": "integer", "enum": [1, 2] },
           "content": { "type": "object", "required": ["type"], "properties": {
             "type": { "type": "string", "enum": ["doc"] },
             "content": { "type": "array", "items": { "$ref": "#/components/schemas/DocumentNodeV1" } },
@@ -235,7 +235,7 @@ const openapiSpec = `{
       "DocumentNodeV1": {
         "type": "object", "required": ["type"],
         "properties": {
-          "type": { "type": "string", "enum": ["paragraph", "heading", "bulletList", "orderedList", "listItem", "text"] },
+          "type": { "type": "string", "enum": ["paragraph", "heading", "bulletList", "orderedList", "listItem", "table", "tableRow", "tableCell", "tableHeader", "text"] },
           "content": { "type": "array", "items": { "$ref": "#/components/schemas/DocumentNodeV1" } },
           "attrs": { "type": "object" },
           "text": { "type": "string" },
@@ -246,7 +246,7 @@ const openapiSpec = `{
       },
       "DocumentTargetV1": {
         "type": "object",
-        "description": "Addresses one paragraph or heading by its stable block ID. Offsets count Unicode code points in the concatenated text runs, and the end offset is exclusive. Omitted offsets decode as zero. Block-only commands ignore unused offsets.",
+        "description": "Addresses a text block or table by its stable ID. Text offsets count Unicode code points and the end offset is exclusive. Omitted offsets decode as zero. Block-only commands ignore unused offsets.",
         "properties": { "nodeId": { "type": "string" }, "from": { "type": "integer" }, "to": { "type": "integer" } }
       },
       "DocumentBlockTargetV1": {
@@ -270,7 +270,7 @@ const openapiSpec = `{
       "Command": {
         "type": "object", "required": ["type"],
         "properties": {
-          "type": { "type": "string", "enum": ["document.read", "document.insertText", "document.replaceText", "document.formatRange", "document.setLink", "document.removeLink", "document.setBlockType", "document.splitBlock", "document.mergeWithPrevious", "document.toggleList"] },
+          "type": { "type": "string", "enum": ["document.read", "document.insertText", "document.replaceText", "document.formatRange", "document.setLink", "document.removeLink", "document.setBlockType", "document.splitBlock", "document.mergeWithPrevious", "document.toggleList", "document.insertTable", "document.removeTable"] },
           "target": { "$ref": "#/components/schemas/DocumentTargetV1" },
           "text": { "type": "string", "default": "", "description": "Inserted or replacement text. Empty replacement text deletes the selected range." },
           "mark": { "type": "string" },
@@ -278,8 +278,10 @@ const openapiSpec = `{
           "href": { "type": "string", "description": "Link URL. Use HTTP, HTTPS, or mailto. Agent HTTP and HTTPS links require // after the scheme." },
           "blockType": { "type": "string" },
           "level": { "type": "integer" },
-          "newId": { "type": "string", "description": "Fresh block ID for the trailing block created by a split." },
-          "listType": { "type": "string" }
+          "newId": { "type": "string", "description": "Fresh ID for the trailing text block created by a split or the inserted table." },
+          "listType": { "type": "string" },
+          "rows": { "type": "integer", "minimum": 1, "maximum": 64 },
+          "cols": { "type": "integer", "minimum": 1, "maximum": 32 }
         },
         "oneOf": [
           { "type": "object", "properties": { "type": { "enum": ["document.read"] } } },
@@ -291,7 +293,9 @@ const openapiSpec = `{
           { "type": "object", "required": ["target", "blockType", "level"], "properties": { "type": { "enum": ["document.setBlockType"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" }, "blockType": { "enum": ["heading"] }, "level": { "type": "integer", "minimum": 1, "maximum": 6 } } },
           { "type": "object", "required": ["target", "newId"], "properties": { "type": { "enum": ["document.splitBlock"] }, "target": { "allOf": [{ "$ref": "#/components/schemas/DocumentBlockTargetV1" }, { "type": "object", "properties": { "from": { "type": "integer", "minimum": 0 } } }] }, "newId": { "type": "string", "minLength": 1 } } },
           { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.mergeWithPrevious"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } },
-          { "type": "object", "required": ["target", "listType"], "properties": { "type": { "enum": ["document.toggleList"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" }, "listType": { "enum": ["bulletList", "orderedList"] } } }
+          { "type": "object", "required": ["target", "listType"], "properties": { "type": { "enum": ["document.toggleList"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" }, "listType": { "enum": ["bulletList", "orderedList"] } } },
+          { "type": "object", "required": ["newId", "rows", "cols"], "properties": { "type": { "enum": ["document.insertTable"] }, "newId": { "type": "string", "minLength": 1 }, "target": { "description": "Insert after the target root text block or table. An omitted or empty node ID appends the table." } } },
+          { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeTable"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } }
         ]
       }
     }

@@ -1,9 +1,8 @@
 # Grove document snapshots
 
-The [`grove.document@1` JSON Schema](../../core/document/schema_v1.json) defines
-the supported snapshot shape for the Grove document editor and service. It uses
-JSON Schema draft 2020-12 and identifies the versioned schema as
-`urn:grove:schema:document:1`.
+Grove supports schema [version 1](../../core/document/schema_v1.json) for
+text and lists and [version 2](../../core/document/schema_v2.json) for
+documents with tables. Both schemas use JSON Schema draft 2020-12.
 
 ```json
 {
@@ -34,8 +33,12 @@ mark requires `attrs.href`. Encoders may omit empty arrays. Grove's
 normalization removes empty runs and combines adjacent runs with equal marks.
 [Go model](../../core/document/model.go) · [Normalization](../../core/document/normalize.go)
 
-Use the JSON Schema for structural checks and the Go validator for acceptance.
-The runtime requires unique block IDs across the tree.
+Version 2 adds top-level tables. A `table` has a stable ID and between 1
+and 64 `tableRow` children. Each row has the same number of cells, from 1
+through 32. A `tableCell` or `tableHeader` contains one or more paragraphs,
+headings, or lists. The runtime requires unique table and text block IDs
+across the document. Use the JSON Schema for structural checks and the Go
+validator for acceptance.
 
 ### Content safety
 
@@ -47,8 +50,9 @@ it creates a document from a supplied snapshot or an imported file.
 | Paragraph | `id` |
 | Heading | `id`, `level` |
 | Ordered list | `start` |
+| Table | `id` |
 | Link | `href` |
-| Document, bullet list, list item, text, bold, italic, code | None |
+| Document, bullet list, list item, table row, table cell, table header, text, bold, italic, code | None |
 
 The envelope's `metadata` object holds content metadata such as locale.
 Link commands, new snapshots, and HTML conversions share one URL allowlist.
@@ -67,8 +71,9 @@ current rule.
 
 - Use the `schema` and `schemaVersion` pair to choose the snapshot schema.
   `schemaVersion` identifies the content format. The document revision is a
-  separate counter maintained by the service. Version 1 is the current
-  supported document format, and the Go validator rejects unsupported versions.
+  separate counter maintained by the service. The first table insertion or
+  an import containing a table uses version 2. Subsequent edits keep version 2
+  after the last table is removed.
 - The document row owns the title, product metadata, and head revision. The
   optional `metadata` object in the snapshot is for content-scoped data such
   as locale. The head read returns the document record, snapshot `envelope`,
@@ -79,10 +84,8 @@ current rule.
   another immutable revision, and clients submit intent commands against the
   base revision. New revisions store normalized snapshots and record the SHA-256
   hash of their RFC 8785 canonical JSON. PostgreSQL can reformat JSONB on read.
-- Historical version reads retain the original snapshot and its recorded hash.
-  Command execution and other materialized reads decode through the registered
-  chain of version-specific upcasters. Version 1 is the first published schema,
-  so the production chain has no upgrade steps yet. Each future schema version
-  must supply and test the upgrade from its predecessor.
+- Historical reads and accepted retries return the snapshot in its original
+  schema version with its recorded hash. A document can have version 1 and
+  version 2 snapshots in its immutable revision history.
 
 [Persistence model](ERD.md) · [Persistence schema](../../migrations/0001_init.sql) · [Hash implementation](../../core/document/canonical.go) · [Conformance fixtures](../../core/document/testdata/corpus.json)

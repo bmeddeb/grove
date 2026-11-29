@@ -26,6 +26,8 @@ func normalizeContainer(n *Node) {
 					normalizeContainer(li)
 				}
 			}
+		} else if child.Type == TypeTable || child.Type == TypeTableRow || isTableCell(child.Type) {
+			normalizeContainer(child)
 		}
 	}
 }

@@ -16,7 +16,12 @@ export interface Toolbar {
 
 export function createToolbar(editor: GroveEditor, container: HTMLElement, opts: ToolbarOptions = {}): Toolbar {
   const plugins = opts.plugins ?? [];
-  const items = [...defaultToolbarItems(opts.linkHref), ...plugins.flatMap((p) => p.toolbarItems ?? [])];
+  const items: ToolbarItem[] = [
+    ...defaultToolbarItems(opts.linkHref),
+    { id: "insert-table", label: "Insert table", run: (e) => { e.insertTable(); e.view?.focus(); } },
+    { id: "remove-table", label: "Remove table", run: (e) => { e.removeSelectedTable(); e.view?.focus(); } },
+    ...plugins.flatMap((p) => p.toolbarItems ?? []),
+  ];
   const buttons = new Map<string, HTMLButtonElement>();
   const cleanups: Array<() => void> = [];
 

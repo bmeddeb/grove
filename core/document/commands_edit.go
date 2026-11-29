@@ -115,7 +115,7 @@ func splitBlock(e *Envelope, cmd Command) error {
 	if cmd.NewID == "" {
 		return errf(CodeInvalidCommand, "splitBlock requires newId")
 	}
-	if e.FindBlock(cmd.NewID) != nil {
+	if !walkAddressableNodes(e.Content, func(n *Node) bool { return n.ID() != cmd.NewID }) {
 		return errf(CodeInvalidCommand, "newId %q already exists", cmd.NewID)
 	}
 	segs := blockSegments(block)

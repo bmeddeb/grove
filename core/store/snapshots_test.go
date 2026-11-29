@@ -243,3 +243,54 @@ func TestCommandRebaseAndReplayCheckSnapshotVersions(t *testing.T) {
 		t.Fatalf("head advanced after failed materialization: %d, %v", revision, err)
 	}
 }
+
+func TestDocumentTablePersistsAndRebases(t *testing.T) {
+	st, tenant, actor, env := snapshotStoreFixture(t)
+	doc, err := st.CreateDocument(tenant, actor, "document", "Tables", nil, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.GetVersion(doc.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := document.Command{
+		Type: document.CmdInsertTable, Target: document.Target{NodeID: "p1"}, NewID: "table-a", Rows: 2, Cols: 3,
+	}
+	table, err := st.SubmitCollaborativeCommand(doc.ID, actor, 1, "table", insert)
+	if err != nil || table.Revision != 2 || table.Snapshot.SchemaVersion != 2 {
+		t.Fatalf("table insertion = %+v, %v", table, err)
+	}
+	var schemaVersion int
+	var headRevision int64
+	err = st.db.QueryRow("SELECT schema_version, head_revision FROM document WHERE id=?", doc.ID).Scan(&schemaVersion, &headRevision)
+	if err != nil || schemaVersion != 2 || headRevision != 2 {
+		t.Fatalf("table record = schema %d at head %d, %v", schemaVersion, headRevision, err)
+	}
+	stale := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p1", From: 4, To: 4}, Text: "!"}
+	edited, err := st.SubmitCollaborativeCommand(doc.ID, actor, 1, "stale-text", stale)
+	if err != nil || string(edited.Snapshot.FindBlock("p1").TextRunes()) != "Café!" {
+		t.Fatalf("text edit across the schema change = %+v, %v", edited, err)
+	}
+	cell := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "table-a:6"}, Text: "Totals"}
+	written, err := st.SubmitCollaborativeCommand(doc.ID, actor, 3, "edit-cell", cell)
+	if err != nil || written.Revision != 4 || string(written.Snapshot.FindBlock("table-a:6").TextRunes()) != "Totals" {
+		t.Fatalf("table cell edit = %+v, %v", written, err)
+	}
+	replay, err := st.SubmitCollaborativeCommand(doc.ID, actor, 1, "table", insert)
+	if err != nil || !replay.Replayed || replay.Hash != table.Hash || replay.Revision != 2 {
+		t.Fatalf("table insertion retry = %+v, %v", replay, err)
+	}
+	remove := document.Command{Type: document.CmdRemoveTable, Target: document.Target{NodeID: "table-a"}}
+	if _, err := st.SubmitCollaborativeCommand(doc.ID, actor, 2, "stale-remove", remove); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale table removal = %v, want conflict", err)
+	}
+	removed, err := st.SubmitCollaborativeCommand(doc.ID, actor, 4, "remove", remove)
+	if err != nil || removed.Revision != 5 || removed.Snapshot.SchemaVersion != 2 || removed.Snapshot.FindBlock("table-a:6") != nil {
+		t.Fatalf("table removal = %+v, %v", removed, err)
+	}
+	after, err := st.GetVersion(doc.ID, 1)
+	if err != nil || before.ContentHash != after.ContentHash || !bytes.Equal(before.Snapshot, after.Snapshot) {
+		t.Fatalf("table edits changed version 1: %+v, %v", after, err)
+	}
+}

@@ -6,7 +6,7 @@ import { TextSelection } from "prosemirror-state";
 import { splitBlock } from "prosemirror-commands";
 import { createGroveEditor } from "./editor.js";
 import { fromPM, toPM } from "./convert.js";
-import { apply, canonicalJSON, validate, validLinkHref } from "./document.js";
+import { apply, canonicalJSON, findBlock, TABLE_SCHEMA_VERSION, validate, validLinkHref } from "./document.js";
 import { groveSchema } from "./schema.js";
 import { createToolbar } from "./toolbar.js";
 import { injectGroveStyles, groveCSS } from "./styles.js";
@@ -18,6 +18,88 @@ const base: Envelope = {
   schemaVersion: 1,
   content: { type: "doc", content: [{ type: "paragraph", attrs: { id: "p1" }, content: [{ type: "text", text: "Hello" }] }] },
 };
+
+test("table toolbar creates editable cells and removes a table without reverting v2", () => {
+  const host = document.createElement("div");
+  const editor = createGroveEditor({ doc: base, element: host });
+  const toolbar = createToolbar(editor, document.createElement("div"));
+  try {
+    toolbar.buttons.get("insert-table")!.click();
+    const inserted = editor.getEnvelope();
+    const table = inserted.content.content![1];
+    assert.equal(inserted.schemaVersion, TABLE_SCHEMA_VERSION);
+    assert.equal(base.schemaVersion, 1);
+    assert.equal(table.type, "table");
+    assert.equal(host.querySelectorAll("table > tbody > tr > td").length, 4);
+    const cellId = `${table.attrs!.id}:1`;
+    assert.equal(editor.selectionBlockTarget()?.nodeId, cellId);
+
+    editor.view!.dispatch(editor.state.tr.insertText("🙂"));
+    assert.equal(findBlock(editor.getEnvelope(), cellId)?.content?.[0].text, "🙂");
+    assert.equal(host.querySelector("td")?.textContent, "🙂");
+    assert.equal(canonicalJSON(fromPM(toPM(editor.getEnvelope()))), canonicalJSON(editor.getEnvelope()));
+
+    toolbar.buttons.get("remove-table")!.click();
+    assert.equal(editor.getEnvelope().schemaVersion, TABLE_SCHEMA_VERSION);
+    assert.equal(fromPM(editor.state.doc).schemaVersion, TABLE_SCHEMA_VERSION);
+    assert.equal(host.querySelector("table"), null);
+    assert.equal(host.textContent, "Hello");
+  } finally {
+    toolbar.destroy();
+    editor.destroy();
+  }
+});
+
+test("table clipboard projection preserves headers and safe formatting", () => {
+  const host = document.createElement("div");
+  const editor = createGroveEditor({ doc: base, element: host });
+  try {
+    editor.paste(
+      '<figure><table id="external"><thead><tr><th class="external">Name</th><th>Link</th></tr></thead>'
+      + '<tbody><tr><td>A <em>label</em></td><td><a href="https://grove.test">Grove</a>'
+      + '<script>hidden()</script></td></tr><tr><td><br></td><td></td></tr></tbody></table></figure>',
+      null,
+    );
+    const pasted = editor.getEnvelope();
+    const table = pasted.content.content![1];
+    assert.equal(pasted.schemaVersion, TABLE_SCHEMA_VERSION);
+    assert.equal(fromPM(editor.state.doc).schemaVersion, TABLE_SCHEMA_VERSION);
+    assert.equal(table.type, "table");
+    assert.notEqual(table.attrs!.id, "external");
+    assert.deepEqual(Object.keys(table.attrs!), ["id"]);
+    assert.equal(host.querySelector("th")?.textContent, "Name");
+    assert.equal(host.querySelector("th")?.hasAttribute("class"), false);
+    assert.equal(host.querySelector("td em")?.textContent, "label");
+    assert.equal(host.querySelector("td a")?.getAttribute("href"), "https://grove.test");
+    assert.equal(host.querySelector("script"), null);
+    assert.equal(table.content![2].content![0].content![0].content![0].text, "\n");
+    validate(pasted);
+  } finally {
+    editor.destroy();
+  }
+});
+
+test("table clipboard fallback keeps cell text and rejects unsupported spans and nested tables", () => {
+  const span = sanitizeHTML('<table><caption>Title</caption><tr><td colspan="2">A</td></tr><tr><td>B</td><td>C</td></tr></table>');
+  assert.deepEqual(span.map((block) => [block.type, block.content?.[0]?.text]), [
+    ["paragraph", "Title"], ["paragraph", "A"], ["paragraph", "B"], ["paragraph", "C"],
+  ]);
+  const nested = sanitizeHTML('<table><tr><td>Outer<table><tr><td>Inner</td></tr></table></td></tr></table>');
+  const cell = nested[0].content![0].content![0];
+  assert.deepEqual(cell.content!.map((block) => [block.type, block.content?.[0]?.text]), [
+    ["paragraph", "Outer"], ["paragraph", "Inner"],
+  ]);
+});
+
+test("table validation rejects ragged cells and v1 tables", () => {
+  const table = apply(base, {
+    type: "document.insertTable", target: { nodeId: "p1", from: 0, to: 0 },
+    newId: "table-id", rows: 2, cols: 2,
+  });
+  assert.throws(() => validate({ ...table, schemaVersion: 1 }), { code: "unknown_node" });
+  table.content.content![1].content![1].content!.pop();
+  assert.throws(() => validate(table), { code: "invalid_schema" });
+});
 
 test("toolbar bold toggles only the selected range", () => {
   const editor = createGroveEditor({ doc: base });

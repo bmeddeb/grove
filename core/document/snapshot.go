@@ -40,14 +40,10 @@ func encodeSnapshot(env *Envelope, authored bool) (snapshot []byte, hash string,
 
 type snapshotUpcaster func(json.RawMessage) (json.RawMessage, error)
 
-// DecodeSnapshot materializes stored JSON at the current document schema. A
-// version upgrade changes only this in-memory view, leaving the stored revision
-// and its published hash intact. Current-version offsets remain unchanged.
+// DecodeSnapshot materializes the stored document schema. Versions 1 and 2
+// are both supported, so stored revisions retain their version and offsets.
 func DecodeSnapshot(snapshot []byte) (*Envelope, error) {
-	// Register each published upgrade by the version it consumes. Version 1
-	// is the first published schema, so there are no production steps yet.
-	upcasters := map[int]snapshotUpcaster{}
-	env, err := decodeSnapshot(snapshot, SchemaVersion, upcasters)
+	env, err := unmarshalEnvelope(snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -87,6 +83,10 @@ func decodeSnapshot(snapshot []byte, currentVersion int, upcasters map[int]snaps
 		version = next
 	}
 
+	return unmarshalEnvelope(snapshot)
+}
+
+func unmarshalEnvelope(snapshot []byte) (*Envelope, error) {
 	var env Envelope
 	if err := json.Unmarshal(snapshot, &env); err != nil {
 		return nil, errf(CodeInvalidSchema, "decode document snapshot: %v", err)

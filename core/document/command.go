@@ -2,16 +2,18 @@ package document
 
 // Command types understood by the Go core.
 const (
-	CmdRead             = "document.read"
-	CmdInsertText       = "document.insertText"
-	CmdReplaceText      = "document.replaceText"
-	CmdFormatRange      = "document.formatRange"
-	CmdSetLink          = "document.setLink"
-	CmdRemoveLink       = "document.removeLink"
-	CmdSetBlockType     = "document.setBlockType"
-	CmdSplitBlock       = "document.splitBlock"
+	CmdRead              = "document.read"
+	CmdInsertText        = "document.insertText"
+	CmdReplaceText       = "document.replaceText"
+	CmdFormatRange       = "document.formatRange"
+	CmdSetLink           = "document.setLink"
+	CmdRemoveLink        = "document.removeLink"
+	CmdSetBlockType      = "document.setBlockType"
+	CmdSplitBlock        = "document.splitBlock"
 	CmdMergeWithPrevious = "document.mergeWithPrevious"
-	CmdToggleList       = "document.toggleList"
+	CmdToggleList        = "document.toggleList"
+	CmdInsertTable       = "document.insertTable"
+	CmdRemoveTable       = "document.removeTable"
 )
 
 // Format actions for document.formatRange.
@@ -42,8 +44,10 @@ type Command struct {
 	Href      string `json:"href,omitempty"`      // setLink
 	BlockType string `json:"blockType,omitempty"` // setBlockType: paragraph|heading
 	Level     int    `json:"level,omitempty"`     // setBlockType heading level
-	NewID     string `json:"newId,omitempty"`     // splitBlock: stable ID of the new block
+	NewID     string `json:"newId,omitempty"`     // stable ID of the new block or table
 	ListType  string `json:"listType,omitempty"`  // toggleList: bulletList|orderedList
+	Rows      int    `json:"rows,omitempty"`      // insertTable: row count
+	Cols      int    `json:"cols,omitempty"`      // insertTable: column count
 }
 
 // Apply validates the base envelope, executes the command on a copy, normalizes
@@ -87,6 +91,14 @@ func Apply(e *Envelope, cmd Command) (*Envelope, error) {
 		}
 	case CmdToggleList:
 		if err := toggleList(out, cmd); err != nil {
+			return nil, err
+		}
+	case CmdInsertTable:
+		if err := insertTable(out, cmd); err != nil {
+			return nil, err
+		}
+	case CmdRemoveTable:
+		if err := removeTable(out, cmd); err != nil {
 			return nil, err
 		}
 	default:

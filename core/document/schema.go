@@ -26,8 +26,8 @@ func validStoredLinkHref(href string) bool {
 
 // Validate checks that the envelope conforms to the Grove document schema:
 // schema identifiers, supported node and mark types, stable block IDs, heading
-// levels, link hrefs, and list structure. It returns a typed Error on the first
-// violation.
+// levels, link hrefs, and list and table structure. It returns a typed Error
+// on the first violation.
 func Validate(e *Envelope) error {
 	if e == nil {
 		return errf(CodeInvalidSchema, "nil envelope")
@@ -35,50 +35,39 @@ func Validate(e *Envelope) error {
 	if e.Schema != SchemaName {
 		return errf(CodeInvalidSchema, "schema must be %q, got %q", SchemaName, e.Schema)
 	}
-	if e.SchemaVersion != SchemaVersion {
+	if e.SchemaVersion != SchemaVersion && e.SchemaVersion != TableSchemaVersion {
 		return errf(CodeInvalidSchema, "unsupported schemaVersion %d", e.SchemaVersion)
 	}
 	if e.Content == nil || e.Content.Type != TypeDoc {
 		return errf(CodeInvalidSchema, "content must be a doc node")
 	}
-	if err := validateContainer(e.Content); err != nil {
+	if err := validateContainer(e.Content, e.SchemaVersion == TableSchemaVersion); err != nil {
 		return err
 	}
 	return checkDuplicateIDs(e.Content)
 }
 
-// checkDuplicateIDs rejects a document in which two blocks share a stable ID.
-// Stable IDs must uniquely address a block; a duplicate (e.g. from a native split
-// that copied its source ID) would make commands target the wrong block.
+// checkDuplicateIDs requires unique stable IDs across text blocks and tables.
 func checkDuplicateIDs(n *Node) error {
 	seen := map[string]bool{}
-	var walk func(*Node) error
-	walk = func(node *Node) error {
-		for _, child := range node.Content {
-			if child == nil {
-				continue
-			}
-			if child.IsBlock() {
-				id := child.ID()
-				if seen[id] {
-					return errf(CodeInvalidSchema, "duplicate block id %q", id)
-				}
-				seen[id] = true
-			}
-			if IsList(child.Type) || child.Type == TypeListItem {
-				if err := walk(child); err != nil {
-					return err
-				}
-			}
+	var duplicate string
+	if !walkAddressableNodes(n, func(node *Node) bool {
+		id := node.ID()
+		if seen[id] {
+			duplicate = id
+			return false
 		}
-		return nil
+		seen[id] = true
+		return true
+	}) {
+		return errf(CodeInvalidSchema, "duplicate block id %q", duplicate)
 	}
-	return walk(n)
+	return nil
 }
 
-// validateContainer validates the children of a doc or listItem node: blocks and
-// lists are allowed.
-func validateContainer(n *Node) error {
+// Text blocks and lists can appear in each container. A version 2 root also
+// accepts tables.
+func validateContainer(n *Node, allowTable bool) error {
 	for _, child := range n.Content {
 		if child == nil {
 			return errf(CodeUnknownNode, "nil child node")
@@ -90,6 +79,10 @@ func validateContainer(n *Node) error {
 			}
 		case IsList(child.Type):
 			if err := validateList(child); err != nil {
+				return err
+			}
+		case allowTable && child.Type == TypeTable:
+			if err := validateTable(child); err != nil {
 				return err
 			}
 		default:
@@ -154,7 +147,7 @@ func validateList(n *Node) error {
 		if li == nil || li.Type != TypeListItem {
 			return errf(CodeUnknownNode, "%s children must be listItem", n.Type)
 		}
-		if err := validateContainer(li); err != nil {
+		if err := validateContainer(li, false); err != nil {
 			return err
 		}
 	}
@@ -231,7 +224,7 @@ func validateAuthoredNode(n *Node) error {
 
 func allowedNodeAttribute(kind, key string) bool {
 	switch kind {
-	case TypeParagraph:
+	case TypeParagraph, TypeTable:
 		return key == "id"
 	case TypeHeading:
 		return key == "id" || key == "level"
