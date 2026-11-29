@@ -1,0 +1,1456 @@
+{
+  "cases": [
+    {
+      "name": "read empty workbook",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": []
+              }
+            ]
+          }
+        },
+        "hash": "02388859084a681eedc9fd8253fefceafd5dd654092d91599f2fc53717de4eba"
+      }
+    },
+    {
+      "name": "setCell string",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "Hello"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "Hello"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "f508fa519a6cdeed6243d96aeb1c8824e8c579a2e098f9292ed2ad887c6a9571"
+      }
+    },
+    {
+      "name": "setCell number",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "row": 2,
+          "col": 3
+        },
+        "value": 42
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 2,
+                    "col": 3,
+                    "value": 42
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "671dd1d450d232030e113f2b809d0a53d7eec1e23382e5488a6f6a853161ce08"
+      }
+    },
+    {
+      "name": "setCell bool false is kept",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": false
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": false
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "78e010f62abb7db8826486f9ad0c08b304642ae00cb1b00631ca1dcf3f52fe40"
+      }
+    },
+    {
+      "name": "setCell NFC normalizes decomposed string",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "café"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "café"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "43a1575c91b98eb7105fea1992fba332d32cf156b80fb69ffed4f525f9205020"
+      }
+    },
+    {
+      "name": "setCell empty string clears the cell",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": ""
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": []
+              }
+            ]
+          }
+        },
+        "hash": "02388859084a681eedc9fd8253fefceafd5dd654092d91599f2fc53717de4eba"
+      }
+    },
+    {
+      "name": "setCell replaces existing value",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": "World"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "World"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "5b5894d850e3abd7f5968854370199ea8fff3b529e7c933abcc6fff95aef642d"
+      }
+    },
+    {
+      "name": "clearCell removes a cell",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "Hello"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": 42
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.clearCell",
+        "target": {
+          "sheetId": "s1"
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 42
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "bd88accc8f25eae36c30f2ffaf32a549ef9fd13fae77d6244770d957cb6ccc24"
+      }
+    },
+    {
+      "name": "clearCell absent is idempotent",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "Hello"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.clearCell",
+        "target": {
+          "sheetId": "s1",
+          "row": 5,
+          "col": 5
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "Hello"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "f508fa519a6cdeed6243d96aeb1c8824e8c579a2e098f9292ed2ad887c6a9571"
+      }
+    },
+    {
+      "name": "setRange 2x2 row-major",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setRange",
+        "target": {
+          "sheetId": "s1",
+          "toRow": 1,
+          "toCol": 1
+        },
+        "values": [
+          [
+            "a",
+            "b"
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "a"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "b"
+                  },
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": 1
+                  },
+                  {
+                    "row": 1,
+                    "col": 1,
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "96c37ba5aef55b335989877a4f6357dbcde073df5f4b13cbb3be5f2c015048d4"
+      }
+    },
+    {
+      "name": "clearRange removes a rectangle",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "a"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": "b"
+                },
+                {
+                  "row": 1,
+                  "col": 0,
+                  "value": "c"
+                },
+                {
+                  "row": 1,
+                  "col": 1,
+                  "value": "d"
+                },
+                {
+                  "row": 2,
+                  "col": 2,
+                  "value": "keep"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.clearRange",
+        "target": {
+          "sheetId": "s1",
+          "toRow": 1,
+          "toCol": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 2,
+                    "col": 2,
+                    "value": "keep"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "a0999b50d1ca619b530e7033303d9028f011f9787feabe49ffca293a4a881681"
+      }
+    },
+    {
+      "name": "insertRows shifts cells down",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "a"
+                },
+                {
+                  "row": 1,
+                  "col": 0,
+                  "value": "b"
+                },
+                {
+                  "row": 2,
+                  "col": 0,
+                  "value": "c"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1",
+          "row": 1,
+          "count": 2
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "a"
+                  },
+                  {
+                    "row": 3,
+                    "col": 0,
+                    "value": "b"
+                  },
+                  {
+                    "row": 4,
+                    "col": 0,
+                    "value": "c"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "3080222a6b7e9e7cd8162a70d8e1d02e846767ef39c5969d4b6d4cce7d0ecf1d"
+      }
+    },
+    {
+      "name": "deleteRows removes band and shifts up",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "a"
+                },
+                {
+                  "row": 1,
+                  "col": 0,
+                  "value": "b"
+                },
+                {
+                  "row": 2,
+                  "col": 0,
+                  "value": "c"
+                },
+                {
+                  "row": 3,
+                  "col": 0,
+                  "value": "d"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.deleteRows",
+        "target": {
+          "sheetId": "s1",
+          "row": 1,
+          "count": 2
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "a"
+                  },
+                  {
+                    "row": 1,
+                    "col": 0,
+                    "value": "d"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "eceda7924631a4478b68cec63b5b4501073ea860908ad37a841ace7438823706"
+      }
+    },
+    {
+      "name": "insertCols shifts cells right",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "a"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": "b"
+                },
+                {
+                  "row": 0,
+                  "col": 2,
+                  "value": "c"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertCols",
+        "target": {
+          "sheetId": "s1",
+          "col": 1,
+          "count": 1
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "a"
+                  },
+                  {
+                    "row": 0,
+                    "col": 2,
+                    "value": "b"
+                  },
+                  {
+                    "row": 0,
+                    "col": 3,
+                    "value": "c"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "16b916321d74bf5f0b9518a54b79fd194c63a9d4a3f13a3819a74c7527e126c3"
+      }
+    },
+    {
+      "name": "deleteCols removes band and shifts left",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "a"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": "b"
+                },
+                {
+                  "row": 0,
+                  "col": 2,
+                  "value": "c"
+                },
+                {
+                  "row": 0,
+                  "col": 3,
+                  "value": "d"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.deleteCols",
+        "target": {
+          "sheetId": "s1",
+          "col": 1,
+          "count": 2
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "a"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "d"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "1e2242d51d5da4450789cd5ab2098b8ea1c7b02636e0e8a7f9a131dccc182911"
+      }
+    },
+    {
+      "name": "addSheet appends a named sheet",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.addSheet",
+        "target": {},
+        "name": "Data",
+        "newId": "s2"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": []
+              },
+              {
+                "id": "s2",
+                "name": "Data",
+                "cells": []
+              }
+            ]
+          }
+        },
+        "hash": "a0bc42940bfeaa1a8029914b9f96743781732a70d2645e6aeb0403135dd0dfb1"
+      }
+    },
+    {
+      "name": "removeSheet drops a sheet",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            },
+            {
+              "id": "s2",
+              "name": "Data",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": 1
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.removeSheet",
+        "target": {
+          "sheetId": "s2"
+        }
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": []
+              }
+            ]
+          }
+        },
+        "hash": "02388859084a681eedc9fd8253fefceafd5dd654092d91599f2fc53717de4eba"
+      }
+    },
+    {
+      "name": "renameSheet NFC normalizes name",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.renameSheet",
+        "target": {
+          "sheetId": "s1"
+        },
+        "name": "Café"
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Café",
+                "cells": []
+              }
+            ]
+          }
+        },
+        "hash": "ec85e35b4a75cd1ab29b2eeeba29e6c96a4b259833ad1da2191d6670d98c9131"
+      }
+    },
+    {
+      "name": "canonical ES number formatting in cells",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setRange",
+        "target": {
+          "sheetId": "s1",
+          "toCol": 3
+        },
+        "values": [
+          [
+            0.00001,
+            1e+21,
+            1e-7,
+            123.456
+          ]
+        ]
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": 0.00001
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": 1e+21
+                  },
+                  {
+                    "row": 0,
+                    "col": 2,
+                    "value": 1e-7
+                  },
+                  {
+                    "row": 0,
+                    "col": 3,
+                    "value": 123.456
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "731a2f5856fdc80aa543e568015e939281bac4ec183fab7a1803f8bde59039da"
+      }
+    },
+    {
+      "name": "cells canonicalize independent of insertion order",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 2,
+                  "col": 0,
+                  "value": "c"
+                },
+                {
+                  "row": 0,
+                  "col": 1,
+                  "value": "b"
+                },
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "a"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "snapshot": {
+          "schema": "grove.workbook",
+          "schemaVersion": 1,
+          "content": {
+            "sheets": [
+              {
+                "id": "s1",
+                "name": "Sheet1",
+                "cells": [
+                  {
+                    "row": 0,
+                    "col": 0,
+                    "value": "a"
+                  },
+                  {
+                    "row": 0,
+                    "col": 1,
+                    "value": "b"
+                  },
+                  {
+                    "row": 2,
+                    "col": 0,
+                    "value": "c"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hash": "b5bed09c69dda502b07346e4843c6229733e779384fedc3bd7c372531af2f26d"
+      }
+    },
+    {
+      "name": "error setCell missing sheet",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "nope"
+        },
+        "value": 1
+      },
+      "expect": {
+        "error": "node_not_found"
+      }
+    },
+    {
+      "name": "error setCell negative row",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1",
+          "row": -1
+        },
+        "value": 1
+      },
+      "expect": {
+        "error": "invalid_offset"
+      }
+    },
+    {
+      "name": "error setCell object value",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setCell",
+        "target": {
+          "sheetId": "s1"
+        },
+        "value": {
+          "nested": true
+        }
+      },
+      "expect": {
+        "error": "invalid_value"
+      }
+    },
+    {
+      "name": "error setRange wrong row count",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setRange",
+        "target": {
+          "sheetId": "s1",
+          "toRow": 1,
+          "toCol": 1
+        },
+        "values": [
+          [
+            "a",
+            "b"
+          ]
+        ]
+      },
+      "expect": {
+        "error": "invalid_target"
+      }
+    },
+    {
+      "name": "error setRange wrong column count",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setRange",
+        "target": {
+          "sheetId": "s1",
+          "toCol": 1
+        },
+        "values": [
+          [
+            "a"
+          ]
+        ]
+      },
+      "expect": {
+        "error": "invalid_target"
+      }
+    },
+    {
+      "name": "error setRange end before start",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.setRange",
+        "target": {
+          "sheetId": "s1",
+          "row": 2,
+          "toRow": 1,
+          "toCol": 1
+        },
+        "values": [
+          [
+            "a"
+          ]
+        ]
+      },
+      "expect": {
+        "error": "invalid_target"
+      }
+    },
+    {
+      "name": "error insertRows zero count",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.insertRows",
+        "target": {
+          "sheetId": "s1"
+        }
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error addSheet duplicate id",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.addSheet",
+        "target": {},
+        "name": "Dup",
+        "newId": "s1"
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error removeSheet last sheet",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.removeSheet",
+        "target": {
+          "sheetId": "s1"
+        }
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error unknown command",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.bogus",
+        "target": {}
+      },
+      "expect": {
+        "error": "invalid_command"
+      }
+    },
+    {
+      "name": "error invalid base schema",
+      "base": {
+        "schema": "grove.document",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": []
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "error": "invalid_schema"
+      }
+    },
+    {
+      "name": "error duplicate cell address in base",
+      "base": {
+        "schema": "grove.workbook",
+        "schemaVersion": 1,
+        "content": {
+          "sheets": [
+            {
+              "id": "s1",
+              "name": "Sheet1",
+              "cells": [
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "a"
+                },
+                {
+                  "row": 0,
+                  "col": 0,
+                  "value": "b"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "command": {
+        "type": "workbook.read",
+        "target": {}
+      },
+      "expect": {
+        "error": "invalid_schema"
+      }
+    }
+  ]
+}

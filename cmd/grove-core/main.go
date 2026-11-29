@@ -16,6 +16,7 @@ import (
 
 	"github.com/bmeddeb/grove/core/conformance"
 	"github.com/bmeddeb/grove/core/document"
+	"github.com/bmeddeb/grove/core/workbook"
 )
 
 func main() {
@@ -40,6 +41,22 @@ func main() {
 		if err := runGenCorpus(os.Args[2]); err != nil {
 			fail(err)
 		}
+	case "gen-workbook-corpus":
+		if len(os.Args) < 3 {
+			usage()
+			os.Exit(2)
+		}
+		if err := runGenWorkbookCorpus(os.Args[2]); err != nil {
+			fail(err)
+		}
+	case "workbook-apply":
+		if err := runWorkbookApply(); err != nil {
+			fail(err)
+		}
+	case "workbook-hash":
+		if err := runWorkbookHash(); err != nil {
+			fail(err)
+		}
 	default:
 		usage()
 		os.Exit(2)
@@ -47,13 +64,15 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: grove-core <apply|hash|gen-corpus <path>>")
+	fmt.Fprintln(os.Stderr, "usage: grove-core <apply|hash|gen-corpus <path>|workbook-apply|workbook-hash|gen-workbook-corpus <path>>")
 }
 
 func fail(err error) {
 	var de *document.Error
 	if errorsAs(err, &de) {
 		writeJSON(map[string]any{"error": map[string]string{"code": de.Code, "message": de.Message}})
+	} else if we, ok := err.(*workbook.Error); ok {
+		writeJSON(map[string]any{"error": map[string]string{"code": we.Code, "message": we.Message}})
 	} else {
 		writeJSON(map[string]any{"error": map[string]string{"code": "internal", "message": err.Error()}})
 	}
@@ -121,4 +140,52 @@ func errorsAs(err error, target **document.Error) bool {
 		*target = e
 	}
 	return ok
+}
+
+func runGenWorkbookCorpus(path string) error {
+	c, err := conformance.LoadWorkbook(path)
+	if err != nil {
+		return err
+	}
+	if err := conformance.GenerateWorkbook(c); err != nil {
+		return err
+	}
+	if err := c.Save(path); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "recorded %d workbook cases\n", len(c.Cases))
+	return nil
+}
+
+func runWorkbookApply() error {
+	var req struct {
+		Base    *workbook.Envelope `json:"base"`
+		Command workbook.Command   `json:"command"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return err
+	}
+	result, err := workbook.Apply(req.Base, req.Command)
+	if err != nil {
+		return err
+	}
+	hash, err := workbook.ContentHash(result)
+	if err != nil {
+		return err
+	}
+	writeJSON(map[string]any{"snapshot": result, "hash": hash})
+	return nil
+}
+
+func runWorkbookHash() error {
+	var env workbook.Envelope
+	if err := json.NewDecoder(os.Stdin).Decode(&env); err != nil {
+		return err
+	}
+	hash, err := workbook.ContentHash(&env)
+	if err != nil {
+		return err
+	}
+	writeJSON(map[string]any{"hash": hash})
+	return nil
 }
