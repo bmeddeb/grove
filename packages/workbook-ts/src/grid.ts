@@ -32,13 +32,24 @@ export interface GridDraftConflict extends CellPos {
   reason: "cell_changed" | "sheet_removed";
 }
 
+interface SelectionBeforeEdit extends GridSelection {
+  sheetId: string;
+  active: CellPos;
+}
+
+interface OptimisticEdits {
+  projectedKeys: ReadonlySet<string>;
+  rolledBackKeys: readonly string[];
+}
+
 export interface GroveGridOptions {
   workbook: Envelope;
   element?: HTMLElement;
   sheetId?: string;
   minRows?: number;
   minCols?: number;
-  submitCommand?: (command: Command) => Envelope;
+  // An optimistic host can record the submission key for a structural command.
+  submitCommand?: (command: Command, recordKey?: (key: string) => void) => Envelope;
   onChange?: (env: Envelope, hash: string) => void;
   onSelection?: (selection: GridSelection) => void;
 }
@@ -133,11 +144,8 @@ export class GroveGrid {
   private actionError?: HTMLElement;
   private addBtn?: HTMLElement;
   private renaming: { sheetId: string; text: string; initial: string } | null = null;
-  // pendingRestore remembers the selection and content hash from just before an
-  // optimistic structural edit. If a later authoritative snapshot rolls back to
-  // that hash (rejection + discard), the speculative selection is restored so the
-  // cursor and presence never linger at a speculative address (GROVE-130).
-  private pendingRestore: { hash: string; sheetId: string; active: CellPos; anchor: CellPos; focus: CellPos } | null = null;
+  private pendingRestore: (SelectionBeforeEdit & { hash: string }) | null = null;
+  private readonly selectionBeforeEdits = new Map<string, SelectionBeforeEdit>();
 
   constructor(opts: GroveGridOptions) {
     // Adopt the host snapshot as authoritative: normalize for canonical form but
@@ -204,6 +212,7 @@ export class GroveGrid {
     this.editing = null;
     this.blockedDraft = null;
     this.pendingRestore = null;
+    this.selectionBeforeEdits.clear();
     this.notifySelection();
     this.render();
   }
@@ -222,6 +231,7 @@ export class GroveGrid {
     this.editing = null;
     this.blockedDraft = null;
     this.pendingRestore = null;
+    this.selectionBeforeEdits.clear();
     this.notifySelection();
     this.render();
   }
@@ -331,19 +341,14 @@ export class GroveGrid {
       axis === "row"
         ? { type, target: { sheetId: this.sheetId, row: at, count } }
         : { type, target: { sheetId: this.sheetId, col: at, count } };
-    // Remember the pre-edit selection and hash so a rejected optimistic edit that
-    // is later discarded can restore the confirmed address (GROVE-130).
-    const prev = {
-      hash: contentHash(this.env),
+    const before = {
       sheetId: this.sheetId,
       active: { ...this.active },
-      anchor: { ...this.anchor },
-      focus: { ...this.focus },
+      ...this.getSelection(),
     };
-    this.apply(cmd);
+    this.applyCommand(cmd, before);
     this.shiftDraft(axis, at, count, insert);
     this.shiftPositions(axis, at, count, insert);
-    this.pendingRestore = prev;
     this.notifySelection();
     this.render();
   }
@@ -431,7 +436,17 @@ export class GroveGrid {
   // ---- command execution ----
 
   apply(cmd: Command): Envelope {
-    const result = this.submitCommand ? this.submitCommand(cmd) : apply(this.env, cmd);
+    return this.applyCommand(cmd);
+  }
+
+  private applyCommand(cmd: Command, before?: SelectionBeforeEdit): Envelope {
+    let key: string | undefined;
+    const recordKey = before && ((submissionKey: string) => { key = submissionKey; });
+    const result = this.submitCommand ? this.submitCommand(cmd, recordKey) : apply(this.env, cmd);
+    if (before) {
+      if (key !== undefined) this.selectionBeforeEdits.set(key, before);
+      else this.pendingRestore = { ...before, hash: contentHash(this.env) };
+    }
     this.env = result;
     if (!findSheet(this.env, this.sheetId)) {
       this.sheetId = this.env.content.sheets[0]?.id ?? this.sheetId;
@@ -445,27 +460,30 @@ export class GroveGrid {
   // Adopt collaborator updates without resetting the selection or replacing
   // mounted inputs. A draft whose target changed must be explicitly abandoned
   // before the same editor can submit against the updated value.
-  adoptSnapshot(env: Envelope): void {
+  adoptSnapshot(env: Envelope, edits?: OptimisticEdits): void {
     // An authoritative update invalidates any open structural menu: its captured
     // sheet/address may no longer be valid (GROVE-125).
     this.hideContextMenu();
     const incoming = structuredClone(env);
     normalize(incoming);
-    // Reconcile a rolled-back optimistic structural edit: if the adopted snapshot
-    // matches the pre-edit hash, restore the confirmed selection and republish
-    // presence. Any other update (or intentional navigation) clears the pending
-    // restore (GROVE-130).
-    if (this.pendingRestore && contentHash(incoming) === this.pendingRestore.hash) {
-      const p = this.pendingRestore;
-      if (findSheet(incoming, p.sheetId)) {
-        this.sheetId = p.sheetId;
-        this.active = { ...p.active };
-        this.anchor = { ...p.anchor };
-        this.focus = { ...p.focus };
-        this.notifySelection();
+    // Restore from the first rolled-back edit that moved this selection. The
+    // rejected suffix may contain multiple edits and the confirmed head may have
+    // changed. Hosts without edit keys retain the exact-hash rollback behavior.
+    let restore: SelectionBeforeEdit | null = null;
+    if (this.pendingRestore && this.pendingRestore.hash === contentHash(incoming)) restore = this.pendingRestore;
+    this.pendingRestore = null;
+    if (edits) {
+      for (const key of edits.rolledBackKeys) {
+        const before = this.selectionBeforeEdits.get(key);
+        if (before) {
+          restore = before;
+          break;
+        }
+      }
+      for (const key of this.selectionBeforeEdits.keys()) {
+        if (!edits.projectedKeys.has(key)) this.selectionBeforeEdits.delete(key);
       }
     }
-    this.pendingRestore = null;
 
     const bar = this.formulaBar;
     const inline = this.editing;
@@ -476,13 +494,26 @@ export class GroveGrid {
     const text = inline?.text ?? (formulaDraft ? bar.value : undefined);
 
     this.env = incoming;
+    if (restore && !findSheet(incoming, restore.sheetId)) restore = null;
+    if (restore) {
+      this.sheetId = restore.sheetId;
+      this.active = restore.active;
+      this.anchor = restore.anchor;
+      this.focus = restore.focus;
+      this.notifySelection();
+    }
     const sheet = findSheet(this.env, this.sheetId);
-    if (text !== undefined && (!sheet || !sameEditValue(before, this.cellAt(row, col)))) {
+    if (text !== undefined && (!sheet || !sameEditValue(before, this.cellAt(row, col)) ||
+      (restore && (row !== this.active.row || col !== this.active.col)))) {
       this.draftConflict = { sheetId: this.sheetId, row, col, text, reason: sheet ? "cell_changed" : "sheet_removed" };
       this.blockedDraft = inline ? "inline" : "formulaBar";
     }
     if (!sheet) {
       this.setSheet(this.env.content.sheets[0].id);
+      return;
+    }
+    if (restore && text === undefined) {
+      this.render();
       return;
     }
     this.refreshTabs();
@@ -492,11 +523,19 @@ export class GroveGrid {
       if (bar.value !== value) bar.value = value;
     }
     if (!this.table) return;
+    const restoredRange = restore ? this.selectionRange() : null;
+    if (restoredRange) this.refreshNameBox();
     const byPos = new Map(sheet.cells.map((c) => [`${c.row},${c.col}`, c]));
     for (const td of this.table.querySelectorAll<HTMLTableCellElement>("td.grove-grid-cell")) {
-      const cell = displayValue(byPos.get(`${td.dataset.row},${td.dataset.col}`));
+      const r = Number(td.dataset.row), c = Number(td.dataset.col);
+      const cell = displayValue(byPos.get(`${r},${c}`));
       td.classList.toggle("error", isErrorToken(cell));
-      if (inline && Number(td.dataset.row) === row && Number(td.dataset.col) === col) continue;
+      if (restoredRange) {
+        td.classList.toggle("active", r === this.active.row && c === this.active.col);
+        td.classList.toggle("selected", r >= restoredRange.row && r <= restoredRange.toRow &&
+          c >= restoredRange.col && c <= restoredRange.toCol);
+      }
+      if (inline && r === row && c === col) continue;
       if (td.textContent !== cell) td.textContent = cell;
     }
   }
@@ -522,6 +561,7 @@ export class GroveGrid {
     this.draftConflict = null;
     this.blockedDraft = null;
     this.pendingRestore = null;
+    this.selectionBeforeEdits.clear();
     this.notifySelection();
     this.render();
   }
@@ -951,6 +991,11 @@ export class GroveGrid {
     if (this.draftNotice.textContent !== message) this.draftNotice.textContent = message;
   }
 
+  private refreshNameBox(): void {
+    const nameBox = this.root?.querySelector<HTMLElement>(".grove-grid-namebox");
+    if (nameBox) nameBox.textContent = `${colName(this.active.col)}${this.active.row + 1}`;
+  }
+
   render(): void {
     if (!this.table || !this.root) return;
     this.actionError?.remove();
@@ -969,8 +1014,7 @@ export class GroveGrid {
     if (this.formulaBar) {
       this.formulaBar.value = this.editing ? this.editing.text : this.formulaBarText();
       this.formulaBarDirty = false;
-      const nameBox = this.root.querySelector<HTMLElement>(".grove-grid-namebox");
-      if (nameBox) nameBox.textContent = `${colName(this.active.col)}${this.active.row + 1}`;
+      this.refreshNameBox();
     }
 
     this.refreshTabs();

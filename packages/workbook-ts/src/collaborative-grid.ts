@@ -45,21 +45,30 @@ export function mountCollaborativeWorkbookGrid({
     if (detached || submitting || !snapshot || snapshot === lastSnapshot) return;
     lastSnapshot = snapshot;
     if (grid) {
-      grid.adoptSnapshot(snapshot);
+      // Projection stops at the first conflict. Every edit from that point on
+      // has been rolled back, even while it remains in the pending queue.
+      const firstConflict = state.pending.findIndex((edit) => edit.status === "conflict");
+      const projected = firstConflict < 0 ? state.pending : state.pending.slice(0, firstConflict);
+      const rolledBack = firstConflict < 0 ? [] : state.pending.slice(firstConflict);
+      grid.adoptSnapshot(snapshot, {
+        projectedKeys: new Set(projected.map((edit) => edit.key)),
+        rolledBackKeys: rolledBack.map((edit) => edit.key),
+      });
       return;
     }
     grid = createGroveGrid({
       workbook: snapshot, element, minRows, minCols,
       onSelection: publishSelection,
-      submitCommand(command) {
+      submitCommand(command, recordKey) {
         if (!grid) throw new Error("collaborative grid is detached");
         submitting = true;
         try {
           // The grid applies this response as a local edit. Ignore the session's
           // synchronous echo so the grid doesn't treat it as a remote conflict.
-          session.submit(command);
+          const key = session.submit(command);
           lastSnapshot = visibleSnapshot(session.state);
           if (!lastSnapshot) throw new Error("collaboration has no workbook snapshot");
+          recordKey?.(key);
           return structuredClone(lastSnapshot);
         } finally {
           submitting = false;

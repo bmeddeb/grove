@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { JSDOM } from "jsdom";
 import { mountCollaborativeWorkbookGrid, type CollaborativeWorkbookGridOptions } from "./collaborative-grid.js";
-import type { WorkbookCollaborationState } from "./workbook-collaboration.js";
-import { apply, newEnvelope, newSheet, type Command, type Envelope } from "./workbook.js";
-import type { WorkbookRangeSelection } from "./workbook-sync.js";
+import { createWorkbookCollaborationSession, type WorkbookCollaborationState } from "./workbook-collaboration.js";
+import { apply, contentHash, newEnvelope, newSheet, type Command, type Envelope } from "./workbook.js";
+import type { WorkbookRangeSelection, WorkbookSyncSubmission } from "./workbook-sync.js";
 
 function fakeSession(snapshot?: Envelope) {
   let state: WorkbookCollaborationState = {
@@ -162,4 +162,111 @@ test("a formula-bar draft survives unrelated changes and a removed sheet stays i
   assert.equal(input.value, "");
   assert.deepEqual(socket.selections.at(-1), { sheetId: "s2", row: 0, col: 0, toRow: 0, toCol: 0 });
   assert.equal(socket.commands.length, 0);
+});
+
+class TestWorkbookSocket extends EventTarget {
+  readyState = 1;
+  readonly sent: (WorkbookSyncSubmission | { type: "presence"; selection: WorkbookRangeSelection | null })[] = [];
+
+  send(frame: string): void {
+    this.sent.push(JSON.parse(frame));
+  }
+
+  close(): void {
+    this.readyState = 3;
+    this.dispatchEvent(new Event("close"));
+  }
+
+  receive(message: object): void {
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
+  }
+}
+
+function mountLiveGrid(t: TestContext) {
+  const dom = new JSDOM("<main></main>");
+  const element = dom.window.document.querySelector("main")!;
+  const socket = new TestWorkbookSocket();
+  let nextKey = 0;
+  const session = createWorkbookCollaborationSession({
+    workbookId: "workbook",
+    baseUrl: "https://grove.test/",
+    token: "test-token",
+    socketFactory: () => socket,
+    createKey: () => `edit-${++nextKey}`,
+  });
+  const mounted = mountCollaborativeWorkbookGrid({ session, element, minRows: 5, minCols: 3 });
+  t.after(() => {
+    mounted.destroy();
+    session.destroy();
+    dom.window.close();
+  });
+  const initial = setCell(setCell(newEnvelope(), 1, 0, "selected cell"), 2, 0, "different cell");
+  socket.receive({ type: "snapshot", revision: 1, snapshot: initial });
+  const publishedSelection = () => socket.sent.filter((frame) => frame.type === "presence").at(-1)?.selection;
+  return { element, grid: mounted.grid!, initial, publishedSelection, session, socket };
+}
+
+for (const { name, navigate } of [
+  { name: "restores selection and presence after discarding a stale insert", navigate: false },
+  { name: "preserves intentional navigation after discarding a stale insert", navigate: true },
+]) {
+  test(name, (t) => {
+    const { element, grid, initial, publishedSelection, session, socket } = mountLiveGrid(t);
+    grid.setActive(1, 0);
+    grid.insertRows(1);
+    assert.equal(grid.formulaBarText(), "selected cell");
+    assert.deepEqual(grid.active, { row: 2, col: 0 });
+    assert.deepEqual(publishedSelection(), { sheetId: "s1", row: 2, col: 0, toRow: 2, toCol: 0 });
+    const submit = socket.sent.find((frame) => frame.type === "submit");
+    assert.equal(submit?.baseRevision, 1);
+    assert.equal(submit.command.type, "workbook.insertRows");
+    if (navigate) {
+      grid.setActive(4, 1);
+      grid.setActive(3, 2, true);
+    }
+
+    const peerHead = setCell(initial, 0, 2, "peer edit");
+    socket.receive({
+      type: "error", code: "conflict", message: "Structural workbook command needs a current revision",
+      key: submit.key, revision: 2, snapshot: peerHead,
+    });
+    assert.equal(session.state.pending[0]?.status, "conflict");
+    assert.equal(grid.cellAt(1, 0)?.value, "selected cell");
+    assert.equal(grid.cellAt(0, 2)?.value, "peer edit");
+    assert.equal(element.querySelector(".grove-grid-namebox")?.textContent, navigate ? "C4" : "A2");
+    assert.equal(element.querySelector("td.active")?.getAttribute("data-row"), navigate ? "3" : "1");
+    session.discard(submit.key);
+    assert.deepEqual(session.state.pending, []);
+
+    const expectedActive = navigate ? { row: 3, col: 2 } : { row: 1, col: 0 };
+    const expectedRange = navigate ? { row: 3, col: 1, toRow: 4, toCol: 2 } : { row: 1, col: 0, toRow: 1, toCol: 0 };
+    assert.deepEqual(grid.active, expectedActive);
+    assert.deepEqual(grid.selectionRange(), expectedRange);
+    assert.deepEqual(publishedSelection(), { sheetId: "s1", ...expectedRange });
+  });
+}
+
+test("rolls back selection to the last accepted structural edit when multiple inserts are pending", (t) => {
+  const { grid, initial, publishedSelection, session, socket } = mountLiveGrid(t);
+  grid.setActive(1, 0);
+  grid.insertRows(1);
+  grid.insertRows(2);
+  grid.insertRows(3);
+  assert.deepEqual(grid.active, { row: 4, col: 0 });
+
+  const [first, second, third] = session.state.pending;
+  const accepted = apply(initial, first.command);
+  socket.receive({ type: "ack", key: first.key, revision: 2, snapshot: accepted, hash: contentHash(accepted), replayed: false });
+  assert.deepEqual(grid.active, { row: 4, col: 0 });
+  const peerHead = setCell(accepted, 0, 2, "peer edit");
+  socket.receive({
+    type: "error", code: "conflict", message: "Structural workbook command needs a current revision",
+    key: second.key, revision: 3, snapshot: peerHead,
+  });
+  session.discard(second.key);
+
+  assert.deepEqual(session.state.pending.map(({ key, status }) => ({ key, status })), [{ key: third.key, status: "conflict" }]);
+  assert.equal(grid.cellAt(2, 0)?.value, "selected cell");
+  assert.deepEqual(grid.active, { row: 2, col: 0 });
+  assert.deepEqual(publishedSelection(), { sheetId: "s1", row: 2, col: 0, toRow: 2, toCol: 0 });
 });
