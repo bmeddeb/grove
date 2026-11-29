@@ -99,6 +99,38 @@ creation, revisions, and retry outcomes use the existing persistence tables.
 Upgrade all replicas before enabling workbook creation so every replica applies
 the content-schema check to the document routes.
 
+In a browser, mount the TypeScript grid with a collaboration session. The
+adapter waits for the initial snapshot, renders local edits optimistically, and
+publishes the active sheet and selection.
+
+```ts
+import { createWorkbookCollaborationSession, mountCollaborativeWorkbookGrid } from "@grove/workbook-ts";
+
+const session = createWorkbookCollaborationSession({
+  baseUrl: "https://grove.example",
+  workbookId,
+  token: () => currentBearerToken,
+});
+const mounted = mountCollaborativeWorkbookGrid({ session, element: gridElement });
+
+// On teardown:
+mounted.destroy();
+session.destroy();
+```
+
+Use `session.subscribe` to show connection status, pending edits, and peer
+ranges. Queued edits live for the lifetime of the session. On reconnect the
+session restores presence and resends its in-flight request with the original
+base revision and key. The token callback runs on each connection attempt.
+
+If an edit conflicts, the session shows the confirmed workbook and exposes the
+local draft and pending command. Review the first conflicting command against
+the confirmed snapshot, then use `session.retry(key, reviewedCommand)` or
+`session.discard(key)`. An unsent edit can also require review if its local
+base differs from the confirmed snapshot. If a remote update interrupts a grid
+edit that has yet to be submitted, `mounted.grid?.getDraftConflict()` exposes
+the draft text and original cell.
+
 ## Run across service replicas
 
 Use `store.Open` for local SQLite. For multi-host service replicas, apply [the base migration](../../migrations/0001_init.sql), [the collaboration migration](../../migrations/0002_collaboration.sql), and [the agent-submission migration](../../migrations/0003_agent_submissions.sql) to the same PostgreSQL primary, then initialize each Go service with `store.OpenPostgres(dsn)`. Configure all replicas with the same token issuer and origin policy, and route the WebSocket endpoint through an upgrade-capable load balancer. Connections can rejoin on any replica.

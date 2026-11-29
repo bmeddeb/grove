@@ -8,6 +8,7 @@ import {
   apply,
   contentHash,
   findSheet,
+  MAX_COORDINATE,
   normalize,
   type Command,
   type Envelope,
@@ -23,6 +24,12 @@ export interface CellPos {
 export interface GridSelection {
   anchor: CellPos;
   focus: CellPos;
+}
+
+export interface GridDraftConflict extends CellPos {
+  sheetId: string;
+  text: string;
+  reason: "cell_changed" | "sheet_removed";
 }
 
 export interface GroveGridOptions {
@@ -60,6 +67,11 @@ function cellText(c: Cell | null | undefined): string {
   return String(v);
 }
 
+function sameEditValue(before: Cell | null, after: Cell | null): boolean {
+  const formula = before?.formula;
+  return formula === after?.formula && (formula !== undefined || before?.value === after?.value);
+}
+
 // displayValue renders a cell's computed value for the grid. Formula cells show
 // their computed value (or error token); the formula itself appears in the formula
 // bar and in edit mode.
@@ -88,7 +100,6 @@ export function parseEditInput(text: string): any {
 
 export class GroveGrid {
   private env: Envelope;
-  private element?: HTMLElement;
   private submitCommand?: GroveGridOptions["submitCommand"];
   private onChange?: GroveGridOptions["onChange"];
   private onSelection?: GroveGridOptions["onSelection"];
@@ -108,10 +119,14 @@ export class GroveGrid {
   // editError holds the validation message for a rejected commit; the draft stays
   // open and the message renders beside the editor until corrected (GROVE-106).
   private editError: string | null = null;
+  private draftConflict: GridDraftConflict | null = null;
+  private blockedDraft: "inline" | "formulaBar" | null = null;
+  private formulaBarDirty = false;
 
   private table?: HTMLTableElement;
   private formulaBar?: HTMLInputElement;
   private tabs?: HTMLElement;
+  private draftNotice?: HTMLElement;
   private root?: HTMLElement;
 
   constructor(opts: GroveGridOptions) {
@@ -121,14 +136,13 @@ export class GroveGrid {
     // happens only when an optimistic intent is applied.
     this.env = structuredClone(opts.workbook);
     normalize(this.env);
-    this.element = opts.element;
     this.submitCommand = opts.submitCommand;
     this.onChange = opts.onChange;
     this.onSelection = opts.onSelection;
     this.minRows = opts.minRows ?? 20;
     this.minCols = opts.minCols ?? 10;
     this.sheetId = opts.sheetId ?? opts.workbook.content.sheets[0]?.id ?? "s1";
-    if (this.element) this.mount(this.element);
+    if (opts.element) this.mount(opts.element);
   }
 
   // ---- state accessors ----
@@ -172,12 +186,13 @@ export class GroveGrid {
   // ---- navigation ----
 
   setActive(row: number, col: number, extend = false): void {
-    row = Math.max(0, row);
-    col = Math.max(0, col);
+    row = Math.min(MAX_COORDINATE, Math.max(0, Math.trunc(row))) || 0;
+    col = Math.min(MAX_COORDINATE, Math.max(0, Math.trunc(col))) || 0;
     this.active = { row, col };
     this.focus = { row, col };
     if (!extend) this.anchor = { row, col };
     this.editing = null;
+    this.blockedDraft = null;
     this.notifySelection();
     this.render();
   }
@@ -193,6 +208,7 @@ export class GroveGrid {
     this.anchor = { row: 0, col: 0 };
     this.focus = { row: 0, col: 0 };
     this.editing = null;
+    this.blockedDraft = null;
     this.notifySelection();
     this.render();
   }
@@ -200,6 +216,7 @@ export class GroveGrid {
   // ---- editing ----
 
   beginEdit(initial?: string): void {
+    if (this.blockedDraft) return;
     const original = this.cellAt(this.active.row, this.active.col);
     const text = initial !== undefined ? initial : cellText(original);
     this.editing = { row: this.active.row, col: this.active.col, text, initial: text, original };
@@ -218,11 +235,14 @@ export class GroveGrid {
 
   updateEdit(text: string): void {
     if (this.editing) this.editing.text = text;
+    if (this.blockedDraft === "inline" && this.draftConflict) this.draftConflict.text = text;
   }
 
   cancelEdit(): void {
     this.editing = null;
     this.editError = null;
+    this.draftConflict = null;
+    this.blockedDraft = null;
     this.render();
     this.root?.focus();
   }
@@ -233,7 +253,7 @@ export class GroveGrid {
   // type inference (GROVE-107). A rejected command keeps the draft, the active cell,
   // and the editor open with the typed error visible, and submits nothing (GROVE-106).
   commitEdit(moveDown = true): void {
-    if (!this.editing) return;
+    if (!this.editing || this.blockedDraft) return;
     const { row, col, text, initial, original } = this.editing;
     const unchanged = original !== null && text === initial && initial === cellText(original);
     if (!unchanged) {
@@ -276,10 +296,57 @@ export class GroveGrid {
   apply(cmd: Command): Envelope {
     const result = this.submitCommand ? this.submitCommand(cmd) : apply(this.env, cmd);
     this.env = result;
-    if (!findSheet(this.env, this.sheetId)) this.sheetId = this.env.content.sheets[0]?.id ?? this.sheetId;
+    if (!findSheet(this.env, this.sheetId)) {
+      this.sheetId = this.env.content.sheets[0]?.id ?? this.sheetId;
+      this.notifySelection();
+    }
     this.onChange?.(this.env, contentHash(this.env));
     this.render();
     return this.env;
+  }
+
+  // Adopt collaborator updates without resetting the selection or replacing
+  // mounted inputs. A draft whose target changed must be explicitly abandoned
+  // before the same editor can submit against the updated value.
+  adoptSnapshot(env: Envelope): void {
+    const bar = this.formulaBar;
+    const inline = this.editing;
+    const { row, col } = inline ?? this.active;
+    const before = this.cellAt(row, col);
+    const formulaDraft = !inline && bar && (this.blockedDraft === "formulaBar" || this.formulaBarDirty ||
+      (bar.ownerDocument.activeElement === bar && bar.value !== cellText(before)));
+    const text = inline?.text ?? (formulaDraft ? bar.value : undefined);
+
+    this.env = structuredClone(env);
+    normalize(this.env);
+    const sheet = findSheet(this.env, this.sheetId);
+    if (text !== undefined && (!sheet || !sameEditValue(before, this.cellAt(row, col)))) {
+      this.draftConflict = { sheetId: this.sheetId, row, col, text, reason: sheet ? "cell_changed" : "sheet_removed" };
+      this.blockedDraft = inline ? "inline" : "formulaBar";
+    }
+    if (!sheet) {
+      this.setSheet(this.env.content.sheets[0].id);
+      return;
+    }
+    this.refreshTabs();
+    this.refreshDraftNotice();
+    if (bar && text === undefined) {
+      const value = this.formulaBarText();
+      if (bar.value !== value) bar.value = value;
+    }
+    if (!this.table) return;
+    const byPos = new Map(sheet.cells.map((c) => [`${c.row},${c.col}`, c]));
+    for (const td of this.table.querySelectorAll<HTMLTableCellElement>("td.grove-grid-cell")) {
+      const cell = displayValue(byPos.get(`${td.dataset.row},${td.dataset.col}`));
+      td.classList.toggle("error", isErrorToken(cell));
+      if (inline && Number(td.dataset.row) === row && Number(td.dataset.col) === col) continue;
+      if (td.textContent !== cell) td.textContent = cell;
+    }
+  }
+
+  // Returns the interrupted text and its original address until cancelEdit.
+  getDraftConflict(): GridDraftConflict | null {
+    return this.draftConflict && { ...this.draftConflict };
   }
 
   // reset replaces the workbook and clears selection/editing (conflict refetch).
@@ -294,16 +361,19 @@ export class GroveGrid {
     this.focus = { row: 0, col: 0 };
     this.editing = null;
     this.editError = null;
+    this.draftConflict = null;
+    this.blockedDraft = null;
     this.notifySelection();
     this.render();
   }
 
   destroy(): void {
-    if (this.root && this.element) this.element.removeChild(this.root);
+    this.root?.remove();
     this.root = undefined;
     this.table = undefined;
     this.formulaBar = undefined;
     this.tabs = undefined;
+    this.draftNotice = undefined;
   }
 
   private notifySelection(): void {
@@ -324,6 +394,10 @@ export class GroveGrid {
     nameBox.className = "grove-grid-namebox";
     const input = doc.createElement("input");
     input.className = "grove-grid-formulainput";
+    input.addEventListener("input", () => {
+      this.formulaBarDirty = input.value !== this.formulaBarText();
+      if (this.blockedDraft === "formulaBar" && this.draftConflict) this.draftConflict.text = input.value;
+    });
     input.addEventListener("keydown", (e) => {
       // Keep every keystroke with the focused formula bar: stop propagation so the
       // grid never sees Backspace/Delete (which would clear the selection), printable
@@ -331,8 +405,10 @@ export class GroveGrid {
       // would advance a second time). Text editing and arrows stay native (GROVE-102).
       e.stopPropagation();
       if (e.key === "Enter") {
-        this.beginEdit(input.value);
-        this.commitEdit(true); // focuses the grid on success, keeps the editor on failure
+        if (!this.blockedDraft) {
+          this.beginEdit(input.value);
+          this.commitEdit(true); // focuses the grid on success, keeps the editor on failure
+        }
         e.preventDefault();
       } else if (e.key === "Escape") {
         this.cancelEdit();
@@ -380,6 +456,44 @@ export class GroveGrid {
     this.colOffset = Math.max(0, this.colOffset);
   }
 
+  private refreshTabs(): void {
+    const tabs = this.tabs;
+    if (!tabs) return;
+    const sheets = this.env.content.sheets;
+    if (tabs.children.length !== sheets.length || sheets.some((s, i) => (tabs.children[i] as HTMLElement).dataset.sheetId !== s.id)) {
+      tabs.replaceChildren(...sheets.map((s) => {
+        const tab = tabs.ownerDocument.createElement("button");
+        tab.dataset.sheetId = s.id;
+        tab.className = "grove-grid-tab";
+        tab.addEventListener("click", () => this.setSheet(s.id));
+        return tab;
+      }));
+    }
+    for (const [i, s] of sheets.entries()) {
+      const tab = tabs.children[i];
+      if (tab.textContent !== s.name) tab.textContent = s.name;
+      tab.classList.toggle("active", s.id === this.sheetId);
+    }
+  }
+
+  private refreshDraftNotice(): void {
+    if (!this.draftConflict) {
+      this.draftNotice?.remove();
+      this.draftNotice = undefined;
+      return;
+    }
+    if (!this.root) return;
+    if (!this.draftNotice) {
+      this.draftNotice = this.root.ownerDocument.createElement("div");
+      this.draftNotice.className = "grove-grid-draft-notice";
+      this.draftNotice.setAttribute("role", "status");
+      this.root.insertBefore(this.draftNotice, this.table ?? null);
+    }
+    const message = this.blockedDraft ? "This cell changed. Press Escape to discard the draft, then edit the latest value."
+      : "A workbook update interrupted a draft.";
+    if (this.draftNotice.textContent !== message) this.draftNotice.textContent = message;
+  }
+
   render(): void {
     if (!this.table || !this.root) return;
     const doc = this.table.ownerDocument;
@@ -395,21 +509,13 @@ export class GroveGrid {
     // formula bar
     if (this.formulaBar) {
       this.formulaBar.value = this.editing ? this.editing.text : this.formulaBarText();
+      this.formulaBarDirty = false;
       const nameBox = this.root.querySelector<HTMLElement>(".grove-grid-namebox");
       if (nameBox) nameBox.textContent = `${colName(this.active.col)}${this.active.row + 1}`;
     }
 
-    // sheet tabs
-    if (this.tabs) {
-      this.tabs.textContent = "";
-      for (const s of this.env.content.sheets) {
-        const tab = doc.createElement("button");
-        tab.className = "grove-grid-tab" + (s.id === this.sheetId ? " active" : "");
-        tab.textContent = s.name;
-        tab.addEventListener("click", () => this.setSheet(s.id));
-        this.tabs.appendChild(tab);
-      }
-    }
+    this.refreshTabs();
+    this.refreshDraftNotice();
 
     // table
     this.table.textContent = "";
@@ -542,6 +648,7 @@ export class GroveGrid {
         this.clearSelection();
         break;
       case "Escape":
+        if (this.draftConflict) this.cancelEdit();
         this.setActive(this.active.row, this.active.col);
         break;
       default:
