@@ -71,6 +71,13 @@ const maxCoordinate = (1 << 53) - 1
 // bounds for zero-based workbook coordinates.
 func ValidCoordinate(v int) bool { return v >= 0 && v <= maxCoordinate }
 
+// ValidStoredCoordinate reports whether v is a coordinate tolerated in a
+// previously persisted snapshot. Revisions accepted before the safe-integer limit
+// existed may carry addresses above maxCoordinate; those stay readable and
+// replayable so the immutable revision bytes and recorded hash are preserved
+// (GROVE-118). Negative addresses are still invalid. New edits use ValidCoordinate.
+func ValidStoredCoordinate(v int) bool { return v >= 0 }
+
 // parseA1 converts an A1-style reference (column letters + 1-based row, e.g. "A1",
 // "AB12") to zero-based (row, col). It returns ok=false for malformed references or
 // coordinates beyond maxCoordinate.

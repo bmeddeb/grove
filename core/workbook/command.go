@@ -48,9 +48,24 @@ type Command struct {
 }
 
 // Apply validates the base envelope, executes the command on a copy, normalizes the
-// result, and returns it. The input envelope is never mutated.
+// result, and returns it. The input envelope is never mutated. New snapshots and
+// edits use Apply, which enforces the shared coordinate limit on the base.
 func Apply(e *Envelope, cmd Command) (*Envelope, error) {
-	if err := Validate(e); err != nil {
+	return apply(e, cmd, Validate)
+}
+
+// ApplyStored applies a command to a previously persisted snapshot, tolerating
+// pre-limit coordinates already present in the base (GROVE-118). Command targets
+// are still bounded by ValidCoordinate, so a new edit cannot introduce an
+// above-limit address; grandfathered cells survive normalization byte-for-byte, so
+// a head read or idempotent replay keeps the canonical snapshot and recorded hash.
+// The store uses this for reads, clearing edits, and replay against legacy heads.
+func ApplyStored(e *Envelope, cmd Command) (*Envelope, error) {
+	return apply(e, cmd, ValidateStoredSnapshot)
+}
+
+func apply(e *Envelope, cmd Command, validateBase func(*Envelope) error) (*Envelope, error) {
+	if err := validateBase(e); err != nil {
 		return nil, err
 	}
 	out := e.Clone()
