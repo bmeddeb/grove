@@ -195,6 +195,17 @@ without the authoring revision; an exact retry recognizes that legacy
 fingerprint only when the stored authoring revision matches the requested one
 (GROVE-178), so a reused key against a different revision still mismatches.
 
+Migration [0007](../../migrations/0007_annotation_reply_history.sql) adds a
+per-thread message sequence and a history table for superseded message
+versions. Keyed replies store the thread metadata and a sequence cutoff.
+Replay uses transaction order to select the original message set and its
+versions, then uses the original timestamp and ID order for display. Each
+message change stores one historical version shared by all replays, and live
+tombstones withhold deleted bodies. Existing messages begin at sequence zero,
+and existing replay records use their original format. Apply 0007 on
+PostgreSQL before starting the updated annotation writers. SQLite upgrades
+on open.
+
 ## Packages and conformance
 
 - `core/annotation` — entity model, lifecycle rules, validation. Pure Go.
