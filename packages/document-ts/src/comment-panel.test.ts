@@ -324,3 +324,20 @@ test("teardown removes the panel and stops live updates", async () => {
   f.session.emit({ type: "annotation", kind: "comment", action: "created", thread: thread({ id: "after" }) });
   assert.equal(f.element.querySelector(".grove-comment-thread"), null);
 });
+
+test("selectionchange refreshes the anchor hint without a session event", async () => {
+  const f = mount();
+  await flush();
+  const hint = f.element.querySelector(".grove-comment-hint")!;
+  assert.match(hint.textContent!, /offsets 0–5/);
+  f.setSelection({ nodeId: "p", from: 2, to: 7 });
+  document.dispatchEvent(new window.Event("selectionchange"));
+  assert.match(hint.textContent!, /offsets 2–7/);
+  f.setSelection(null);
+  document.dispatchEvent(new window.Event("selectionchange"));
+  assert.match(hint.textContent!, /document-level/);
+  f.destroy();
+  f.setSelection({ nodeId: "p", from: 1, to: 2 });
+  document.dispatchEvent(new window.Event("selectionchange"));
+  assert.equal(f.element.querySelector(".grove-comments"), null);
+});

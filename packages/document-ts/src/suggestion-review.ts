@@ -253,6 +253,10 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
     if (event.kind === "suggestion" && event.suggestion) upsert(event.suggestion);
   }) ?? (() => {});
   const unsubState = session.subscribe(() => updateCompose());
+  // Editor selection changes emit no session event; keep the proposal hint in
+  // step with the command propose will actually build.
+  const onSelectionChange = () => updateCompose();
+  doc.addEventListener("selectionchange", onSelectionChange);
 
   client.listSuggestions("all").then((all) => {
     for (const suggestion of all) suggestions.set(suggestion.id, suggestion);
@@ -270,6 +274,7 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
   return () => {
     unsubAnnotations();
     unsubState();
+    doc.removeEventListener("selectionchange", onSelectionChange);
     root.remove();
   };
 }

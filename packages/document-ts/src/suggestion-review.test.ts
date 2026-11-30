@@ -251,3 +251,20 @@ test("teardown removes the panel and stops live updates", async () => {
   f.session.emit({ type: "annotation", kind: "suggestion", action: "proposed", suggestion: suggestion({ id: "after" }) });
   assert.equal(f.element.querySelector(".grove-suggestion-card"), null);
 });
+
+test("selectionchange refreshes the proposal hint without a session event", async () => {
+  const f = mount();
+  await flush();
+  const hint = f.element.querySelector(".grove-suggestion-hint")!;
+  assert.match(hint.textContent!, /Replace p\[0–5\]/);
+  f.setSelection({ nodeId: "p", from: 4, to: 4 });
+  document.dispatchEvent(new window.Event("selectionchange"));
+  assert.match(hint.textContent!, /Insert at p\[4\]/);
+  f.setSelection(null);
+  document.dispatchEvent(new window.Event("selectionchange"));
+  assert.equal(f.proposeButton.disabled, true);
+  f.destroy();
+  f.setSelection({ nodeId: "p", from: 1, to: 2 });
+  document.dispatchEvent(new window.Event("selectionchange"));
+  assert.equal(f.element.querySelector(".grove-suggestions"), null);
+});

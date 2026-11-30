@@ -316,6 +316,10 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
     if (event.kind === "comment" && event.thread) upsert(event.thread);
   }) ?? (() => {});
   const unsubState = session.subscribe(() => updateCompose());
+  // Editor selection changes emit no session event; keep the anchor hint in
+  // step with what create-from-selection will actually use.
+  const onSelectionChange = () => updateCompose();
+  doc.addEventListener("selectionchange", onSelectionChange);
 
   client.listComments("all").then((all) => {
     for (const thread of all) threads.set(thread.id, thread);
@@ -333,6 +337,7 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
   return () => {
     unsubAnnotations();
     unsubState();
+    doc.removeEventListener("selectionchange", onSelectionChange);
     root.remove();
   };
 }
