@@ -125,3 +125,64 @@ func TestAnchorInputCGJOwnership(t *testing.T) {
 		t.Fatalf("input CGJ ownership lost: %U", text)
 	}
 }
+
+// With two or more generated joiners the executor's incremental normalization
+// (normalizeInline NFCs each run, then re-NFCs the accumulated prefix) places
+// joiners differently from a single whole-group NFC pass: a long combining run
+// split by an insertion gains a joiner per fragment. normalizeGroup must fold
+// incrementally so the splice verify matches the accepted snapshot instead of
+// falsely conflicting (GROVE-170). q,61×U+0315,Z + insert U+0315 at 1 yields three
+// joiners; anchors on q, a mark, and the trailing Z keep their identities.
+func TestAnchorMultipleGeneratedCGJs(t *testing.T) {
+	mark := string(runeCommaAbove)
+	base := snapshot(paragraph("p1", "q"+strings.Repeat(mark, 61)+"Z"))
+	cmd := textCommand(document.CmdInsertText, "p1", 1, 1, mark)
+	tr := accepted(t, base, cmd)
+	block, _ := findBlock(tr.After, "p1")
+	text := readInline(block).text
+	if n := strings.Count(string(text), string(runeCGJ)); n != 3 {
+		t.Fatalf("accepted text has %d joiners, want 3: %U", n, text)
+	}
+	tests := []struct {
+		from, to int
+		want     Anchor
+		sel      rune
+	}{
+		{0, 1, Anchor{NodeID: "p1", From: 0, To: 1}, 'q'},
+		{30, 31, Anchor{NodeID: "p1", From: 32, To: 33}, runeCommaAbove},
+		{62, 63, Anchor{NodeID: "p1", From: 66, To: 67}, 'Z'},
+	}
+	for _, tt := range tests {
+		got, orphaned, err := TransformAnchor(Anchor{NodeID: "p1", From: tt.from, To: tt.to}, []Transition{tr})
+		if err != nil || orphaned {
+			t.Fatalf("anchor [%d,%d): err=%v orphaned=%v", tt.from, tt.to, err, orphaned)
+		}
+		if got != tt.want {
+			t.Fatalf("anchor [%d,%d): got %+v want %+v", tt.from, tt.to, got, tt.want)
+		}
+		if text[got.From] != tt.sel {
+			t.Fatalf("anchor [%d,%d) selected %U, want %U", tt.from, tt.to, text[got.From], tt.sel)
+		}
+	}
+}
+
+// Longer combining runs and precomposed insertions also produce multiple joiners;
+// the leading starter anchor must stay put and the transform must not conflict
+// (GROVE-170).
+func TestAnchorMultipleCGJNoConflict(t *testing.T) {
+	mark := string(runeCommaAbove)
+	for _, marks := range []int{61, 90, 120} {
+		for _, ins := range []string{mark, "é"} {
+			base := snapshot(paragraph("p1", "q"+strings.Repeat(mark, marks)+"Z"))
+			cmd := textCommand(document.CmdInsertText, "p1", 1, 1, ins)
+			tr := accepted(t, base, cmd)
+			got, orphaned, err := TransformAnchor(Anchor{NodeID: "p1", From: 0, To: 1}, []Transition{tr})
+			if err != nil || orphaned {
+				t.Fatalf("marks=%d ins=%q: err=%v orphaned=%v", marks, ins, err, orphaned)
+			}
+			if want := (Anchor{NodeID: "p1", From: 0, To: 1}); got != want {
+				t.Fatalf("marks=%d ins=%q: got %+v want %+v", marks, ins, got, want)
+			}
+		}
+	}
+}

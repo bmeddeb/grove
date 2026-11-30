@@ -606,22 +606,74 @@ func normalizeRuns(runs []runSegment) ([]rune, []int, []int) {
 	rawPos := 0
 	for i := 0; i < len(nonEmpty); {
 		j := i
-		var groupRaw []rune
+		var group []runSegment
+		groupLen := 0
 		for j < len(nonEmpty) && sameMarks(canon[i], canon[j]) {
-			groupRaw = append(groupRaw, nonEmpty[j].text...)
+			group = append(group, nonEmpty[j])
+			groupLen += len(nonEmpty[j].text)
 			j++
 		}
-		acc, spans := nfcSpan(groupRaw)
+		acc, spans := normalizeGroup(group)
 		sb, eb := boundsFromSpans(spans, len(acc))
-		for k := 0; k <= len(groupRaw); k++ {
+		for k := 0; k <= groupLen; k++ {
 			startBounds[rawPos+k] = len(out) + sb[k]
 			endBounds[rawPos+k] = len(out) + eb[k]
 		}
 		out = append(out, acc...)
-		rawPos += len(groupRaw)
+		rawPos += groupLen
 		i = j
 	}
 	return out, startBounds, endBounds
+}
+
+// normalizeGroup reproduces document.normalizeInline within one equal-mark
+// group: each run is NFC-normalized individually, then folded left-to-right by
+// re-NFC-ing the accumulated prefix joined with the next normalized run. The
+// executor normalizes incrementally this way, and stream-safe NFC is not
+// confluent between a single whole-group pass and that pairwise fold once
+// combining grapheme joiners (U+034F) are generated: a long combining run split
+// across runs gains a joiner per fragment, so a single pass would place fewer
+// joiners than the accepted snapshot and the splice verify would falsely
+// conflict (GROVE-170). The returned spans map each input code point (the
+// concatenation of the group's raw run texts) to its accepted [start,end) span,
+// composed through every fold step so anchor offsets stay faithful.
+func normalizeGroup(group []runSegment) ([]rune, [][2]int) {
+	var acc []rune
+	var spans [][2]int
+	for gi, r := range group {
+		rn, rs := nfcSpan(r.text)
+		if gi == 0 {
+			acc, spans = rn, rs
+			continue
+		}
+		joined := append(slices.Clone(acc), rn...)
+		newAcc, js := nfcSpan(joined)
+		old := len(acc)
+		for k := range spans {
+			spans[k] = remapSpan(spans[k], js, 0, len(newAcc))
+		}
+		for k := range rs {
+			spans = append(spans, remapSpan(rs[k], js, old, len(newAcc)))
+		}
+		acc = newAcc
+	}
+	return acc, spans
+}
+
+// remapSpan composes one input code point's [start,end) span (relative to a
+// segment beginning at offset within the joined text) through the join's
+// per-position spans js. An empty span collapses to the accepted boundary at
+// its position; the terminal boundary maps to the accepted length.
+func remapSpan(span [2]int, js [][2]int, offset, accLen int) [2]int {
+	s, e := span[0]+offset, span[1]+offset
+	if s == e {
+		if s >= len(js) {
+			return [2]int{accLen, accLen}
+		}
+		ns := js[s][0]
+		return [2]int{ns, ns}
+	}
+	return [2]int{js[s][0], js[e-1][1]}
 }
 
 // boundsFromSpans derives the start/end boundary tables from per-code-point
