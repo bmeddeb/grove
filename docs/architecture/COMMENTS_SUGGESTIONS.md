@@ -127,7 +127,16 @@ Agent and service principals use document-scoped tokens with the same role
 checks; agent keys follow the existing submission contract: keyed creates
 replay without a rate token, fresh mutations share the content-write rate
 limit and payload cap, and suggestion commands pass the link allowlist
-([AGENT_API.md](AGENT_API.md#comments-and-suggestions)).
+([AGENT_API.md](AGENT_API.md#comments-and-suggestions)). Agent and service
+creates, replies, and proposals must present a valid retry key (the
+`apply_command` rules); a missing or invalid key fails with `invalid_command`
+before any row or rate token. An anchored agent create must carry the positive
+`baseRevision` it was inspected at so the anchor rebases deterministically.
+A terminal execution conflict on a keyed agent create or propose is persisted
+(migration 0011) and replayed under the original key even after the head
+advances; a changed payload mismatches and a transient `rate_limited` stays
+retryable. Acceptance records the revision `source` from the accepting
+principal: `agent` for agent/service acceptors, `editor` for humans.
 
 ## Wire contract (additive only)
 
@@ -228,6 +237,11 @@ starting the transactional PostgreSQL writers. Drain older service writers
 at cutover so each document uses a single outbox write path.
 Apply [0010](../../migrations/0010_annotation_anchor_versions.sql) before
 starting writers that persist anchor versions.
+Apply [0011](../../migrations/0011_annotation_conflicts.sql) before starting
+writers that replay terminal keyed annotation conflicts. The
+`annotation_conflict` table is namespaced by `kind` (`thread`, `suggestion`)
+so it preserves the per-table annotation key spaces; SQLite creates it
+idempotently on open.
 
 ## Packages and conformance
 

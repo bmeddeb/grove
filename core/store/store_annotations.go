@@ -57,6 +57,13 @@ CREATE TABLE IF NOT EXISTS suggestion (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS suggestion_idempotency ON suggestion (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS suggestion_document_status ON suggestion (document_id, status);
+CREATE TABLE IF NOT EXISTS annotation_conflict (
+  document_id TEXT NOT NULL, tenant_id TEXT NOT NULL, kind TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL,
+  error_code TEXT NOT NULL, error_message TEXT NOT NULL, created_at TIMESTAMP,
+  PRIMARY KEY (document_id, kind, idempotency_key),
+  FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id)
+);
 `
 
 func annotationErr(code, message string) *document.Error {
@@ -152,6 +159,53 @@ func replaySuggestion(tx *storeTx, docID, key, fingerprint, legacyFingerprint st
 		return "", sql.NullString{}, false, ErrIdempotencyMismatch
 	}
 	return id, response, true, nil
+}
+
+// replayAnnotationConflict returns the recorded terminal conflict for a keyed
+// agent annotation submission, or nil when the key has no conflict row. A
+// changed fingerprint mismatches exactly like a successful replay. Conflicts
+// are namespaced by operation kind, mirroring the per-table key namespaces of
+// the entity rows (GROVE-210).
+func replayAnnotationConflict(tx *storeTx, docID, kind, key, fingerprint string) error {
+	if key == "" {
+		return nil
+	}
+	var hash, code, message string
+	err := tx.QueryRow(`SELECT request_hash,error_code,error_message FROM annotation_conflict WHERE document_id=? AND kind=? AND idempotency_key=?`, docID, kind, key).Scan(&hash, &code, &message)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if hash != fingerprint {
+		return ErrIdempotencyMismatch
+	}
+	return annotationErr(code, message)
+}
+
+// failKeyedAnnotation persists a terminal execution conflict for a keyed
+// agent/service submission (check != nil) so an exact retry replays the
+// original error before any policy check or rate token, even after the head
+// advances (GROVE-210, mirroring agent_submission). Human, unkeyed, and
+// non-typed failures return the cause unchanged; transient policy failures
+// never reach this helper because the check runs before execution.
+func (s *Store) failKeyedAnnotation(tx *storeTx, locked commandHead, kind, key, fingerprint string, check func() error, cause error) error {
+	if check == nil || key == "" {
+		return cause
+	}
+	var typed *document.Error
+	if !errors.As(cause, &typed) {
+		return cause
+	}
+	if _, err := tx.Exec(`INSERT INTO annotation_conflict (document_id,tenant_id,kind,idempotency_key,request_hash,error_code,error_message,created_at)
+		VALUES (?,?,?,?,?,?,?,?)`, locked.documentID, locked.tenantID, kind, key, fingerprint, typed.Code, typed.Message, time.Now()); err != nil {
+		return err
+	}
+	if err := s.commitAnnotationWrite(tx); err != nil {
+		return err
+	}
+	return cause
 }
 
 // storeAnnotationResponse records the exact response a keyed create first
@@ -580,7 +634,9 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 
 // CreateThreadWithPolicy is CreateThread with an optional submission-policy
 // check that runs after keyed replay resolution, so an exact retry never needs
-// a rate token (mirrors SubmitAgentCommandWithPolicy, GROVE-155).
+// a rate token (mirrors SubmitAgentCommandWithPolicy, GROVE-155). A non-nil
+// check marks the agent/service submission path: terminal execution conflicts
+// are persisted and replayed under the original key (GROVE-210).
 func (s *Store) CreateThreadWithPolicy(docID, actor string, anchor *annotation.Anchor, body, key string, canComment bool, baseRevision int64, check func() error) (*annotation.Thread, error) {
 	if !canComment {
 		return nil, annotationDenied("commenting requires the commenter role")
@@ -630,6 +686,9 @@ func (s *Store) CreateThreadWithPolicy(docID, actor string, anchor *annotation.A
 		return s.threadWithMessages(tx, docID, id)
 	}
 	if check != nil {
+		if err := replayAnnotationConflict(tx, docID, "thread", key, fp); err != nil {
+			return nil, err
+		}
 		if err := check(); err != nil {
 			return nil, err
 		}
@@ -646,19 +705,19 @@ func (s *Store) CreateThreadWithPolicy(docID, actor string, anchor *annotation.A
 			baseRev = locked.revision
 		}
 		if baseRev > locked.revision {
-			return nil, annotationConflict("base revision is ahead of the current head")
+			return nil, s.failKeyedAnnotation(tx, locked, "thread", key, fp, check, annotationConflict("base revision is ahead of the current head"))
 		}
 		_, base, err := loadRevision(tx, docID, baseRev)
 		if err != nil {
 			return nil, err
 		}
 		if err := annotation.ValidateAnchor(anchor, base); err != nil {
-			return nil, err
+			return nil, s.failKeyedAnnotation(tx, locked, "thread", key, fp, check, err)
 		}
 		next, orph, err := bringAnchorForward(tx, docID, baseRev, locked.revision, base, anchor)
 		if err != nil {
 			if errors.Is(err, collaboration.ErrConflict) {
-				return nil, annotationConflict("comment anchor no longer applies at the current head")
+				return nil, s.failKeyedAnnotation(tx, locked, "thread", key, fp, check, annotationConflict("comment anchor no longer applies at the current head"))
 			}
 			return nil, err
 		}
@@ -1001,6 +1060,8 @@ func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, bas
 
 // ProposeSuggestionWithPolicy is ProposeSuggestion with an optional
 // submission-policy check that runs after keyed replay resolution (GROVE-155).
+// A non-nil check marks the agent/service submission path: terminal execution
+// conflicts are persisted and replayed under the original key (GROVE-210).
 func (s *Store) ProposeSuggestionWithPolicy(docID, actor string, cmd document.Command, baseRevision int64, key string, canWrite bool, check func() error) (*annotation.Suggestion, error) {
 	if !canWrite {
 		return nil, annotationDenied("proposing a suggestion requires write access")
@@ -1045,19 +1106,22 @@ func (s *Store) ProposeSuggestionWithPolicy(docID, actor string, cmd document.Co
 		return s.getSuggestionTx(tx, docID, id)
 	}
 	if check != nil {
+		if err := replayAnnotationConflict(tx, docID, "suggestion", key, fp); err != nil {
+			return nil, err
+		}
 		if err := check(); err != nil {
 			return nil, err
 		}
 	}
 	if baseRevision > locked.revision {
-		return nil, annotationConflict("base revision is ahead of the current head")
+		return nil, s.failKeyedAnnotation(tx, locked, "suggestion", key, fp, check, annotationConflict("base revision is ahead of the current head"))
 	}
 	_, base, err := loadRevision(tx, docID, baseRevision)
 	if err != nil {
 		return nil, err
 	}
 	if err := annotation.ValidatePropose(cmd, base); err != nil {
-		return nil, err
+		return nil, s.failKeyedAnnotation(tx, locked, "suggestion", key, fp, check, err)
 	}
 	anchor := annotation.AnchorFromCommand(cmd, base)
 	// The display anchor is authored against baseRevision; bring it forward to the
@@ -1068,7 +1132,7 @@ func (s *Store) ProposeSuggestionWithPolicy(docID, actor string, cmd document.Co
 	anchor, orphaned, err := bringAnchorForward(tx, docID, baseRevision, locked.revision, base, anchor)
 	if err != nil {
 		if errors.Is(err, collaboration.ErrConflict) {
-			return nil, annotationConflict("suggestion anchor no longer applies at the current head")
+			return nil, s.failKeyedAnnotation(tx, locked, "suggestion", key, fp, check, annotationConflict("suggestion anchor no longer applies at the current head"))
 		}
 		return nil, err
 	}
@@ -1195,8 +1259,21 @@ func (s *Store) AcceptSuggestion(docID, id, actor string, baseVersion int64, can
 	if err := document.Validate(result); err != nil {
 		return fail(annotationConflict("suggestion no longer applies at the current head"))
 	}
+	// The revision source follows the accepting principal: agent and service
+	// acceptances are agent writes, human acceptances are editor writes
+	// (GROVE-211). The acceptor stays the revision author either way.
+	source := "editor"
+	var kind string
+	switch err := tx.QueryRow("SELECT kind FROM principal WHERE id=? AND disabled_at IS NULL", actor).Scan(&kind); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return nil, nil, err
+	}
+	if kind == "agent" || kind == "service" {
+		source = "agent"
+	}
 	written, _, err := s.writeCommand(tx, commandWrite{
-		head: locked, baseID: baseID, actor: actor, source: "editor", command: cmd, snapshot: result,
+		head: locked, baseID: baseID, actor: actor, source: source, command: cmd, snapshot: result,
 	})
 	if err != nil {
 		return nil, nil, err

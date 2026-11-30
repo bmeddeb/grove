@@ -64,6 +64,27 @@ func (s *Service) CreateComment(docID, principal string, anchor *annotation.Anch
 	if err != nil {
 		return nil, err
 	}
+	if check != nil {
+		// Agent/service creates share the agent apply retry-key rules; an invalid
+		// key fails before any row or rate token (GROVE-208).
+		if err := store.ValidateIdempotencyKey(key); err != nil {
+			return nil, wrap(err)
+		}
+		if anchor != nil {
+			// An anchored agent comment must name the inspected revision so the
+			// store rebases the anchor instead of silently binding it to the
+			// current head (GROVE-209). The requirement lives inside the policy
+			// check, after replay resolution, so previously committed keyed
+			// replays still replay.
+			policy := check
+			check = func() error {
+				if baseRevision < 1 {
+					return &Error{Code: "invalid_command", Message: "an anchored comment requires the revision the selection was inspected at"}
+				}
+				return policy()
+			}
+		}
+	}
 	t, err := s.Store.CreateThreadWithPolicy(docID, principal, anchor, body, key, canComment(role), baseRevision, check)
 	if err != nil {
 		return nil, wrap(err)
@@ -89,6 +110,11 @@ func (s *Service) ReplyComment(docID, threadID, principal, body, key string) (*a
 	check, err := s.annotationAgentPolicy(principal, document.Command{})
 	if err != nil {
 		return nil, err
+	}
+	if check != nil {
+		if err := store.ValidateIdempotencyKey(key); err != nil {
+			return nil, wrap(err)
+		}
 	}
 	t, err := s.Store.ReplyWithPolicy(docID, threadID, principal, body, key, canComment(role), check)
 	if err != nil {
@@ -202,6 +228,11 @@ func (s *Service) ProposeSuggestion(docID, principal string, cmd document.Comman
 	check, err := s.annotationAgentPolicy(principal, cmd)
 	if err != nil {
 		return nil, err
+	}
+	if check != nil {
+		if err := store.ValidateIdempotencyKey(key); err != nil {
+			return nil, wrap(err)
+		}
 	}
 	sg, err := s.Store.ProposeSuggestionWithPolicy(docID, principal, cmd, baseRevision, key, canWrite(role), check)
 	if err != nil {

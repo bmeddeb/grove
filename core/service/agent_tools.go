@@ -28,20 +28,28 @@ func AgentTools() []map[string]any {
 	}, "widthTwips", "heightTwips")
 	pageSetup["type"] = []string{"object", "null"}
 	pageSetup["description"] = "Replace document-wide dimensions, margins, and plain-text running header and footer. Omit pageSetup or use null to restore defaults."
-	command := toolObject(map[string]any{
-		"type": map[string]any{"type": "string", "enum": []string{
-			document.CmdRead, document.CmdInsertText, document.CmdReplaceText, document.CmdFormatRange,
-			document.CmdSetLink, document.CmdRemoveLink, document.CmdSetBlockType, document.CmdSplitBlock,
-			document.CmdMergeWithPrevious, document.CmdToggleList, document.CmdInsertTable, document.CmdRemoveTable,
-			document.CmdInsertImage, document.CmdRemoveImage, document.CmdSetPageSetup,
-		}},
-		"target": target, "text": text, "mark": text, "action": text, "href": text,
-		"blockType": text, "level": map[string]any{"type": "integer"}, "newId": id, "listType": text,
-		"rows":    map[string]any{"type": "integer", "minimum": 1, "maximum": document.MaxTableRows},
-		"cols":    map[string]any{"type": "integer", "minimum": 1, "maximum": document.MaxTableCols},
-		"assetId": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "alt": text,
-		"pageSetup": pageSetup,
-	}, "type")
+	editCommandTypes := []string{
+		document.CmdInsertText, document.CmdReplaceText, document.CmdFormatRange,
+		document.CmdSetLink, document.CmdRemoveLink, document.CmdSetBlockType, document.CmdSplitBlock,
+		document.CmdMergeWithPrevious, document.CmdToggleList, document.CmdInsertTable, document.CmdRemoveTable,
+		document.CmdInsertImage, document.CmdRemoveImage, document.CmdSetPageSetup,
+	}
+	commandProperties := func(types []string) map[string]any {
+		return map[string]any{
+			"type": map[string]any{"type": "string", "enum": types},
+			"target": target, "text": text, "mark": text, "action": text, "href": text,
+			"blockType": text, "level": map[string]any{"type": "integer"}, "newId": id, "listType": text,
+			"rows":    map[string]any{"type": "integer", "minimum": 1, "maximum": document.MaxTableRows},
+			"cols":    map[string]any{"type": "integer", "minimum": 1, "maximum": document.MaxTableCols},
+			"assetId": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "alt": text,
+			"pageSetup": pageSetup,
+		}
+	}
+	command := toolObject(commandProperties(append([]string{document.CmdRead}, editCommandTypes...)), "type")
+	// propose_suggestion holds a future content edit; document.read is a read
+	// intent that the suggestion REST route rejects, so the proposal tool does
+	// not advertise it (GROVE-212).
+	editCommand := toolObject(commandProperties(editCommandTypes), "type")
 	tool := func(name, description, method, path string, schema map[string]any) map[string]any {
 		return map[string]any{"name": name, "description": description, "method": method, "path": path, "inputSchema": schema}
 	}
@@ -56,6 +64,16 @@ func AgentTools() []map[string]any {
 	key := map[string]any{"type": "string", "minLength": 1, "maxLength": 128,
 		"description": "Include a non-whitespace character. NUL is disallowed. Reuse only for the same request."}
 	baseVersion := map[string]any{"type": "integer", "minimum": 1, "description": "Current entity version; a stale value fails with conflict carrying the current entity."}
+	createComment := toolObject(map[string]any{"documentId": id, "body": body, "anchor": annotationAnchor,
+		"baseRevision":  map[string]any{"type": "integer", "minimum": 0, "description": "Revision the anchor was inspected at; required when an anchor is supplied. Omit for document-level comments."},
+		"idempotencyKey": key}, "documentId", "body", "idempotencyKey")
+	// An anchored create must name the inspected revision so the store rebases
+	// the anchor deterministically instead of binding it to the current head
+	// (GROVE-209). Document-level comments may omit it.
+	createComment["allOf"] = []any{map[string]any{
+		"if":   map[string]any{"properties": map[string]any{"anchor": map[string]any{"type": "object"}}, "required": []string{"anchor"}},
+		"then": map[string]any{"required": []string{"baseRevision"}, "properties": map[string]any{"baseRevision": map[string]any{"minimum": 1}}},
+	}}
 	return []map[string]any{
 		tool("read_document", "Read the current Grove snapshot and revision.", "GET", "/v1/documents/{documentId}",
 			toolObject(map[string]any{"documentId": id}, "documentId")),
@@ -72,9 +90,7 @@ func AgentTools() []map[string]any {
 			toolObject(map[string]any{"documentId": id,
 				"status": map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}}}, "documentId")),
 		tool("create_comment", "Open a comment thread, optionally anchored to a reviewed code-point range.", "POST", "/v1/documents/{documentId}/comments",
-			toolObject(map[string]any{"documentId": id, "body": body, "anchor": annotationAnchor,
-				"baseRevision":  map[string]any{"type": "integer", "minimum": 0, "description": "Revision the anchor was selected from; omission or zero uses the locked head."},
-				"idempotencyKey": key}, "documentId", "body", "idempotencyKey")),
+			createComment),
 		tool("reply_comment", "Append a message to a comment thread.", "POST", "/v1/documents/{documentId}/comments/{threadId}/messages",
 			toolObject(map[string]any{"documentId": id, "threadId": id, "body": body, "idempotencyKey": key},
 				"documentId", "threadId", "body", "idempotencyKey")),
@@ -84,7 +100,7 @@ func AgentTools() []map[string]any {
 			toolObject(map[string]any{"documentId": id,
 				"status": map[string]any{"type": "string", "enum": []string{"open", "accepted", "rejected", "withdrawn", "all"}}}, "documentId")),
 		tool("propose_suggestion", "Hold a content edit for review against its authoring revision.", "POST", "/v1/documents/{documentId}/suggestions",
-			toolObject(map[string]any{"documentId": id, "baseRevision": revision, "command": command, "idempotencyKey": key},
+			toolObject(map[string]any{"documentId": id, "baseRevision": revision, "command": editCommand, "idempotencyKey": key},
 				"documentId", "baseRevision", "command", "idempotencyKey")),
 		tool("accept_suggestion", "Accept a held suggestion through the ordinary command path at the current head.", "POST", "/v1/documents/{documentId}/suggestions/{suggestionId}/accept",
 			toolObject(map[string]any{"documentId": id, "suggestionId": id, "baseVersion": baseVersion}, "documentId", "suggestionId", "baseVersion")),

@@ -15,6 +15,16 @@ import (
 
 var ErrProposalNotPending = errors.New("proposal_not_pending")
 
+// ValidateIdempotencyKey enforces the agent submission retry-key rules: 1 to
+// 128 Unicode characters including a non-whitespace character, valid UTF-8,
+// and no NUL. Agent annotation creates share the same rules (GROVE-208).
+func ValidateIdempotencyKey(key string) error {
+	if strings.TrimSpace(key) == "" || strings.ContainsRune(key, 0) || !utf8.ValidString(key) || utf8.RuneCountInString(key) > 128 {
+		return &document.Error{Code: document.CodeInvalidCommand, Message: "idempotency key must contain 1 to 128 Unicode characters, including a non-whitespace character, and cannot contain NUL"}
+	}
+	return nil
+}
+
 type AgentSubmitResult struct {
 	*SubmitResult
 	RunID string
@@ -38,8 +48,8 @@ func (s *Store) SubmitAgentCommandWithPolicy(docID, principal string, baseRev in
 	if baseRev < 1 {
 		return nil, &document.Error{Code: document.CodeInvalidCommand, Message: "a positive base revision is required"}
 	}
-	if strings.TrimSpace(key) == "" || strings.ContainsRune(key, 0) || !utf8.ValidString(key) || utf8.RuneCountInString(key) > 128 {
-		return nil, &document.Error{Code: document.CodeInvalidCommand, Message: "idempotency key must contain 1 to 128 Unicode characters, including a non-whitespace character, and cannot contain NUL"}
+	if err := ValidateIdempotencyKey(key); err != nil {
+		return nil, err
 	}
 	requestHash, err := agentRequestHash(baseRev, cmd, toolset)
 	if err != nil {

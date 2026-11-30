@@ -48,8 +48,16 @@ suggestions. The wire contract is [COMMENTS_SUGGESTIONS.md](COMMENTS_SUGGESTIONS
 Agent annotation writes follow the agent submission contract. Create, reply,
 and propose carry an `idempotencyKey` and replay the stored outcome on an
 exact retry; a reused key with a different request returns
-`idempotency_mismatch`. An exact replay never needs a rate token. Fresh agent
-annotation mutations share the principal's content-write rate limit
+`idempotency_mismatch`. Agent and service callers must present a valid key —
+1 to 128 Unicode characters including a non-whitespace character, valid UTF-8,
+no NUL — exactly like `apply_command`; a missing or invalid key fails with
+`invalid_command` before any row is written or rate token is charged. Human
+clients keep optional keys. An anchored `create_comment` must also carry the
+positive `baseRevision` the selection was inspected at, so a peer edit between
+inspection and submission rebases the anchor onto the same text instead of
+silently retargeting it; omitting it fails with `invalid_command`. Document-level
+comments may omit the revision. An exact replay never needs a rate token. Fresh
+agent annotation mutations share the principal's content-write rate limit
 (`rate_limited`), bodies are capped at the agent submission size
 (`payload_too_large`), and a proposed or accepted link command must pass the
 document URL allowlist (`unsafe_content`). Decisions carry the entity
@@ -57,12 +65,21 @@ document URL allowlist (`unsafe_content`). Decisions carry the entity
 an accept whose held command no longer rebases stays open and returns the
 current head revision.
 
+A terminal execution conflict on a keyed agent create or propose (a base ahead
+of the head, or an anchor that no longer applies) is persisted and replayed
+under the original key, even after the head advances, so an exact retry returns
+the same `conflict` without a rate token rather than opening a duplicate; a
+changed payload under that key still returns `idempotency_mismatch`, and a fresh
+attempt uses a new key. A transient `rate_limited` is not terminal and stays
+retryable under the same key.
+
 Headless propose→accept produces the same revision, hash, and snapshot as the
 editor path: acceptance runs the held command through the ordinary command
 path at the current head, recording the acceptor while the suggestion keeps
-its author.
+its author. The resulting revision's `source` follows the accepting principal:
+agent and service acceptances record `agent`, human acceptances record `editor`.
 
-Apply pending PostgreSQL migrations through 0010 before deploying the service.
+Apply pending PostgreSQL migrations through 0011 before deploying the service.
 Agent runs and submissions reference the unit using the document ID from the
 HTTP request.
 [Agent submissions migration](../../migrations/0003_agent_submissions.sql) · [Unit migration](../../migrations/0004_units.sql) · [Replica setup](COLLABORATION.md#run-across-service-replicas)
