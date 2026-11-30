@@ -1147,3 +1147,35 @@ test("GROVE-136: the menu caps its height and scrolls in a short viewport", () =
   }
   grid.destroy();
 });
+
+// GROVE-145: a draft that only adds surrounding spaces trims back to the opening name, so
+// confirming it submits nothing and never conflicts with a peer rename. Real name changes
+// still trim and use the peer-conflict path, and untouched spaced/line-break names stay
+// intact (GROVE-137).
+test("GROVE-145: a spaces-only rename draft is a no-op, even against a peer rename", () => {
+  const { grid, cmds, el } = domGrid();
+  const tab = el.querySelector<HTMLElement>('.grove-grid-tab[data-sheet-id="s1"]')!;
+  // Enter with only added surrounding spaces.
+  tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  let input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+  input.value = "  Sheet1  ";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(cmds.length, 0);
+  assert.equal(grid.getSheet().name, "Sheet1");
+  assert.equal(el.querySelector(".grove-grid-tab-rename"), null);
+  // Blur with only added spaces while a peer renames: preserve the peer, no conflict.
+  tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  input = el.querySelector<HTMLInputElement>(".grove-grid-tab-rename")!;
+  input.value = "  Sheet1  ";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const peer = structuredClone(grid.getEnvelope());
+  peer.content.sheets[0].name = "Peer";
+  grid.adoptSnapshot(peer);
+  input.dispatchEvent(new Event("blur", { bubbles: true }));
+  assert.equal(cmds.length, 0);
+  assert.equal(grid.getSheet().name, "Peer");
+  assert.equal(el.querySelector(".grove-grid-tab-rename"), null);
+  assert.equal(el.querySelector(".grove-grid-actionerror"), null);
+  grid.destroy();
+});

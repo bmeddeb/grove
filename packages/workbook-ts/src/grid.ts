@@ -876,7 +876,9 @@ export class GroveGrid {
     // An untouched field (or one reverted to what it displayed at open) submits nothing,
     // so confirming it can never undo a peer's rename (GROVE-129) nor rewrite a stored
     // name whose spaces or line breaks differ from the sanitized/trimmed input (GROVE-137).
-    if (!name || raw === opened || !s) {
+    // A draft that only adds surrounding whitespace trims back to the opening name and is
+    // likewise a no-op, even if a peer renamed the sheet meanwhile (GROVE-145).
+    if (!name || raw === opened || name === initial || !s) {
       this.renaming = null;
       this.render();
       return;
