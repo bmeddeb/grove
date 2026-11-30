@@ -3,8 +3,8 @@
 GROVE-41. Durable comments and suggestions for documents, separate from
 ephemeral presence and from the content revision history. Workbooks are
 deferred; the anchor model leaves room for them. This document is the
-reviewable contract for the slice plan at the end. S2 (Go core, anchor
-transform, corpus) is delivered; the remaining slices follow the plan.
+reviewable contract for the slice plan at the end. All slices (S1–S7) are
+delivered.
 
 ## Model decision
 
@@ -124,7 +124,10 @@ primitives so the two can never drift. `core/annotation` consumes it.
 | Withdraw suggestion | author + `canWrite` |
 
 Agent and service principals use document-scoped tokens with the same role
-checks; agent keys follow the existing submission contract.
+checks; agent keys follow the existing submission contract: keyed creates
+replay without a rate token, fresh mutations share the content-write rate
+limit and payload cap, and suggestion commands pass the link allowlist
+([AGENT_API.md](AGENT_API.md#comments-and-suggestions)).
 
 ## Wire contract (additive only)
 

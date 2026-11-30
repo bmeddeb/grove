@@ -8,8 +8,9 @@ For human token exchange, configure `Service.VerifyHostIdentity` and submit
 the opaque host assertion to `POST /v1/auth/exchange` as `{ "assertion": "…" }`.
 
 `GET /v1/agent/tools` advertises HTTP paths and JSON Schema inputs for reading
-the head, inspecting content, applying a command, and fetching a specific
-revision. `GET /v1/agent/documents/{id}/inspect` takes a `nodeId`, an optional
+the head, inspecting content, applying a command, fetching a specific
+revision, and annotating (comments and suggestions).
+`GET /v1/agent/documents/{id}/inspect` takes a `nodeId`, an optional
 positive `revision`, and optional `from` and `to` offsets supplied together.
 Offsets count Unicode code points and the end is exclusive.
 
@@ -34,7 +35,34 @@ Approval checks the original agent's write access and content policy again.
 Agent run metadata is available through `GET /v1/agent/runs/{id}` to verified
 principals with read access to its document.
 
-Apply pending PostgreSQL migrations through 0004 before deploying the service.
+## Comments and suggestions
+
+The toolset also advertises annotation tools over the document annotation REST
+routes: `list_comments`, `create_comment`, `reply_comment`, `resolve_comment`,
+`list_suggestions`, `propose_suggestion`, `accept_suggestion`, and
+`reject_suggestion`. They use the same document-scoped agent credential and
+the same role checks as the editor surface: commenter+ creates and replies,
+the thread author or an editor resolves, and editor+ proposes and decides
+suggestions. The wire contract is [COMMENTS_SUGGESTIONS.md](COMMENTS_SUGGESTIONS.md).
+
+Agent annotation writes follow the agent submission contract. Create, reply,
+and propose carry an `idempotencyKey` and replay the stored outcome on an
+exact retry; a reused key with a different request returns
+`idempotency_mismatch`. An exact replay never needs a rate token. Fresh agent
+annotation mutations share the principal's content-write rate limit
+(`rate_limited`), bodies are capped at the agent submission size
+(`payload_too_large`), and a proposed or accepted link command must pass the
+document URL allowlist (`unsafe_content`). Decisions carry the entity
+`baseVersion` and fail with `conflict` carrying the current entity when stale;
+an accept whose held command no longer rebases stays open and returns the
+current head revision.
+
+Headless propose→accept produces the same revision, hash, and snapshot as the
+editor path: acceptance runs the held command through the ordinary command
+path at the current head, recording the acceptor while the suggestion keeps
+its author.
+
+Apply pending PostgreSQL migrations through 0010 before deploying the service.
 Agent runs and submissions reference the unit using the document ID from the
 HTTP request.
 [Agent submissions migration](../../migrations/0003_agent_submissions.sql) · [Unit migration](../../migrations/0004_units.sql) · [Replica setup](COLLABORATION.md#run-across-service-replicas)

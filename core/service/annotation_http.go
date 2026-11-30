@@ -46,7 +46,26 @@ func writeAnnotationErr(w http.ResponseWriter, err error, kind string, entity an
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func decodeAnnotationBody(w http.ResponseWriter, r *http.Request, input any) bool {
+// annotationBodyLimit caps agent and service annotation payloads at the agent
+// submission limit (GROVE-155), matching the command endpoint. A scoped
+// credential always belongs to an agent principal after annotationMutationIdentity,
+// so the scope field alone identifies the agent path. Human bodies keep the
+// legacy uncapped decode.
+func annotationBodyLimit(identity auth.Identity) int64 {
+	if identity.AgentDocument != "" {
+		return maxAgentRequestBytes
+	}
+	return 0
+}
+
+func decodeAnnotationBody(w http.ResponseWriter, r *http.Request, input any, limit int64) bool {
+	if limit > 0 {
+		if err := readJSONBody(w, r, input, limit); err != nil {
+			writeErr(w, err)
+			return false
+		}
+		return true
+	}
 	if err := json.NewDecoder(r.Body).Decode(input); err != nil {
 		writeErr(w, &Error{Code: "invalid_command", Message: "bad request body"})
 		return false
@@ -91,7 +110,7 @@ func (s *Service) serveCreateComment(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey string             `json:"idempotencyKey"`
 		BaseRevision   int64              `json:"baseRevision"`
 	}
-	if !decodeAnnotationBody(w, r, &req) {
+	if !decodeAnnotationBody(w, r, &req, annotationBodyLimit(identity)) {
 		return
 	}
 	t, err := s.CreateComment(docID, identity.Principal, req.Anchor, req.Body, req.IdempotencyKey, req.BaseRevision)
@@ -133,7 +152,7 @@ func (s *Service) serveReplyComment(w http.ResponseWriter, r *http.Request) {
 		Body           string `json:"body"`
 		IdempotencyKey string `json:"idempotencyKey"`
 	}
-	if !decodeAnnotationBody(w, r, &req) {
+	if !decodeAnnotationBody(w, r, &req, annotationBodyLimit(identity)) {
 		return
 	}
 	t, err := s.ReplyComment(docID, r.PathValue("threadId"), identity.Principal, req.Body, req.IdempotencyKey)
@@ -157,7 +176,7 @@ func (s *Service) serveEditComment(w http.ResponseWriter, r *http.Request) {
 		Body        string `json:"body"`
 		BaseVersion int64  `json:"baseVersion"`
 	}
-	if !decodeAnnotationBody(w, r, &req) {
+	if !decodeAnnotationBody(w, r, &req, annotationBodyLimit(identity)) {
 		return
 	}
 	t, err := s.EditComment(docID, r.PathValue("threadId"), r.PathValue("msgId"), identity.Principal, req.Body, req.BaseVersion)
@@ -178,7 +197,7 @@ func (s *Service) serveDeleteComment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		BaseVersion int64 `json:"baseVersion"`
 	}
-	if !decodeAnnotationBody(w, r, &req) {
+	if !decodeAnnotationBody(w, r, &req, annotationBodyLimit(identity)) {
 		return
 	}
 	t, err := s.DeleteComment(docID, r.PathValue("threadId"), r.PathValue("msgId"), identity.Principal, req.BaseVersion)
@@ -207,7 +226,7 @@ func (s *Service) serveThreadTransition(w http.ResponseWriter, r *http.Request, 
 	var req struct {
 		BaseVersion int64 `json:"baseVersion"`
 	}
-	if !decodeAnnotationBody(w, r, &req) {
+	if !decodeAnnotationBody(w, r, &req, annotationBodyLimit(identity)) {
 		return
 	}
 	var t *annotation.Thread
@@ -235,7 +254,7 @@ func (s *Service) serveProposeSuggestion(w http.ResponseWriter, r *http.Request)
 		BaseRevision   int64            `json:"baseRevision"`
 		IdempotencyKey string           `json:"idempotencyKey"`
 	}
-	if !decodeAnnotationBody(w, r, &req) {
+	if !decodeAnnotationBody(w, r, &req, annotationBodyLimit(identity)) {
 		return
 	}
 	sg, err := s.ProposeSuggestion(docID, identity.Principal, req.Command, req.BaseRevision, req.IdempotencyKey)
@@ -276,7 +295,7 @@ func (s *Service) serveAcceptSuggestion(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		BaseVersion int64 `json:"baseVersion"`
 	}
-	if !decodeAnnotationBody(w, r, &req) {
+	if !decodeAnnotationBody(w, r, &req, annotationBodyLimit(identity)) {
 		return
 	}
 	sg, res, err := s.AcceptSuggestion(docID, r.PathValue("sid"), identity.Principal, req.BaseVersion)
@@ -320,7 +339,7 @@ func (s *Service) serveSuggestionDecision(w http.ResponseWriter, r *http.Request
 	var req struct {
 		BaseVersion int64 `json:"baseVersion"`
 	}
-	if !decodeAnnotationBody(w, r, &req) {
+	if !decodeAnnotationBody(w, r, &req, annotationBodyLimit(identity)) {
 		return
 	}
 	var sg *annotation.Suggestion

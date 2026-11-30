@@ -575,6 +575,13 @@ func (s *Store) threadWithMessages(db interface {
 // document-level comment. The optional idempotency key replays the stored
 // thread; capability flags are resolved by the service from the actor's roles.
 func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, body, key string, canComment bool, baseRevision int64) (*annotation.Thread, error) {
+	return s.CreateThreadWithPolicy(docID, actor, anchor, body, key, canComment, baseRevision, nil)
+}
+
+// CreateThreadWithPolicy is CreateThread with an optional submission-policy
+// check that runs after keyed replay resolution, so an exact retry never needs
+// a rate token (mirrors SubmitAgentCommandWithPolicy, GROVE-155).
+func (s *Store) CreateThreadWithPolicy(docID, actor string, anchor *annotation.Anchor, body, key string, canComment bool, baseRevision int64, check func() error) (*annotation.Thread, error) {
 	if !canComment {
 		return nil, annotationDenied("commenting requires the commenter role")
 	}
@@ -621,6 +628,11 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 			return t, nil
 		}
 		return s.threadWithMessages(tx, docID, id)
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	orphaned := false
 	if anchor != nil {
@@ -690,6 +702,12 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 
 // Reply appends a message to a thread and returns the full thread.
 func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool) (*annotation.Thread, error) {
+	return s.ReplyWithPolicy(docID, threadID, actor, body, key, canComment, nil)
+}
+
+// ReplyWithPolicy is Reply with an optional submission-policy check that runs
+// after keyed replay resolution (GROVE-155).
+func (s *Store) ReplyWithPolicy(docID, threadID, actor, body, key string, canComment bool, check func() error) (*annotation.Thread, error) {
 	if !canComment {
 		return nil, annotationDenied("replying requires the commenter role")
 	}
@@ -725,6 +743,11 @@ func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool)
 			return s.reconstructReplySnapshot(tx, docID, threadID, id)
 		}
 		return s.threadWithMessages(tx, docID, threadID)
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	sequence, err := advanceMessageSequence(tx, threadID)
 	if err != nil {
@@ -973,6 +996,12 @@ func (s *Store) conflictThread(tx *storeTx, docID, threadID string, cause error)
 // revision. The command is validated against that revision; acceptance later
 // rebases it through the ordinary command path at the current head.
 func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, baseRevision int64, key string, canWrite bool) (*annotation.Suggestion, error) {
+	return s.ProposeSuggestionWithPolicy(docID, actor, cmd, baseRevision, key, canWrite, nil)
+}
+
+// ProposeSuggestionWithPolicy is ProposeSuggestion with an optional
+// submission-policy check that runs after keyed replay resolution (GROVE-155).
+func (s *Store) ProposeSuggestionWithPolicy(docID, actor string, cmd document.Command, baseRevision int64, key string, canWrite bool, check func() error) (*annotation.Suggestion, error) {
 	if !canWrite {
 		return nil, annotationDenied("proposing a suggestion requires write access")
 	}
@@ -1014,6 +1043,11 @@ func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, bas
 			return &sg, nil
 		}
 		return s.getSuggestionTx(tx, docID, id)
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	if baseRevision > locked.revision {
 		return nil, annotationConflict("base revision is ahead of the current head")

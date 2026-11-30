@@ -34,6 +34,23 @@ func (s *Service) annotationAccess(docID, principal string) (string, error) {
 	return role, nil
 }
 
+// annotationAgentPolicy resolves the agent submission policy for an annotation
+// mutation (GROVE-155). Agent and service principals share the content-write
+// safety policy and rate limit; human bearers keep their role-only checks and
+// get a nil check. For keyed creates the check runs inside the store after
+// replay resolution, so an exact retry never needs a rate token — exactly like
+// agent command submissions.
+func (s *Service) annotationAgentPolicy(principal string, cmd document.Command) (func() error, error) {
+	kind, err := s.Store.PrincipalKind(principal)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	if !isAgent(kind) {
+		return nil, nil
+	}
+	return func() error { return s.checkAgentWrite(principal, cmd) }, nil
+}
+
 // ---- comment threads ----
 
 // CreateComment opens a thread (nil anchor is document-level). The optional key
@@ -43,7 +60,11 @@ func (s *Service) CreateComment(docID, principal string, anchor *annotation.Anch
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.Store.CreateThread(docID, principal, anchor, body, key, canComment(role), baseRevision)
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, err
+	}
+	t, err := s.Store.CreateThreadWithPolicy(docID, principal, anchor, body, key, canComment(role), baseRevision, check)
 	if err != nil {
 		return nil, wrap(err)
 	}
@@ -65,7 +86,11 @@ func (s *Service) ReplyComment(docID, threadID, principal, body, key string) (*a
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.Store.Reply(docID, threadID, principal, body, key, canComment(role))
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, err
+	}
+	t, err := s.Store.ReplyWithPolicy(docID, threadID, principal, body, key, canComment(role), check)
 	if err != nil {
 		return t, wrap(err)
 	}
@@ -80,6 +105,16 @@ func (s *Service) EditComment(docID, threadID, messageID, principal, body string
 	if err != nil {
 		return nil, err
 	}
+	// CAS mutations have no keyed replay, so the agent policy runs up front.
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
+	}
 	t, err := s.Store.EditMessage(docID, threadID, messageID, principal, body, baseVersion, canComment(role))
 	if err != nil {
 		return t, wrap(err)
@@ -92,6 +127,15 @@ func (s *Service) DeleteComment(docID, threadID, messageID, principal string, ba
 	role, err := s.annotationAccess(docID, principal)
 	if err != nil {
 		return nil, err
+	}
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	t, err := s.Store.DeleteMessage(docID, threadID, messageID, principal, baseVersion, canComment(role))
 	if err != nil {
@@ -106,6 +150,15 @@ func (s *Service) ResolveComment(docID, threadID, principal string, baseVersion 
 	if err != nil {
 		return nil, err
 	}
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
+	}
 	t, err := s.Store.ResolveThread(docID, threadID, principal, baseVersion, canWrite(role))
 	if err != nil {
 		return t, wrap(err)
@@ -118,6 +171,15 @@ func (s *Service) ReopenComment(docID, threadID, principal string, baseVersion i
 	role, err := s.annotationAccess(docID, principal)
 	if err != nil {
 		return nil, err
+	}
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	t, err := s.Store.ReopenThread(docID, threadID, principal, baseVersion, canWrite(role))
 	if err != nil {
@@ -135,7 +197,13 @@ func (s *Service) ProposeSuggestion(docID, principal string, cmd document.Comman
 	if err != nil {
 		return nil, err
 	}
-	sg, err := s.Store.ProposeSuggestion(docID, principal, cmd, baseRevision, key, canWrite(role))
+	// A suggestion is a future content edit, so an agent proposer passes the
+	// same command safety policy (link allowlist) and rate limit as agent apply.
+	check, err := s.annotationAgentPolicy(principal, cmd)
+	if err != nil {
+		return nil, err
+	}
+	sg, err := s.Store.ProposeSuggestionWithPolicy(docID, principal, cmd, baseRevision, key, canWrite(role), check)
 	if err != nil {
 		return nil, wrap(err)
 	}
@@ -161,6 +229,22 @@ func (s *Service) AcceptSuggestion(docID, id, principal string, baseVersion int6
 	if err != nil {
 		return nil, nil, err
 	}
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, nil, err
+	}
+	if check != nil {
+		// Policy follows the executing principal: re-check the held command's
+		// safety (mirrors ReviewProposal) and consume a rate token before the
+		// CAS. Acceptance has no keyed replay, so the check runs up front.
+		held, err := s.Store.GetSuggestion(docID, id)
+		if err != nil {
+			return nil, nil, wrap(err)
+		}
+		if err := s.checkAgentWrite(principal, held.Command); err != nil {
+			return nil, nil, err
+		}
+	}
 	sg, res, err := s.Store.AcceptSuggestion(docID, id, principal, baseVersion, canWrite(role))
 	if err != nil {
 		return sg, nil, wrap(err)
@@ -174,6 +258,15 @@ func (s *Service) RejectSuggestion(docID, id, principal string, baseVersion int6
 	if err != nil {
 		return nil, err
 	}
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
+	}
 	sg, err := s.Store.RejectSuggestion(docID, id, principal, baseVersion, canWrite(role))
 	if err != nil {
 		return sg, wrap(err)
@@ -186,6 +279,15 @@ func (s *Service) WithdrawSuggestion(docID, id, principal string, baseVersion in
 	role, err := s.annotationAccess(docID, principal)
 	if err != nil {
 		return nil, err
+	}
+	check, err := s.annotationAgentPolicy(principal, document.Command{})
+	if err != nil {
+		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	sg, err := s.Store.WithdrawSuggestion(docID, id, principal, baseVersion, canWrite(role))
 	if err != nil {

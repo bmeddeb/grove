@@ -45,6 +45,17 @@ func AgentTools() []map[string]any {
 	tool := func(name, description, method, path string, schema map[string]any) map[string]any {
 		return map[string]any{"name": name, "description": description, "method": method, "path": path, "inputSchema": schema}
 	}
+	// Annotation tools (GROVE-41 S7) ride the document annotation REST routes
+	// with a document-scoped agent credential. Creates require a stable retry
+	// key, exactly like apply_command; decisions carry the entity's baseVersion.
+	annotationAnchor := toolObject(map[string]any{"nodeId": id, "from": pos, "to": pos}, "nodeId", "from", "to")
+	annotationAnchor["type"] = []string{"object", "null"}
+	annotationAnchor["description"] = "Code-point range within one block, or null for a document-level comment."
+	body := map[string]any{"type": "string", "minLength": 1, "maxLength": 10000,
+		"description": "Plain text, 1 to 10000 Unicode code points after normalization."}
+	key := map[string]any{"type": "string", "minLength": 1, "maxLength": 128,
+		"description": "Include a non-whitespace character. NUL is disallowed. Reuse only for the same request."}
+	baseVersion := map[string]any{"type": "integer", "minimum": 1, "description": "Current entity version; a stale value fails with conflict carrying the current entity."}
 	return []map[string]any{
 		tool("read_document", "Read the current Grove snapshot and revision.", "GET", "/v1/documents/{documentId}",
 			toolObject(map[string]any{"documentId": id}, "documentId")),
@@ -57,6 +68,28 @@ func AgentTools() []map[string]any {
 				"documentId", "baseRevision", "idempotencyKey", "command")),
 		tool("get_version", "Retrieve a specific immutable document revision.", "GET", "/v1/agent/documents/{documentId}/versions/{revision}",
 			toolObject(map[string]any{"documentId": id, "revision": revision}, "documentId", "revision")),
+		tool("list_comments", "List comment threads with their messages.", "GET", "/v1/documents/{documentId}/comments",
+			toolObject(map[string]any{"documentId": id,
+				"status": map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}}}, "documentId")),
+		tool("create_comment", "Open a comment thread, optionally anchored to a reviewed code-point range.", "POST", "/v1/documents/{documentId}/comments",
+			toolObject(map[string]any{"documentId": id, "body": body, "anchor": annotationAnchor,
+				"baseRevision":  map[string]any{"type": "integer", "minimum": 0, "description": "Revision the anchor was selected from; omission or zero uses the locked head."},
+				"idempotencyKey": key}, "documentId", "body", "idempotencyKey")),
+		tool("reply_comment", "Append a message to a comment thread.", "POST", "/v1/documents/{documentId}/comments/{threadId}/messages",
+			toolObject(map[string]any{"documentId": id, "threadId": id, "body": body, "idempotencyKey": key},
+				"documentId", "threadId", "body", "idempotencyKey")),
+		tool("resolve_comment", "Resolve a comment thread at its current version.", "POST", "/v1/documents/{documentId}/comments/{threadId}/resolve",
+			toolObject(map[string]any{"documentId": id, "threadId": id, "baseVersion": baseVersion}, "documentId", "threadId", "baseVersion")),
+		tool("list_suggestions", "List held suggestions and their decisions.", "GET", "/v1/documents/{documentId}/suggestions",
+			toolObject(map[string]any{"documentId": id,
+				"status": map[string]any{"type": "string", "enum": []string{"open", "accepted", "rejected", "withdrawn", "all"}}}, "documentId")),
+		tool("propose_suggestion", "Hold a content edit for review against its authoring revision.", "POST", "/v1/documents/{documentId}/suggestions",
+			toolObject(map[string]any{"documentId": id, "baseRevision": revision, "command": command, "idempotencyKey": key},
+				"documentId", "baseRevision", "command", "idempotencyKey")),
+		tool("accept_suggestion", "Accept a held suggestion through the ordinary command path at the current head.", "POST", "/v1/documents/{documentId}/suggestions/{suggestionId}/accept",
+			toolObject(map[string]any{"documentId": id, "suggestionId": id, "baseVersion": baseVersion}, "documentId", "suggestionId", "baseVersion")),
+		tool("reject_suggestion", "Reject a held suggestion without applying it.", "POST", "/v1/documents/{documentId}/suggestions/{suggestionId}/reject",
+			toolObject(map[string]any{"documentId": id, "suggestionId": id, "baseVersion": baseVersion}, "documentId", "suggestionId", "baseVersion")),
 	}
 }
 

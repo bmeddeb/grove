@@ -246,7 +246,7 @@ func TestProposalReviewRequiresExplicitHumanDecision(t *testing.T) {
 func TestAgentToolsInspectAndReadSpecificRevision(t *testing.T) {
 	f := setupAgent(t)
 	status, out := callJSON(t, f.handler, "GET", "/v1/agent/tools", "", nil)
-	if status != 200 || len(out["tools"].([]any)) != 4 {
+	if status != 200 || len(out["tools"].([]any)) != 12 {
 		t.Fatalf("tools: %d %v", status, out)
 	}
 	var apply map[string]any
