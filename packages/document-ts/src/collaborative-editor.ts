@@ -6,7 +6,7 @@ import { mountCommentPanel } from "./comment-panel.js";
 import { mountSuggestionReview } from "./suggestion-review.js";
 import type { AnnotationClient } from "./annotation-client.js";
 import { fromPM } from "./convert.js";
-import { apply, canonicalJSON, normalize, type Command, type Envelope, type Target } from "./document.js";
+import { apply, canonicalJSON, normalize, type Command, type Envelope, type GNode, type Target } from "./document.js";
 import { createGroveEditor, type GroveEditor, type ImageAssetResolver } from "./editor.js";
 import { mountDocumentRevisionHistory, type DocumentRevisionHistoryClient } from "./revision-history.js";
 
@@ -45,6 +45,47 @@ function selectedRange(selection: Selection): Target | null {
   const to = point(selection.$to);
   if (!from || !to || from.nodeId !== to.nodeId) return null;
   return { nodeId: from.nodeId, from: from.offset, to: to.offset };
+}
+
+function blockText(env: Envelope, nodeId: string): string | null {
+  let found: string | null = null;
+  const walk = (nodes: GNode[] | undefined): void => {
+    for (const node of nodes ?? []) {
+      if (found !== null) return;
+      if (node.attrs?.id === nodeId) {
+        found = (node.content ?? []).filter((child) => child.type === "text").map((child) => child.text ?? "").join("");
+        return;
+      }
+      walk(node.content);
+    }
+  };
+  walk(env.content.content);
+  return found;
+}
+
+// GROVE-203: a snapshot reset must carry the selection through the text change,
+// not re-anchor it at stale offsets. Grove edits replace one contiguous range
+// per block, so the common prefix/suffix of the block text identifies that
+// range exactly: offsets before it stay, offsets after it shift, and offsets
+// inside it clamp to the surviving boundaries. An insertion at the selection
+// edge shifts the selection past the insertion, keeping the reviewed text.
+export function mapSelectionTarget(oldEnv: Envelope, newEnv: Envelope, target: Target): Target | null {
+  const oldText = blockText(oldEnv, target.nodeId);
+  const newText = blockText(newEnv, target.nodeId);
+  if (oldText === null || newText === null) return null;
+  if (oldText === newText) return target;
+  const o = Array.from(oldText);
+  const n = Array.from(newText);
+  let prefix = 0;
+  while (prefix < o.length && prefix < n.length && o[prefix] === n[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < o.length - prefix && suffix < n.length - prefix && o[o.length - 1 - suffix] === n[n.length - 1 - suffix]) suffix++;
+  const oldEnd = o.length - suffix;
+  const newEnd = n.length - suffix;
+  const delta = n.length - o.length;
+  const map = (offset: number): number =>
+    offset >= oldEnd ? offset + delta : offset <= prefix ? offset : Math.min(Math.max(offset, prefix), newEnd);
+  return { nodeId: target.nodeId, from: map(target.from), to: map(target.to) };
 }
 
 function newBlockID(): string {
@@ -198,9 +239,11 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
       const selection = editor.state.selection;
       const selectedImage = selection instanceof NodeSelection && selection.node.type.name === "image"
         ? selection.node.attrs.id : null;
+      const previousEnv = editor.getEnvelope();
+      const target = selectedRange(selection);
       editor.reset(optimistic);
       if (selectedImage) restoreImageSelection(editor, selectedImage);
-      else restoreSelection(editor, selectedRange(selection));
+      else restoreSelection(editor, target && mapSelectionTarget(previousEnv, optimistic, target));
     }
     applied = optimistic;
     if (opts.resolveImage && previousConfirmed && nextConfirmed && previousConfirmed !== nextConfirmed) {

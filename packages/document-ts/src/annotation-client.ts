@@ -101,7 +101,7 @@ export interface AcceptSuggestionResult {
 
 export interface AnnotationClient {
   listComments(status?: "open" | "resolved" | "all" | string): Promise<CommentThread[]>;
-  createThread(input: { anchor?: Anchor | null; body: string; idempotencyKey?: string }): Promise<CommentThread>;
+  createThread(input: { anchor?: Anchor | null; body: string; idempotencyKey?: string; baseRevision?: number }): Promise<CommentThread>;
   reply(threadId: string, input: { body: string; idempotencyKey?: string }): Promise<CommentThread>;
   editMessage(threadId: string, messageId: string, input: { body: string; baseVersion: number }): Promise<CommentThread>;
   deleteMessage(threadId: string, messageId: string, baseVersion: number): Promise<CommentThread>;
@@ -265,11 +265,12 @@ class Client implements AnnotationClient {
     return readList(json, "threads", readThread);
   }
 
-  async createThread(input: { anchor?: Anchor | null; body: string; idempotencyKey?: string }): Promise<CommentThread> {
+  async createThread(input: { anchor?: Anchor | null; body: string; idempotencyKey?: string; baseRevision?: number }): Promise<CommentThread> {
     const json = await this.#request("POST", "/comments", {
       anchor: input.anchor ?? null,
       body: input.body,
       ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+      ...(input.baseRevision ? { baseRevision: input.baseRevision } : {}),
     });
     return requireEntity(json, readThread, "comment thread");
   }

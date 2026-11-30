@@ -702,7 +702,7 @@ func TestAnnotationAnchorOutboxStoresOnlyChangedReferences(t *testing.T) {
 	svc := New(st)
 	svc.Tokens = tokens
 	body := strings.Repeat("x", 4096)
-	thread, err := svc.CreateComment(docID, owner, &annotation.Anchor{NodeID: "p1", From: 0, To: 3}, body, "ck")
+	thread, err := svc.CreateComment(docID, owner, &annotation.Anchor{NodeID: "p1", From: 0, To: 3}, body, "ck", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

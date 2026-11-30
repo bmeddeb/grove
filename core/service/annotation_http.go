@@ -89,11 +89,12 @@ func (s *Service) serveCreateComment(w http.ResponseWriter, r *http.Request) {
 		Anchor         *annotation.Anchor `json:"anchor"`
 		Body           string             `json:"body"`
 		IdempotencyKey string             `json:"idempotencyKey"`
+		BaseRevision   int64              `json:"baseRevision"`
 	}
 	if !decodeAnnotationBody(w, r, &req) {
 		return
 	}
-	t, err := s.CreateComment(docID, identity.Principal, req.Anchor, req.Body, req.IdempotencyKey)
+	t, err := s.CreateComment(docID, identity.Principal, req.Anchor, req.Body, req.IdempotencyKey, req.BaseRevision)
 	if err != nil {
 		writeAnnotationErr(w, err, "thread", t)
 		return

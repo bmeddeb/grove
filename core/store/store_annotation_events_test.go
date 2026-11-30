@@ -25,7 +25,7 @@ func TestAnnotationOutboxFailureRollsBackMutation(t *testing.T) {
 	}
 	anchor := &annotation.Anchor{NodeID: "p", From: 0, To: 3}
 	block("created")
-	if _, err := s.CreateThread(docID, actor, anchor, "note", "key", true); err == nil {
+	if _, err := s.CreateThread(docID, actor, anchor, "note", "key", true, 0); err == nil {
 		t.Fatal("successful create despite outbox failure")
 	}
 	if threads, err := s.ListThreads(docID, "all"); err != nil || len(threads) != 0 {
@@ -35,7 +35,7 @@ func TestAnnotationOutboxFailureRollsBackMutation(t *testing.T) {
 		t.Fatalf("failed create left events: %+v, %v", rows, err)
 	}
 	unblock()
-	thread, err := s.CreateThread(docID, actor, anchor, "note", "key", true)
+	thread, err := s.CreateThread(docID, actor, anchor, "note", "key", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestAnnotationOutboxFailureRollsBackMutation(t *testing.T) {
 
 func TestAnnotationOutboxRetriesAfterOriginalEventsExpire(t *testing.T) {
 	s, _, actor, docID := annotationFixture(t, sqliteOpen(t), "abcdef")
-	thread, err := s.CreateThread(docID, actor, nil, "original", "create", true)
+	thread, err := s.CreateThread(docID, actor, nil, "original", "create", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestAnnotationOutboxRetriesAfterOriginalEventsExpire(t *testing.T) {
 	if _, err := s.RejectSuggestion(docID, proposal.ID, actor, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if replay, err := s.CreateThread(docID, actor, nil, "original", "create", true); err != nil ||
+	if replay, err := s.CreateThread(docID, actor, nil, "original", "create", true, 0); err != nil ||
 		replay.ID != thread.ID || len(replay.Messages) != 1 || replay.Messages[0].Body != "original" {
 		t.Fatalf("create replay: %+v, %v", replay, err)
 	}
@@ -111,7 +111,7 @@ func TestAnnotationOutboxRetriesAfterOriginalEventsExpire(t *testing.T) {
 func TestAnnotationOutboxUpgradeRedactsLegacyFrames(t *testing.T) {
 	open := sqliteOpen(t)
 	s, _, actor, docID := annotationFixture(t, open, "abcdef")
-	thread, err := s.CreateThread(docID, actor, nil, "old body", "", true)
+	thread, err := s.CreateThread(docID, actor, nil, "old body", "", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestAnnotationOutboxPostgresSerializesSameDocumentCommits(t *testing.T) {
 
 	finished := make(chan error, 1)
 	go func() {
-		_, err := other.CreateThread(docID, actor, nil, "second", "", true)
+		_, err := other.CreateThread(docID, actor, nil, "second", "", true, 0)
 		finished <- err
 	}()
 	t.Cleanup(func() {

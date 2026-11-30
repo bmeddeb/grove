@@ -84,7 +84,7 @@ func TestAnnotationPollRechecksRevokedAccessAtDelivery(t *testing.T) {
 	if _, err := writer.ListComments(f.docID, f.viewer, "all"); err == nil {
 		t.Fatal("viewer still has document access")
 	}
-	if _, err := writer.CreateComment(f.docID, f.owner, nil, "new comment", ""); err != nil {
+	if _, err := writer.CreateComment(f.docID, f.owner, nil, "new comment", "", 0); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -111,7 +111,7 @@ func TestAnnotationPollWithholdsQueuedReplyBodyAfterDeletion(t *testing.T) {
 	}
 
 	writer := New(f.stores[0])
-	thread, err := writer.CreateComment(f.docID, f.owner, nil, "root", "thread")
+	thread, err := writer.CreateComment(f.docID, f.owner, nil, "root", "thread", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestAnnotationPollWithholdsQueuedReplyBodyAfterDeletion(t *testing.T) {
 func TestAnnotationPollWaitsForAnchorContent(t *testing.T) {
 	f := setupSync(t)
 	writer := New(f.stores[0])
-	comment, err := writer.CreateComment(f.docID, f.owner, &annotation.Anchor{NodeID: "p1", From: 0, To: 3}, "anchor", "")
+	comment, err := writer.CreateComment(f.docID, f.owner, &annotation.Anchor{NodeID: "p1", From: 0, To: 3}, "anchor", "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

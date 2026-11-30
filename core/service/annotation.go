@@ -38,12 +38,12 @@ func (s *Service) annotationAccess(docID, principal string) (string, error) {
 
 // CreateComment opens a thread (nil anchor is document-level). The optional key
 // replays the stored outcome. Commenting requires the commenter role.
-func (s *Service) CreateComment(docID, principal string, anchor *annotation.Anchor, body, key string) (*annotation.Thread, error) {
+func (s *Service) CreateComment(docID, principal string, anchor *annotation.Anchor, body, key string, baseRevision int64) (*annotation.Thread, error) {
 	role, err := s.annotationAccess(docID, principal)
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.Store.CreateThread(docID, principal, anchor, body, key, canComment(role))
+	t, err := s.Store.CreateThread(docID, principal, anchor, body, key, canComment(role), baseRevision)
 	if err != nil {
 		return nil, wrap(err)
 	}

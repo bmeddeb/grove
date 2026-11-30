@@ -573,7 +573,7 @@ func (s *Store) threadWithMessages(db interface {
 // CreateThread persists a thread with its first message. A nil anchor is a
 // document-level comment. The optional idempotency key replays the stored
 // thread; capability flags are resolved by the service from the actor's roles.
-func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, body, key string, canComment bool) (*annotation.Thread, error) {
+func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, body, key string, canComment bool, baseRevision int64) (*annotation.Thread, error) {
 	if !canComment {
 		return nil, annotationDenied("commenting requires the commenter role")
 	}
@@ -588,6 +588,12 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 		return nil, err
 	}
 	fp := annotationFingerprint("thread", actor, string(marshalAnchorString(anchor)), normalized)
+	if baseRevision > 0 {
+		// Bind the key to the reviewed revision too: the same anchor submitted
+		// against a different revision is a different request (mirrors GROVE-174).
+		// Zero keeps the legacy fingerprint so existing keyed replay still matches.
+		fp = annotationFingerprint("thread", actor, strconv.FormatInt(baseRevision, 10), string(marshalAnchorString(anchor)), normalized)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -612,20 +618,41 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 		}
 		return s.threadWithMessages(tx, docID, id)
 	}
+	orphaned := false
 	if anchor != nil {
-		_, base, err := loadRevision(tx, docID, locked.revision)
+		// GROVE-203: an anchored create binds to the revision the selection was
+		// made against. Zero keeps the legacy head-bound behavior. The anchor is
+		// validated at that revision and brought forward to the locked head, so a
+		// concurrent peer edit retargets it onto the same text instead of silently
+		// shifting it (mirrors ProposeSuggestion, GROVE-172).
+		baseRev := baseRevision
+		if baseRev == 0 {
+			baseRev = locked.revision
+		}
+		if baseRev > locked.revision {
+			return nil, annotationConflict("base revision is ahead of the current head")
+		}
+		_, base, err := loadRevision(tx, docID, baseRev)
 		if err != nil {
 			return nil, err
 		}
 		if err := annotation.ValidateAnchor(anchor, base); err != nil {
 			return nil, err
 		}
+		next, orph, err := bringAnchorForward(tx, docID, baseRev, locked.revision, base, anchor)
+		if err != nil {
+			if errors.Is(err, collaboration.ErrConflict) {
+				return nil, annotationConflict("comment anchor no longer applies at the current head")
+			}
+			return nil, err
+		}
+		anchor, orphaned = next, orph
 	}
 	now := time.Now()
 	threadID, messageID := s.nextID(), s.nextID()
 	if _, err := tx.Exec(`INSERT INTO comment_thread (id,document_id,tenant_id,anchor,orphaned,resolved,created_by,created_at,version,idempotency_key,request_hash)
-		VALUES (?,?,?,?,0,0,?,?,1,?,?)`,
-		threadID, docID, locked.tenantID, marshalAnchor(anchor), actor, now, nullableKey(key), fp); err != nil {
+		VALUES (?,?,?,?,?,0,?,?,1,?,?)`,
+		threadID, docID, locked.tenantID, marshalAnchor(anchor), b2i(orphaned), actor, now, nullableKey(key), fp); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO comment_message (id,thread_id,document_id,tenant_id,author_id,created_at,body,deleted,version)

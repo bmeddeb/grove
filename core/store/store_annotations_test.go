@@ -75,12 +75,12 @@ func testAnnotationThreadLifecycle(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "hello world")
 
 	// Permission gate: commenting requires the commenter capability.
-	if _, err := s.CreateThread(docID, actor, nil, "hi", "", false); !isCode(err, annotation.CodePermissionDenied) {
+	if _, err := s.CreateThread(docID, actor, nil, "hi", "", false, 0); !isCode(err, annotation.CodePermissionDenied) {
 		t.Fatalf("create without canComment: %v", err)
 	}
 
 	anchor := &annotation.Anchor{NodeID: "p", From: 0, To: 5}
-	thread, err := s.CreateThread(docID, actor, anchor, "hi", "k1", true)
+	thread, err := s.CreateThread(docID, actor, anchor, "hi", "k1", true, 0)
 	if err != nil || thread.Version != 1 || len(thread.Messages) != 1 || thread.Orphaned {
 		t.Fatalf("create: %+v, %v", thread, err)
 	}
@@ -90,11 +90,11 @@ func testAnnotationThreadLifecycle(t *testing.T, open func() (*Store, error)) {
 
 	// Keyed replay returns the same thread; a different request under the same
 	// key is an idempotency mismatch.
-	replayed, err := s.CreateThread(docID, actor, anchor, "hi", "k1", true)
+	replayed, err := s.CreateThread(docID, actor, anchor, "hi", "k1", true, 0)
 	if err != nil || replayed.ID != thread.ID {
 		t.Fatalf("keyed replay: %+v, %v", replayed, err)
 	}
-	if _, err := s.CreateThread(docID, actor, anchor, "different", "k1", true); !errors.Is(err, ErrIdempotencyMismatch) {
+	if _, err := s.CreateThread(docID, actor, anchor, "different", "k1", true, 0); !errors.Is(err, ErrIdempotencyMismatch) {
 		t.Fatalf("idempotency mismatch: %v", err)
 	}
 
@@ -184,7 +184,7 @@ func testAnnotationTibetanHistoricalSnapshotCommits(t *testing.T, open func() (*
 		t.Fatalf("historical head text = %q, want a single U+0F43", string(got))
 	}
 	a := annotation.Anchor{NodeID: "p", From: 0, To: 1}
-	thread, err := s.CreateThread(docID, actor, &a, "note", "", true)
+	thread, err := s.CreateThread(docID, actor, &a, "note", "", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func testAnnotationEagerAnchorTransform(t *testing.T, open func() (*Store, error
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, actor, docID := annotationFixture(t, open, tc.text)
 			a := tc.anchor
-			thread, err := s.CreateThread(docID, actor, &a, "note", "", true)
+			thread, err := s.CreateThread(docID, actor, &a, "note", "", true, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -312,7 +312,7 @@ func testAnnotationEagerAnchorTransform(t *testing.T, open func() (*Store, error
 			t.Fatal(err)
 		}
 		anchor := annotation.Anchor{NodeID: "p", From: 0, To: 2}
-		thread, err := s.CreateThread(doc.ID, actor, &anchor, "note", "", true)
+		thread, err := s.CreateThread(doc.ID, actor, &anchor, "note", "", true, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -359,7 +359,7 @@ func testAnnotationEagerAnchorTransform(t *testing.T, open func() (*Store, error
 			t.Fatal(err)
 		}
 		anchor := annotation.Anchor{NodeID: "p", From: 31, To: 32}
-		thread, err := s.CreateThread(doc.ID, actor, &anchor, "trailing Z", "", true)
+		thread, err := s.CreateThread(doc.ID, actor, &anchor, "trailing Z", "", true, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -398,7 +398,7 @@ func testAnnotationEagerAnchorTransform(t *testing.T, open func() (*Store, error
 	t.Run("collaborative accept transforms anchors", func(t *testing.T) {
 		s, _, actor, docID := annotationFixture(t, open, "abcd")
 		anchor := annotation.Anchor{NodeID: "p", From: 0, To: 2}
-		thread, err := s.CreateThread(docID, actor, &anchor, "note", "", true)
+		thread, err := s.CreateThread(docID, actor, &anchor, "note", "", true, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -650,7 +650,7 @@ func testAgentWriteTransformsAnchors(t *testing.T, open func() (*Store, error)) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true)
+	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +706,7 @@ func testApprovedProposalTransformsAnchors(t *testing.T, open func() (*Store, er
 	if err != nil {
 		t.Fatal(err)
 	}
-	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true)
+	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +759,7 @@ func testRestoreTransformsAnchors(t *testing.T, open func() (*Store, error)) {
 	if _, err := s.SubmitCommand(docID, actor, 1, "grow", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 1, To: 1}, Text: "bcd"}); err != nil {
 		t.Fatal(err)
 	}
-	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true)
+	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -786,7 +786,7 @@ func testRestoreTransformsAnchors(t *testing.T, open func() (*Store, error)) {
 
 	// Keep: restoring identical head content leaves a live anchor untouched.
 	s2, _, actor2, doc2 := annotationFixture(t, open, "abcd")
-	thread2, err := s2.CreateThread(doc2, actor2, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true)
+	thread2, err := s2.CreateThread(doc2, actor2, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,15 +829,15 @@ func testRestoreKeepsPrefixAnchors(t *testing.T, open func() (*Store, error)) {
 	if _, err := s.SubmitCommand(docID, actor, 1, "grow", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 4, To: 4}, Text: "ef"}); err != nil {
 		t.Fatal(err)
 	}
-	prefix, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 1, To: 3}, "prefix", "pk", true)
+	prefix, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 1, To: 3}, "prefix", "pk", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	suffix, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 4, To: 6}, "suffix", "sk", true)
+	suffix, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 4, To: 6}, "suffix", "sk", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	overlap, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 3, To: 5}, "overlap", "ok", true)
+	overlap, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 3, To: 5}, "overlap", "ok", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,7 +937,7 @@ func TestReplayWithholdsDeletedBodiesPostgres(t *testing.T) {
 // snapshot (GROVE-176).
 func testReplayWithholdsDeletedBodies(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "text")
-	created, err := s.CreateThread(docID, actor, nil, "root body", "ck", true)
+	created, err := s.CreateThread(docID, actor, nil, "root body", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -951,7 +951,7 @@ func testReplayWithholdsDeletedBodies(t *testing.T, open func() (*Store, error))
 		t.Fatal(err)
 	}
 	// Create replay: the saved root snapshot must show the current tombstone.
-	gotCreate, err := s.CreateThread(docID, actor, nil, "root body", "ck", true)
+	gotCreate, err := s.CreateThread(docID, actor, nil, "root body", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -993,7 +993,7 @@ func TestReplyReplayStorageIsBoundedPostgres(t *testing.T) {
 // reconstructs the historical snapshot (GROVE-181).
 func testReplyReplayStorageIsBounded(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "text")
-	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true)
+	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1039,7 +1039,7 @@ func TestReplyReplayMembershipIgnoresClockSkewPostgres(t *testing.T) {
 
 func testReplyReplayMembershipIgnoresClockSkew(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "text")
-	thread, err := s.CreateThread(docID, actor, nil, "root", "", true)
+	thread, err := s.CreateThread(docID, actor, nil, "root", "", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1087,7 +1087,7 @@ func TestReplyReplayMixedStorageIsBoundedPostgres(t *testing.T) {
 
 func testReplyReplayMixedStorageIsBounded(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "text")
-	thread, err := s.CreateThread(docID, actor, nil, "root", "", true)
+	thread, err := s.CreateThread(docID, actor, nil, "root", "", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1160,7 +1160,7 @@ func TestCreateThreadReplaysOriginalResponsePostgres(t *testing.T) {
 func testCreateThreadReplaysOriginalResponse(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "hello world")
 	anchor := &annotation.Anchor{NodeID: "p", From: 0, To: 5}
-	created, err := s.CreateThread(docID, actor, anchor, "original", "ck", true)
+	created, err := s.CreateThread(docID, actor, anchor, "original", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1171,7 +1171,7 @@ func testCreateThreadReplaysOriginalResponse(t *testing.T, open func() (*Store, 
 	if _, err := s.Reply(docID, created.ID, actor, "second", "", true); err != nil {
 		t.Fatal(err)
 	}
-	replayed, err := s.CreateThread(docID, actor, anchor, "original", "ck", true)
+	replayed, err := s.CreateThread(docID, actor, anchor, "original", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1179,7 +1179,7 @@ func testCreateThreadReplaysOriginalResponse(t *testing.T, open func() (*Store, 
 		replayed.Messages[0].Body != "original" || replayed.Messages[0].Version != 1 {
 		t.Fatalf("keyed create must replay original v1 response: %+v", replayed)
 	}
-	if _, err := s.CreateThread(docID, actor, anchor, "different", "ck", true); !errors.Is(err, ErrIdempotencyMismatch) {
+	if _, err := s.CreateThread(docID, actor, anchor, "different", "ck", true, 0); !errors.Is(err, ErrIdempotencyMismatch) {
 		t.Fatalf("mismatched create request: %v", err)
 	}
 }
@@ -1196,7 +1196,7 @@ func TestReplyReplaysOriginalResponsePostgres(t *testing.T) {
 // reply is edited and further replies are appended (GROVE-175).
 func testReplyReplaysOriginalResponse(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "hello world")
-	thread, err := s.CreateThread(docID, actor, nil, "root", "", true)
+	thread, err := s.CreateThread(docID, actor, nil, "root", "", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1237,7 +1237,7 @@ func TestReplyReplaysReplyTimeStatePostgres(t *testing.T) {
 func testReplyReplaysReplyTimeState(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "hello world")
 	anchor := &annotation.Anchor{NodeID: "p", From: 1, To: 3}
-	thread, err := s.CreateThread(docID, actor, anchor, "initial root", "ck", true)
+	thread, err := s.CreateThread(docID, actor, anchor, "initial root", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1303,7 +1303,7 @@ func TestReplyReplaysUnkeyedPredecessorStatePostgres(t *testing.T) {
 // An unkeyed predecessor's message history preserves its reply-time version.
 func testReplyReplaysUnkeyedPredecessorState(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "hello world")
-	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true)
+	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1343,7 +1343,7 @@ func TestReplyReplaysLegacyFullThreadSnapshotPostgres(t *testing.T) {
 // and current tombstones still apply (GROVE-183).
 func testReplyReplaysLegacyFullThreadSnapshot(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "hello world")
-	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true)
+	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1439,7 +1439,7 @@ func TestAnnotationSQLiteUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	thread, err := first.CreateThread(doc.ID, actor, nil, "persisted", "", true)
+	thread, err := first.CreateThread(doc.ID, actor, nil, "persisted", "", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1488,14 +1488,14 @@ func TestAnnotationResponseColumnUpgrade(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = second.Close() })
 	anchor := &annotation.Anchor{NodeID: "p", From: 0, To: 5}
-	created, err := second.CreateThread(doc.ID, actor, anchor, "original", "ck", true)
+	created, err := second.CreateThread(doc.ID, actor, anchor, "original", "ck", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := second.EditMessage(doc.ID, created.ID, created.Messages[0].ID, actor, "edited", 1, true); err != nil {
 		t.Fatal(err)
 	}
-	replayed, err := second.CreateThread(doc.ID, actor, anchor, "original", "ck", true)
+	replayed, err := second.CreateThread(doc.ID, actor, anchor, "original", "ck", true, 0)
 	if err != nil || len(replayed.Messages) != 1 || replayed.Messages[0].Body != "original" {
 		t.Fatalf("replay after column upgrade: %+v, %v", replayed, err)
 	}
@@ -1505,7 +1505,7 @@ func TestReplyReplaySequenceUpgrade(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "upgrade-replay.db")
 	open := func() (*Store, error) { return Open(file) }
 	first, _, actor, docID := annotationFixture(t, open, "text")
-	thread, err := first.CreateThread(docID, actor, nil, "root", "", true)
+	thread, err := first.CreateThread(docID, actor, nil, "root", "", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -281,3 +281,54 @@ test("submits page setup and undo as intents and renders a peer's page setup", (
   assert.equal(commands.length, 2);
   assert.equal(element.querySelector(".grove-page-footer")?.textContent, "Peer footer");
 });
+
+test("GROVE-203: a peer insert before the selection carries the selection onto the same text", (t) => {
+  const { mounted, editor, update, element } = stub(undefined, snapshot("hello world"));
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 7, 12)));
+  assert.deepEqual(editor.selectionRangeTarget(), { nodeId: "p", from: 6, to: 11 });
+  const next = snapshot("Lhello world");
+  update({ confirmed: { revision: 2, snapshot: next }, optimistic: next });
+  assert.deepEqual(editor.selectionRangeTarget(), { nodeId: "p", from: 7, to: 12 });
+  assert.equal(editor.state.doc.textBetween(8, 13), "world");
+});
+
+test("GROVE-203: an insertion at the selection edge keeps the reviewed text selected", (t) => {
+  const { mounted, editor, update, element } = stub(undefined, snapshot("hello world"));
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 7, 12)));
+  const next = snapshot("hello Xworld");
+  update({ confirmed: { revision: 2, snapshot: next }, optimistic: next });
+  assert.deepEqual(editor.selectionRangeTarget(), { nodeId: "p", from: 7, to: 12 });
+  assert.equal(editor.state.doc.textBetween(8, 13), "world");
+});
+
+test("GROVE-203: a replacement of the selected range selects the replacement", (t) => {
+  const { mounted, editor, update, element } = stub(undefined, snapshot("hello world"));
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 7, 12)));
+  const next = snapshot("hello EARTH");
+  update({ confirmed: { revision: 2, snapshot: next }, optimistic: next });
+  assert.deepEqual(editor.selectionRangeTarget(), { nodeId: "p", from: 6, to: 11 });
+  assert.equal(editor.state.doc.textBetween(7, 12), "EARTH");
+});
+
+test("GROVE-203: a deletion covering the selection collapses it to the cut point", (t) => {
+  const { mounted, editor, update, element } = stub(undefined, snapshot("hello world"));
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 7, 12)));
+  const next = snapshot("hello ");
+  update({ confirmed: { revision: 2, snapshot: next }, optimistic: next });
+  assert.deepEqual(editor.selectionRangeTarget(), { nodeId: "p", from: 6, to: 6 });
+});
+
+test("GROVE-203: selection mapping counts Unicode code points, not UTF-16 units", (t) => {
+  const { mounted, editor, update, element } = stub();
+  t.after(() => { mounted.destroy(); element.remove(); });
+  // "a🌱bc": select 🌱bc (code-point offsets 1–4, PM positions 2–6).
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2, 6)));
+  assert.deepEqual(editor.selectionRangeTarget(), { nodeId: "p", from: 1, to: 4 });
+  const next = snapshot("Xa🌱bc");
+  update({ confirmed: { revision: 2, snapshot: next }, optimistic: next });
+  assert.deepEqual(editor.selectionRangeTarget(), { nodeId: "p", from: 2, to: 5 });
+});
