@@ -286,6 +286,69 @@
       "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
       "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "text": "XY" }, { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 4, "to": 8 }, "text": "" } ],
       "expect": { "anchor": { "nodeId": "p1", "from": 4, "to": 8 }, "orphaned": true }
+    },
+    {
+      "name": "split preserves a composing sequence across different marks",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "e" }, { "type": "text", "text": "\u0301", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": "zQ" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 3 },
+      "commands": [ { "type": "document.splitBlock", "target": { "nodeId": "p1", "from": 3, "to": 3 }, "newId": "p2" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "merge source preserves a composing sequence across different marks",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p0" }, "content": [ { "type": "text", "text": "e" } ] }, { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u0301", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": "W" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 2 },
+      "commands": [ { "type": "document.mergeWithPrevious", "target": { "nodeId": "p1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p0", "from": 2, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "formatting composes only the pair whose marks become equal",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "e" }, { "type": "text", "text": "\u0301", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": "e" }, { "type": "text", "text": "\u0301", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": "X" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 4, "to": 5 },
+      "commands": [ { "type": "document.formatRange", "target": { "nodeId": "p1", "from": 1, "to": 2 }, "mark": "bold", "action": "remove" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 3, "to": 4 }, "orphaned": false }
+    },
+    {
+      "name": "merge destination keeps its prefix when the join preserves marks",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p0" }, "content": [ { "type": "text", "text": "e" }, { "type": "text", "text": "\u0301", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": "e" } ] }, { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u0301W" } ] } ] } },
+      "anchor": { "nodeId": "p0", "from": 0, "to": 1 },
+      "commands": [ { "type": "document.mergeWithPrevious", "target": { "nodeId": "p1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p0", "from": 0, "to": 1 }, "orphaned": false }
+    },
+    {
+      "name": "text edit maps offsets in the accepted per-mark-run text",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "e" }, { "type": "text", "text": "\u0301", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": "e world" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 4, "to": 9 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 3, "to": 3 }, "text": "\u0301" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 4, "to": 9 }, "orphaned": false }
+    },
+    {
+      "name": "normalized insertion at a range start shifts it after the insertion",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "eW" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 2 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 1, "to": 1 }, "text": "\u0301X" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "normalized insertion at a collapsed point shifts it after the insertion",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "eW" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 1 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 1, "to": 1 }, "text": "\u0301X" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 2 }, "orphaned": false }
+    },
+    {
+      "name": "normalized insertion at a range end stays before the insertion",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "eW" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 0, "to": 1 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 1, "to": 1 }, "text": "\u0301X" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 0, "to": 1 }, "orphaned": false }
+    },
+    {
+      "name": "insertion strictly inside a range still expands it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 3 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 1, "to": 5 }, "orphaned": false }
     }
   ],
   "suggestionCases": [
