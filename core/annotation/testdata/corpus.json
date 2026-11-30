@@ -251,6 +251,41 @@
       "anchor": { "nodeId": "p1", "from": 4, "to": 4 },
       "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 2, "to": 6 }, "text": "xy" } ],
       "expect": { "anchor": { "nodeId": "p1", "from": 4, "to": 4 }, "orphaned": false }
+    },
+    {
+      "name": "insertion composing an accent at an NFC boundary keeps the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "Cafe world" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 5, "to": 10 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 4, "to": 4 }, "text": "\u0301" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 5, "to": 10 }, "orphaned": false }
+    },
+    {
+      "name": "mark removal composing an accent across runs keeps the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "Cafe" }, { "type": "text", "text": "\u0301", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": " world" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 6, "to": 11 },
+      "commands": [ { "type": "document.formatRange", "target": { "nodeId": "p1", "from": 4, "to": 5 }, "mark": "bold", "action": "remove" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 5, "to": 10 }, "orphaned": false }
+    },
+    {
+      "name": "merge source follows across a composition boundary",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p0" }, "content": [ { "type": "text", "text": "Cafe" } ] }, { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u0301 world" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 7 },
+      "commands": [ { "type": "document.mergeWithPrevious", "target": { "nodeId": "p1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p0", "from": 5, "to": 10 }, "orphaned": false }
+    },
+    {
+      "name": "merge destination anchor survives composition at the join",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p0" }, "content": [ { "type": "text", "text": "Cafe" } ] }, { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u0301z" } ] } ] } },
+      "anchor": { "nodeId": "p0", "from": 0, "to": 4 },
+      "commands": [ { "type": "document.mergeWithPrevious", "target": { "nodeId": "p1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p0", "from": 0, "to": 4 }, "orphaned": false }
+    },
+    {
+      "name": "batch move then orphan freezes the last valid range",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "text": "XY" }, { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 4, "to": 8 }, "text": "" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 4, "to": 8 }, "orphaned": true }
     }
   ],
   "suggestionCases": [

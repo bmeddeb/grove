@@ -2,9 +2,32 @@ package collaboration
 
 import (
 	"slices"
+	"unicode/utf8"
 
 	"github.com/bmeddeb/grove/core/document"
 )
+
+// normRunes returns the NFC form of a rune slice. document.Apply normalizes
+// every accepted edit, so an anchor must be mapped against the normalized
+// result, not the raw splice (GROVE-156).
+func normRunes(text []rune) []rune {
+	return []rune(document.NormalizeString(string(text)))
+}
+
+// normLen is the code-point length of the NFC form of text. A prefix of an
+// NFC string is NFC, so for a normalized block this equals len(text); it only
+// differs when normalization composes characters at a splice or join boundary.
+func normLen(text []rune) int {
+	return utf8.RuneCountInString(document.NormalizeString(string(text)))
+}
+
+func joinRunes(segs ...[]rune) []rune {
+	var out []rune
+	for _, s := range segs {
+		out = append(out, s...)
+	}
+	return out
+}
 
 // Anchor locates an annotation within one text block, using the command
 // addressing contract: a stable block ID and code-point offsets with an
@@ -91,12 +114,22 @@ func transformAnchorStep(anchor Anchor, oldText []rune, transition Transition) (
 			if after == nil {
 				return anchor, false, conflict("accepted text edit removed its block")
 			}
-			return transformAnchorThroughText(anchor, oldText, readInline(after).text, cmd)
+			return transformAnchorThroughText(anchor, oldText, readInline(after).text, transition)
 		case isMarkCommand(cmd.Type):
-			if after == nil || !slices.Equal(oldText, readInline(after).text) {
+			if after == nil {
 				return anchor, false, conflict("formatting also changed text offsets")
 			}
-			return anchor, false, nil
+			newText := readInline(after).text
+			if slices.Equal(oldText, newText) {
+				return anchor, false, nil
+			}
+			// Removing a mark can merge adjacent equal-mark runs and compose
+			// text at the join (e.g. "Cafe" + bold acute -> "Café").
+			if slices.Equal(normRunes(oldText), newText) {
+				next, orphaned := remapWholeBlock(anchor, oldText)
+				return next, orphaned, nil
+			}
+			return anchor, false, conflict("formatting also changed text offsets")
 		case cmd.Type == document.CmdSplitBlock:
 			return transformAnchorThroughSplit(anchor, oldText, after, cmd)
 		case cmd.Type == document.CmdMergeWithPrevious:
@@ -114,62 +147,110 @@ func transformAnchorStep(anchor Anchor, oldText []rune, transition Transition) (
 	if slices.Equal(oldText, newText) || runePrefix(newText, oldText) {
 		return anchor, false, nil
 	}
+	// This block is the destination of a merge aimed at the next sibling: the
+	// appended source text may compose with the destination tail. The anchor
+	// stays in the original destination prefix, whose length is preserved.
+	if cmd.Type == document.CmdMergeWithPrevious {
+		src, ambiguous := findBlock(transition.Before, cmd.Target.NodeID)
+		if !ambiguous && src != nil {
+			if parent, idx := blockParent(transition.Before, cmd.Target.NodeID); parent != nil {
+				if dest := mergeDestination(parent, idx); dest != nil && dest.ID() == anchor.NodeID {
+					if slices.Equal(normRunes(joinRunes(oldText, readInline(src).text)), newText) {
+						return anchor, false, nil
+					}
+				}
+			}
+		}
+	}
+	// Pure normalization of a non-canonical block rewrites its text in place.
+	if slices.Equal(normRunes(oldText), newText) {
+		next, orphaned := remapWholeBlock(anchor, oldText)
+		return next, orphaned, nil
+	}
 	return anchor, true, nil
+}
+
+// remapWholeBlock maps an anchor through a whole-block normalization (no
+// splice): each endpoint moves to the normalized length of the prefix before
+// it. A non-collapsed range whose text fully composes away orphans.
+func remapWholeBlock(anchor Anchor, oldText []rune) (Anchor, bool) {
+	from := normLen(oldText[:anchor.From])
+	to := normLen(oldText[:anchor.To])
+	if anchor.From < anchor.To && from >= to {
+		return anchor, true
+	}
+	anchor.From, anchor.To = from, to
+	return anchor, false
 }
 
 func runePrefix(text, prefix []rune) bool {
 	return len(text) >= len(prefix) && slices.Equal(text[:len(prefix)], prefix)
 }
 
-// transformAnchorThroughText verifies the recorded splice exactly as
-// transformThroughText does for Rebase, then maps the anchor instead of
-// conflicting on overlap. Keep the verification in sync with rebase.go.
-func transformAnchorThroughText(anchor Anchor, before, after []rune, accepted document.Command) (Anchor, bool, error) {
-	start, end := accepted.Target.From, accepted.Target.To
-	replacement := []rune(document.NormalizeString(accepted.Text))
+// transformAnchorThroughText verifies the recorded splice modulo NFC and maps
+// the anchor instead of conflicting on overlap. When normalization is a no-op
+// the raw splice holds exactly and the strict arithmetic applies; when the
+// accepted text is the NFC form of the splice, endpoints map by normalized
+// prefix length. A per-mark-run result that matches neither is accepted only
+// if it equals what document.Apply produces, so a valid edit never conflicts.
+func transformAnchorThroughText(anchor Anchor, before, after []rune, transition Transition) (Anchor, bool, error) {
+	cmd := transition.Command
+	start, end := cmd.Target.From, cmd.Target.To
+	replacement := []rune(document.NormalizeString(cmd.Text))
 	if start < 0 || end < start || end > len(before) {
 		return anchor, false, conflict("committed text range is invalid")
 	}
-	if accepted.Type == document.CmdInsertText && start != end {
+	if cmd.Type == document.CmdInsertText && start != end {
 		return anchor, false, conflict("committed insertion is not collapsed")
 	}
-	delta := len(replacement) - (end - start)
-	if len(before)+delta != len(after) ||
-		!slices.Equal(before[:start], after[:start]) ||
-		!slices.Equal(replacement, after[start:start+len(replacement)]) ||
-		!slices.Equal(before[end:], after[start+len(replacement):]) {
-		return anchor, false, conflict("committed text change does not match its recorded splice")
+	spliced := joinRunes(before[:start], replacement, before[end:])
+	if slices.Equal(spliced, after) {
+		if start == end && len(replacement) == 0 {
+			return anchor, false, nil
+		}
+		next, orphaned := mapAnchorStrict(anchor, start, end, len(replacement))
+		return next, orphaned, nil
 	}
-	if start == end && len(replacement) == 0 {
-		return anchor, false, nil
+	if !slices.Equal(normRunes(spliced), after) {
+		// Whole-block NFC can differ from the executor's per-mark-run
+		// normalization at cross-mark boundaries. Fall back to the executor.
+		expected, err := document.Apply(transition.Before, cmd)
+		if err != nil {
+			return anchor, false, conflict("committed text change does not match its recorded splice")
+		}
+		block, ambiguous := findBlock(expected, anchor.NodeID)
+		if ambiguous || block == nil || !slices.Equal(readInline(block).text, after) {
+			return anchor, false, conflict("committed text change does not match its recorded splice")
+		}
 	}
+	next, orphaned := mapAnchorNormalized(anchor, before, start, end, replacement)
+	return next, orphaned, nil
+}
 
+// mapAnchorStrict is the original splice arithmetic, exact when the accepted
+// text equals the raw splice. Endpoints inside the replaced range clamp to its
+// nearest surviving edge; an interior replacement is spanned when the anchor
+// covers both sides.
+func mapAnchorStrict(anchor Anchor, start, end, replLen int) (Anchor, bool) {
+	delta := replLen - (end - start)
 	if anchor.From == anchor.To {
-		// A collapsed insertion point moves as a unit: the committed insertion
-		// at the same offset comes first, and a point inside a replaced range
-		// clamps to the end of the replacement.
 		switch {
 		case anchor.From >= end:
 			anchor.From += delta
 			anchor.To += delta
 		case anchor.From > start:
-			anchor.From = start + len(replacement)
+			anchor.From = start + replLen
 			anchor.To = anchor.From
 		}
-		return anchor, false, nil
+		return anchor, false
 	}
-
-	// Map each endpoint to the surviving original text. Endpoints inside the
-	// replaced range clamp to its nearest surviving edge; the replacement text
-	// itself is excluded at the edges but spanned when the anchor covers both
-	// sides of an interior replacement.
 	from, to := anchor.From, anchor.To
 	switch {
 	case from < start:
 	case from >= end:
 		from += delta
 	default:
-		from = start + len(replacement)
+		from = start + replLen
 	}
 	switch {
 	case to <= start:
@@ -179,10 +260,51 @@ func transformAnchorThroughText(anchor Anchor, before, after []rune, accepted do
 		to = start
 	}
 	if from >= to {
-		return anchor, true, nil
+		return anchor, true
 	}
 	anchor.From, anchor.To = from, to
-	return anchor, false, nil
+	return anchor, false
+}
+
+// mapAnchorNormalized maps endpoints by the normalized length of the prefix
+// preceding them, so a combining mark inserted at a composition boundary keeps
+// the anchor on the surviving original text. It reduces to mapAnchorStrict
+// when normalization changes no lengths.
+func mapAnchorNormalized(anchor Anchor, before []rune, start, end int, replacement []rune) (Anchor, bool) {
+	mapOffset := func(k int) int {
+		if k <= start {
+			return normLen(before[:k])
+		}
+		return normLen(joinRunes(before[:start], replacement, before[end:k]))
+	}
+	if anchor.From == anchor.To {
+		switch {
+		case anchor.From >= end:
+			anchor.From = mapOffset(anchor.From)
+		case anchor.From > start:
+			anchor.From = mapOffset(end)
+		default:
+			anchor.From = mapOffset(anchor.From)
+		}
+		anchor.To = anchor.From
+		return anchor, false
+	}
+	from, to := anchor.From, anchor.To
+	if from >= start && from < end {
+		from = mapOffset(end)
+	} else {
+		from = mapOffset(from)
+	}
+	if to > start && to <= end {
+		to = mapOffset(start)
+	} else {
+		to = mapOffset(to)
+	}
+	if from >= to {
+		return anchor, true
+	}
+	anchor.From, anchor.To = from, to
+	return anchor, false
 }
 
 func transformAnchorThroughSplit(anchor Anchor, oldText []rune, after *document.Node, cmd document.Command) (Anchor, bool, error) {
@@ -190,7 +312,7 @@ func transformAnchorThroughSplit(anchor Anchor, oldText []rune, after *document.
 	if split < 0 || split > len(oldText) || after == nil {
 		return anchor, false, conflict("committed split does not match its recorded offset")
 	}
-	if !slices.Equal(oldText[:split], readInline(after).text) {
+	if !slices.Equal(normRunes(oldText[:split]), readInline(after).text) {
 		return anchor, false, conflict("retained block does not match the split prefix")
 	}
 	// The portion after the split does not follow (v1 limitation); an anchor
@@ -198,9 +320,16 @@ func transformAnchorThroughSplit(anchor Anchor, oldText []rune, after *document.
 	if anchor.From >= split {
 		return anchor, true, nil
 	}
-	if anchor.To > split {
-		anchor.To = split
+	to := anchor.To
+	if to > split {
+		to = split
 	}
+	from := normLen(oldText[:anchor.From])
+	newTo := normLen(oldText[:to])
+	if anchor.From < anchor.To && from >= newTo {
+		return anchor, true, nil
+	}
+	anchor.From, anchor.To = from, newTo
 	return anchor, false, nil
 }
 
@@ -219,12 +348,18 @@ func transformAnchorThroughMerge(anchor Anchor, oldText []rune, transition Trans
 		return anchor, false, conflict("merge destination missing after acceptance")
 	}
 	newText := readInline(merged).text
-	if len(newText) != len(destText)+len(oldText) || !runePrefix(newText, destText) {
+	if !slices.Equal(normRunes(joinRunes(destText, oldText)), newText) {
 		return anchor, false, conflict("merged block does not match the recorded append")
 	}
+	// The anchor follows the source text into the destination; the join may
+	// compose, so map by the normalized prefix length of destination+source.
+	from := normLen(joinRunes(destText, oldText[:anchor.From]))
+	to := normLen(joinRunes(destText, oldText[:anchor.To]))
+	if anchor.From < anchor.To && from >= to {
+		return anchor, true, nil
+	}
 	anchor.NodeID = dest.ID()
-	anchor.From += len(destText)
-	anchor.To += len(destText)
+	anchor.From, anchor.To = from, to
 	return anchor, false, nil
 }
 

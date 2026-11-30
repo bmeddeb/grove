@@ -242,6 +242,53 @@ func TestAnchorFromCommand(t *testing.T) {
 	}
 }
 
+// GROVE-157: structural suggestions on non-text targets derive a document-level
+// (nil) anchor that passes validation, not a collapsed text anchor on an image
+// or table ID.
+func TestAnchorFromCommandNonText(t *testing.T) {
+	base := envWith("p1", "abcdefgh")
+	withImage, err := document.Apply(base, document.Command{
+		Type: document.CmdInsertImage, Target: document.Target{NodeID: "p1"}, NewID: "img1", AssetID: "asset-1",
+	})
+	if err != nil {
+		t.Fatalf("insert image: %v", err)
+	}
+	withTable, err := document.Apply(withImage, document.Command{
+		Type: document.CmdInsertTable, Target: document.Target{NodeID: "p1"}, NewID: "t1", Rows: 2, Cols: 2,
+	})
+	if err != nil {
+		t.Fatalf("insert table: %v", err)
+	}
+	cases := []struct {
+		name string
+		cmd  document.Command
+		env  *document.Envelope
+	}{
+		{"remove image", document.Command{Type: document.CmdRemoveImage, Target: document.Target{NodeID: "img1"}}, withImage},
+		{"remove table", document.Command{Type: document.CmdRemoveTable, Target: document.Target{NodeID: "t1"}}, withTable},
+		{"insert table after image", document.Command{Type: document.CmdInsertTable, Target: document.Target{NodeID: "img1"}, NewID: "t2", Rows: 1, Cols: 1}, withImage},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := annotation.ValidatePropose(tc.cmd, tc.env); err != nil {
+				t.Fatalf("proposal rejected: %v", err)
+			}
+			a := annotation.AnchorFromCommand(tc.cmd, tc.env)
+			if a != nil {
+				t.Fatalf("non-text anchor = %+v, want nil", a)
+			}
+			if err := annotation.ValidateAnchor(a, tc.env); err != nil {
+				t.Fatalf("derived anchor fails validation: %v", err)
+			}
+		})
+	}
+	// A text-range command on a text block keeps its range anchor.
+	text := document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p1", From: 2, To: 6}, Text: "x"}
+	if a := annotation.AnchorFromCommand(text, withTable); a == nil || *a != (annotation.Anchor{NodeID: "p1", From: 2, To: 6}) {
+		t.Fatalf("text anchor = %+v", a)
+	}
+}
+
 func acceptedTransition(t *testing.T, before *document.Envelope, cmd document.Command) collaboration.Transition {
 	t.Helper()
 	after, err := document.Apply(before, cmd)
@@ -303,4 +350,61 @@ func TestTransformSuggestionAnchor(t *testing.T) {
 	if err != nil || !changed || !s2.Orphaned || *s2.Anchor != (annotation.Anchor{NodeID: "p1", From: 2, To: 6}) {
 		t.Fatalf("orphan: changed=%v orphaned=%v anchor=%+v err=%v", changed, s2.Orphaned, s2.Anchor, err)
 	}
+}
+
+// GROVE-158: a batch that first moves an anchor and then orphans it must freeze
+// at the last valid range, identically to applying the transitions one at a
+// time, for both threads and suggestions. Later transitions leave it intact.
+func TestTransformAnchorBatchFreeze(t *testing.T) {
+	env := envWith("p1", "abcdefgh")
+	ins := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p1", From: 0, To: 0}, Text: "XY"}
+	tr1 := acceptedTransition(t, env, ins)
+	del := document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p1", From: 4, To: 8}}
+	tr2 := acceptedTransition(t, tr1.After, del)
+	batch := []collaboration.Transition{tr1, tr2}
+	frozen := annotation.Anchor{NodeID: "p1", From: 4, To: 8}
+
+	t.Run("thread", func(t *testing.T) {
+		th := thread(1, false)
+		changed, err := annotation.TransformThreadAnchor(th, batch)
+		if err != nil || !changed || !th.Orphaned || *th.Anchor != frozen {
+			t.Fatalf("batch: changed=%v orphaned=%v anchor=%+v err=%v, want frozen %+v", changed, th.Orphaned, th.Anchor, err, frozen)
+		}
+		seq := thread(1, false)
+		if _, err := annotation.TransformThreadAnchor(seq, []collaboration.Transition{tr1}); err != nil {
+			t.Fatalf("step 1: %v", err)
+		}
+		if _, err := annotation.TransformThreadAnchor(seq, []collaboration.Transition{tr2}); err != nil {
+			t.Fatalf("step 2: %v", err)
+		}
+		if !seq.Orphaned || *seq.Anchor != *th.Anchor {
+			t.Fatalf("sequential != batch: %+v vs %+v", seq.Anchor, th.Anchor)
+		}
+		if changed, err := annotation.TransformThreadAnchor(seq, []collaboration.Transition{tr1}); err != nil || changed {
+			t.Fatalf("frozen anchor moved: changed=%v err=%v", changed, err)
+		}
+	})
+
+	t.Run("suggestion", func(t *testing.T) {
+		s := suggestion(1, annotation.StatusOpen)
+		s.Anchor = &annotation.Anchor{NodeID: "p1", From: 2, To: 6}
+		changed, err := annotation.TransformSuggestionAnchor(s, batch)
+		if err != nil || !changed || !s.Orphaned || *s.Anchor != frozen {
+			t.Fatalf("batch: changed=%v orphaned=%v anchor=%+v err=%v, want frozen %+v", changed, s.Orphaned, s.Anchor, err, frozen)
+		}
+		seq := suggestion(1, annotation.StatusOpen)
+		seq.Anchor = &annotation.Anchor{NodeID: "p1", From: 2, To: 6}
+		if _, err := annotation.TransformSuggestionAnchor(seq, []collaboration.Transition{tr1}); err != nil {
+			t.Fatalf("step 1: %v", err)
+		}
+		if _, err := annotation.TransformSuggestionAnchor(seq, []collaboration.Transition{tr2}); err != nil {
+			t.Fatalf("step 2: %v", err)
+		}
+		if !seq.Orphaned || *seq.Anchor != *s.Anchor {
+			t.Fatalf("sequential != batch: %+v vs %+v", seq.Anchor, s.Anchor)
+		}
+		if changed, err := annotation.TransformSuggestionAnchor(seq, []collaboration.Transition{tr1}); err != nil || changed {
+			t.Fatalf("frozen anchor moved: changed=%v err=%v", changed, err)
+		}
+	})
 }

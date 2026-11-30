@@ -147,7 +147,9 @@ func AnchorFromCommand(cmd document.Command, base *document.Envelope) *Anchor {
 	}
 	block := base.FindBlock(cmd.Target.NodeID)
 	if block == nil {
-		return &anchor
+		// No text block (image, table, or insertion after a non-text node):
+		// a text anchor would fail validation, so anchor at document level.
+		return nil
 	}
 	anchor.From, anchor.To = 0, len(block.TextRunes())
 	return &anchor
@@ -269,6 +271,7 @@ func TransformThreadAnchor(thread *Thread, transitions []collaboration.Transitio
 		return false, err
 	}
 	if orphaned {
+		*thread.Anchor = anchor
 		thread.Orphaned = true
 		return true, nil
 	}
@@ -291,6 +294,7 @@ func TransformSuggestionAnchor(suggestion *Suggestion, transitions []collaborati
 		return false, err
 	}
 	if orphaned {
+		*suggestion.Anchor = anchor
 		suggestion.Orphaned = true
 		return true, nil
 	}
