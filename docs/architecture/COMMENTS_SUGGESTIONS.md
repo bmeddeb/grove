@@ -3,8 +3,8 @@
 GROVE-41. Durable comments and suggestions for documents, separate from
 ephemeral presence and from the content revision history. Workbooks are
 deferred; the anchor model leaves room for them. This document is the
-reviewable contract for the slice plan at the end; nothing here is
-implemented yet.
+reviewable contract for the slice plan at the end. S2 (Go core, anchor
+transform, corpus) is delivered; the remaining slices follow the plan.
 
 ## Model decision
 
