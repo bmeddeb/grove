@@ -8,6 +8,66 @@ import (
 	"github.com/bmeddeb/grove/core/document"
 )
 
+func TestAnnotationOutboxAnchorVersions(t *testing.T) {
+	testAnnotationOutboxAnchorVersions(t, sqliteOpen(t))
+}
+
+func TestAnnotationOutboxAnchorVersionsPostgres(t *testing.T) {
+	testAnnotationOutboxAnchorVersions(t, postgresOpen(t))
+}
+
+func testAnnotationOutboxAnchorVersions(t *testing.T, open func() (*Store, error)) {
+	t.Helper()
+	s, _, actor, docID := annotationFixture(t, open, "abcdef")
+	anchor := &annotation.Anchor{NodeID: "p", From: 1, To: 2}
+	thread, err := s.CreateThread(docID, actor, anchor, "note", "create", true, 1)
+	if err != nil || thread.AnchorVersion != 1 {
+		t.Fatalf("initial thread: %+v, %v", thread, err)
+	}
+	proposed := document.Command{Type: document.CmdReplaceText, Target: document.Target(*anchor), Text: "B"}
+	suggestion, err := s.ProposeSuggestion(docID, actor, proposed, 1, "proposal", true)
+	if err != nil || suggestion.AnchorVersion != 1 {
+		t.Fatalf("initial suggestion: %+v, %v", suggestion, err)
+	}
+	resolved, err := s.ResolveThread(docID, thread.ID, actor, thread.Version, true)
+	if err != nil || resolved.AnchorVersion != 1 {
+		t.Fatalf("resolving changed the anchor version: %+v, %v", resolved, err)
+	}
+	before, err := s.AnnotationEventCursor(docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := document.Command{Type: document.CmdReplaceText, Target: document.Target(*anchor)}
+	if _, err := s.SubmitCommand(docID, actor, 1, "remove", remove); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListAnnotationEvents(docID, before, 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("want two anchor events, got %+v, %v", rows, err)
+	}
+	for _, row := range rows {
+		event, err := s.ResolveAnnotationEvent(docID, row)
+		if err != nil || event == nil || event.Action != "anchored" {
+			t.Fatalf("unexpected anchor event: %+v, %v", event, err)
+		}
+		if event.Kind == "comment" {
+			got := event.Thread
+			if got == nil || !got.Orphaned || got.Version != resolved.Version || got.AnchorVersion != 2 {
+				t.Fatalf("unexpected thread anchor event: %+v", got)
+			}
+		} else {
+			got := event.Suggestion
+			if got == nil || !got.Orphaned || got.Version != suggestion.Version || got.AnchorVersion != 2 {
+				t.Fatalf("unexpected suggestion anchor event: %+v", got)
+			}
+		}
+	}
+	replay, err := s.CreateThread(docID, actor, anchor, "note", "create", true, 1)
+	if err != nil || replay.ID != thread.ID || replay.AnchorVersion != 1 || replay.Orphaned {
+		t.Fatalf("exact create did not replay the original anchor: %+v, %v", replay, err)
+	}
+}
+
 func TestAnnotationOutboxFailureRollsBackMutation(t *testing.T) {
 	s, _, actor, docID := annotationFixture(t, sqliteOpen(t), "abcdef")
 	block := func(action string) {

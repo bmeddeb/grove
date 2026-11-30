@@ -119,6 +119,7 @@ const openapiSpec = `{
         "requestBody": { "required": true, "content": { "application/json": { "schema": {
           "type": "object", "required": ["body"], "properties": {
             "anchor": { "$ref": "#/components/schemas/AnnotationAnchor" },
+            "baseRevision": { "type": "integer", "format": "int64", "minimum": 0, "description": "Document revision the anchor was selected from. Omission or zero uses the locked head for legacy requests." },
             "body": { "type": "string", "minLength": 1, "description": "Up to 10000 Unicode code points after normalization." },
             "idempotencyKey": { "type": "string", "description": "Optional retry key; reuse only for the same request." }
           }
@@ -733,6 +734,7 @@ const openapiSpec = `{
         "properties": {
           "id": { "type": "string" }, "documentId": { "type": "string" }, "tenantId": { "type": "string" },
           "anchor": { "$ref": "#/components/schemas/AnnotationAnchor" },
+          "anchorVersion": { "type": "integer", "format": "int64", "minimum": 1, "description": "Orders updates to the anchor and orphan flag independently of lifecycle version." },
           "orphaned": { "type": "boolean", "description": "True when the anchored range no longer exists; the frozen anchor is retained." },
           "resolved": { "type": "boolean" },
           "createdBy": { "type": "string" }, "createdAt": { "type": "string", "format": "date-time" },
@@ -748,6 +750,7 @@ const openapiSpec = `{
           "command": { "$ref": "#/components/schemas/Command" },
           "baseRevision": { "type": "integer", "format": "int64", "minimum": 1 },
           "anchor": { "$ref": "#/components/schemas/AnnotationAnchor" },
+          "anchorVersion": { "type": "integer", "format": "int64", "minimum": 1, "description": "Orders updates to the anchor and orphan flag independently of lifecycle version." },
           "orphaned": { "type": "boolean" },
           "status": { "type": "string", "enum": ["open", "accepted", "rejected", "withdrawn"] },
           "authorId": { "type": "string", "description": "The proposer; retained after acceptance." },

@@ -16,6 +16,7 @@ import {
   AnnotationConflictError, retryOnConflict,
   type AnnotationClient, type Suggestion,
 } from "./annotation-client.js";
+import { AnnotationDraft, newAnnotationKey } from "./annotation-draft.js";
 import { mergeSuggestion } from "./annotation-merge.js";
 import type { CollaborationSession } from "./collaboration.js";
 import { GroveError, type Command, type Target } from "./document.js";
@@ -24,14 +25,11 @@ export interface SuggestionReviewOptions {
   element: HTMLElement;
   client: AnnotationClient;
   session: Pick<CollaborationSession, "state" | "subscribe" | "subscribeAnnotations">;
-  getSelection: () => Target | null;
+  /** Undefined requests selection review. Null means there is no text target. */
+  getSelection: () => Target | null | undefined;
+  reviewSelection?: () => void;
   principalId?: string;
   focusEditor?: () => void;
-}
-
-function newKey(): string {
-  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
-    (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function describeCommand(command: Command): string {
@@ -50,7 +48,7 @@ function describeCommand(command: Command): string {
 function commandForSelection(selection: Target, text: string): Command {
   return selection.from === selection.to
     ? { type: "document.insertText", target: { nodeId: selection.nodeId, from: selection.from, to: selection.to }, text }
-    : { type: "document.replaceText", target: selection, text };
+    : { type: "document.replaceText", target: { ...selection }, text };
 }
 
 /** Mount the suggestion review panel. Returns a teardown. */
@@ -78,7 +76,11 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
   const proposeButton = doc.createElement("button");
   proposeButton.type = "button";
   proposeButton.textContent = "Propose";
-  actions.append(proposeButton);
+  const reviewSelection = doc.createElement("button");
+  reviewSelection.type = "button";
+  reviewSelection.textContent = "Use current selection";
+  reviewSelection.addEventListener("click", () => opts.reviewSelection?.());
+  actions.append(reviewSelection, proposeButton);
   compose.append(label, hint, actions);
 
   const controls = doc.createElement("div");
@@ -101,7 +103,7 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
   opts.element.prepend(root);
 
   const suggestions = new Map<string, Suggestion>();
-  let proposeDraft: { sig: string; key: string } | null = null;
+  const proposeDraft = new AnnotationDraft<Parameters<AnnotationClient["proposeSuggestion"]>[0]>();
   let includeDecided = false;
   let loaded = false;
   let lastConnection = session.state.connection;
@@ -231,22 +233,30 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
     const revision = session.state.confirmed?.revision;
     const connected = session.state.connection === "connected";
     const pending = session.state.pending.length;
-    hint.textContent = !selection
-      ? "Select text in the document to propose a change."
-      : revision === undefined
-        ? "Waiting for the document to load."
-        : pending > 0
-          ? `On ${selection.nodeId}[${selection.from}–${selection.to}] — waiting for ${pending} pending edit${pending === 1 ? "" : "s"} to save before proposing.`
-          : selection.from === selection.to
-            ? `Insert at ${selection.nodeId}[${selection.from}] on revision ${revision}.`
-            : `Replace ${selection.nodeId}[${selection.from}–${selection.to}] on revision ${revision}.`;
-    // GROVE-203: the command must use confirmed coordinates; pending local
-    // edits make the optimistic selection unsafe to submit.
-    proposeButton.disabled = !connected || !selection || revision === undefined || input.value === "" || pending > 0;
-    input.disabled = !connected || !selection;
+    const retry = !proposeDraft.pending && proposeDraft.retry;
+    if (retry) {
+      hint.textContent = `Retry the original proposal from revision ${retry.baseRevision}.`;
+    } else if (selection === undefined) {
+      hint.textContent = "Review the selection in the editor before proposing a change.";
+    } else if (selection === null) {
+      hint.textContent = "Select text in the document to propose a change.";
+    } else if (revision === undefined) {
+      hint.textContent = "Waiting for the document to load.";
+    } else if (pending > 0) {
+      hint.textContent = `On ${selection.nodeId}[${selection.from}–${selection.to}] — waiting for ${pending} pending edit${pending === 1 ? "" : "s"} to save before proposing.`;
+    } else {
+      hint.textContent = selection.from === selection.to
+        ? `Insert at ${selection.nodeId}[${selection.from}] on revision ${revision}.`
+        : `Replace ${selection.nodeId}[${selection.from}–${selection.to}] on revision ${revision}.`;
+    }
+    reviewSelection.hidden = selection !== undefined || !!retry || !opts.reviewSelection;
+    reviewSelection.disabled = !connected || pending > 0;
+    proposeButton.disabled = !connected || proposeDraft.pending || proposeDraft.value === "" ||
+      (!retry && (!selection || revision === undefined || pending > 0));
+    input.disabled = !connected || (selection === null && !retry);
   }
 
-  async function run(action: () => Promise<Suggestion>, failure: string, hooks?: { success?: () => void }): Promise<void> {
+  async function run(action: () => Promise<Suggestion>, failure: string, hooks?: { success?: () => void; failure?: (error: unknown) => void }): Promise<void> {
     say("");
     try {
       const result = await action();
@@ -255,24 +265,26 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
     } catch (error) {
       if (error instanceof AnnotationConflictError && error.suggestion) upsert(error.suggestion);
       say(error instanceof GroveError ? error.message : failure);
+      hooks?.failure?.(error);
     }
   }
 
-  input.addEventListener("input", updateCompose);
+  input.addEventListener("input", () => { proposeDraft.change(input.value); updateCompose(); });
   proposeButton.addEventListener("click", () => {
+    updateCompose();
+    if (proposeButton.disabled) return;
     const selection = opts.getSelection();
     const revision = session.state.confirmed?.revision;
-    const text = input.value;
-    if (!selection || revision === undefined || text === "" || proposeButton.disabled) return;
-    const command = commandForSelection(selection, text);
-    // GROVE-206: keep the draft until the write succeeds; retrying the same
-    // proposal reuses its idempotency key so an ambiguous failure can't double-apply.
-    const sig = JSON.stringify([command, revision]);
-    const key = proposeDraft && proposeDraft.sig === sig ? proposeDraft.key : newKey();
-    proposeDraft = { sig, key };
-    run(() => client.proposeSuggestion({ command, baseRevision: revision, idempotencyKey: key }),
+    const request = proposeDraft.retry ?? (selection && revision !== undefined ? {
+      command: commandForSelection(selection, proposeDraft.value), baseRevision: revision, idempotencyKey: newAnnotationKey(),
+    } : undefined);
+    if (!request) return;
+    proposeDraft.start(request);
+    updateCompose();
+    run(() => client.proposeSuggestion(request),
       "Could not propose the suggestion.", {
-        success: () => { proposeDraft = null; input.value = ""; updateCompose(); },
+        success: () => { proposeDraft.succeed(); input.value = proposeDraft.value; updateCompose(); },
+        failure: (error) => { proposeDraft.fail(error); updateCompose(); },
       });
   });
   showDecided.addEventListener("click", () => {

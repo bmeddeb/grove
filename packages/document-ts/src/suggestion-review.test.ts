@@ -112,6 +112,10 @@ function fakeSession() {
       state = { ...state, connection };
       for (const l of listeners) l(state);
     },
+    setRevision(revision: number) {
+      state = { ...state, confirmed: { revision, snapshot } };
+      for (const l of listeners) l(state);
+    },
     setPending(count: number) {
       state = {
         ...state,
@@ -399,5 +403,52 @@ test("live updates keep the proposal draft", async () => {
   f.input.dispatchEvent(new window.Event("input"));
   f.session.emit({ type: "annotation", kind: "suggestion", action: "proposed", suggestion: suggestion({ id: "other" }) });
   assert.equal(f.input.value, "compose draft");
+  f.destroy();
+});
+
+test("a suggestion's anchor advances even when its decision version stays the same", async () => {
+  const initial = suggestion({ anchorVersion: 1 });
+  const f = mount([initial]);
+  await flush();
+  f.session.emit({ type: "annotation", kind: "suggestion", action: "anchored",
+    suggestion: { ...initial, anchorVersion: 2, orphaned: true } });
+  assert.match(cards(f.element)[0].textContent!, /Original text was removed/);
+  f.session.emit({ type: "annotation", kind: "suggestion", action: "accepted",
+    suggestion: { ...initial, version: 2, status: "accepted" } });
+  buttonByText(f.element, "Show decided")!.click();
+  assert.match(cards(f.element)[0].textContent!, /accepted/);
+  assert.match(cards(f.element)[0].textContent!, /Original text was removed/);
+  f.destroy();
+});
+
+test("a proposal retry retains the reviewed request and cannot erase a newer draft", async () => {
+  const f = mount();
+  await flush();
+  const original = f.fake.client.proposeSuggestion.bind(f.fake.client);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const requests: Parameters<AnnotationClient["proposeSuggestion"]>[0][] = [];
+  f.fake.client.proposeSuggestion = async (input) => {
+    requests.push(input);
+    if (requests.length === 1) throw new GroveError("unavailable", "response lost");
+    await gate;
+    return original(input);
+  };
+  f.input.value = "original intent";
+  f.input.dispatchEvent(new window.Event("input"));
+  f.proposeButton.click();
+  await flush();
+
+  f.session.setRevision(2);
+  f.setSelection({ nodeId: "p", from: 2, to: 3 });
+  f.proposeButton.click();
+  f.input.value = "next draft";
+  f.input.dispatchEvent(new window.Event("input"));
+  release();
+  await flush();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], requests[0]);
+  assert.equal(requests[1].baseRevision, 1);
+  assert.equal(f.input.value, "next draft");
   f.destroy();
 });

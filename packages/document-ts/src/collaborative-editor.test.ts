@@ -2,6 +2,7 @@ import "./domsetup.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TextSelection } from "prosemirror-state";
+import { createAnnotationClient, type AnnotationClient } from "./annotation-client.js";
 import { mountCollaborativeEditor } from "./collaborative-editor.js";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import { groveSchema } from "./schema.js";
@@ -17,7 +18,7 @@ function snapshot(text: string): Envelope {
   };
 }
 
-function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc"), history?: { undo: () => boolean; redo: () => boolean }) {
+function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc"), history?: { undo: () => boolean; redo: () => boolean }, annotations?: AnnotationClient) {
   let state: CollaborationState = {
     connection: "connected", confirmed: { revision: 1, snapshot: env },
     optimistic: env, pending: [], peers: [], draft: null,
@@ -49,7 +50,7 @@ function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc"), hist
     destroy: () => update({ connection: "closed" }),
   };
   const element = document.body.appendChild(document.createElement("div"));
-  const mounted = mountCollaborativeEditor({ session, element, resolveImage });
+  const mounted = mountCollaborativeEditor({ session, element, resolveImage, annotations });
   return { session, mounted, editor: mounted.editor!, commands, selections, update, element };
 }
 
@@ -331,4 +332,51 @@ test("GROVE-203: selection mapping counts Unicode code points, not UTF-16 units"
   const next = snapshot("Xa🌱bc");
   update({ confirmed: { revision: 2, snapshot: next }, optimistic: next });
   assert.deepEqual(editor.selectionRangeTarget(), { nodeId: "p", from: 2, to: 5 });
+});
+
+test("GROVE-203: a snapshot spanning multiple edits requires selection review for annotations", (t) => {
+  const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const annotations = createAnnotationClient({
+    baseUrl: "https://grove.test", documentId: "doc", token: "test",
+    async fetch(url, init) {
+      const path = new URL(url).pathname;
+      if (init?.method === "POST") {
+        writes.push({ path, body: JSON.parse(String(init.body)) });
+        return Response.json({ error: { code: "unavailable", message: "test response" } }, { status: 503 });
+      }
+      return Response.json({ threads: [], suggestions: [] });
+    },
+  });
+  const { mounted, editor, update, element } = stub(undefined, snapshot("abcdef"), undefined, annotations);
+  t.after(() => { mounted.destroy(); element.remove(); });
+  const compose = element.querySelector<HTMLTextAreaElement>(".grove-comment-compose textarea")!;
+  const propose = element.querySelector<HTMLTextAreaElement>(".grove-suggestion-compose textarea")!;
+  const button = (text: string, selector = "") =>
+    [...element.querySelectorAll<HTMLButtonElement>(selector + " button")].find((b) => b.textContent === text)!;
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 3, 4)));
+  compose.value = "about c";
+  compose.dispatchEvent(new window.Event("input"));
+  propose.value = "C";
+  propose.dispatchEvent(new window.Event("input"));
+
+  update({ connection: "offline" });
+  const head = snapshot("XabcdefY");
+  update({ connection: "connected", confirmed: { revision: 3, snapshot: head }, optimistic: head });
+  assert.equal(button("Comment", ".grove-comments").disabled, true);
+  assert.equal(button("Propose", ".grove-suggestions").disabled, true);
+  button("Comment", ".grove-comments").click();
+  button("Propose", ".grove-suggestions").click();
+  assert.equal(writes.length, 0);
+  assert.equal(compose.value, "about c");
+  assert.equal(propose.value, "C");
+
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 4, 5)));
+  button("Use current selection", ".grove-comments").click();
+  button("Comment", ".grove-comments").click();
+  button("Propose", ".grove-suggestions").click();
+  assert.deepEqual(writes.map(({ body }) => body.baseRevision), [3, 3]);
+  assert.deepEqual(writes[0].body.anchor, { nodeId: "p", from: 3, to: 4 });
+  assert.deepEqual(writes[1].body.command, {
+    type: "document.replaceText", target: { nodeId: "p", from: 3, to: 4 }, text: "C",
+  });
 });

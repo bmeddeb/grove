@@ -136,7 +136,7 @@ reuse the existing error taxonomy: `invalid_command`, `invalid_offset`,
 ### HTTP
 
 ```
-POST   /v1/documents/{id}/comments                 create thread { anchor?, body, idempotencyKey? }
+POST   /v1/documents/{id}/comments                 create thread { anchor?, baseRevision?, body, idempotencyKey? }
 GET    /v1/documents/{id}/comments?status=open|resolved|all
 POST   /v1/documents/{id}/comments/{threadId}/messages          reply { body, idempotencyKey? }
 PATCH  /v1/documents/{id}/comments/{threadId}/messages/{msgId}  edit { body, baseVersion }
@@ -157,6 +157,10 @@ response carries the current entity so the client can refetch. Every
 response returns the full entity (thread with messages, or suggestion) at
 its new version.
 
+An anchored comment can supply the document revision from which its range
+was selected. The server validates the range there and brings it forward to
+the locked head. Omission or zero preserves the head-bound legacy request.
+
 ### Sync socket
 
 One new broadcast type, additive to `grove.sync.v1`:
@@ -173,6 +177,8 @@ refetch. The socket sends the required content snapshot or acknowledgement
 before an annotation frame. If a later event supersedes a queued anchor
 update, the socket sends the later state. Existing clients must ignore
 unknown message types (verified in the session integration slice).
+Thread and suggestion payloads carry `anchorVersion` so REST responses and
+broadcasts can reconcile anchor changes independently of lifecycle versions.
 Annotation events never carry a revision or snapshot and never advance the
 client's confirmed content revision.
 
@@ -217,6 +223,8 @@ bodies at delivery, then recheck read access before sending each frame.
 Apply [0009](../../migrations/0009_ordered_annotation_events.sql) before
 starting the transactional PostgreSQL writers. Drain older service writers
 at cutover so each document uses a single outbox write path.
+Apply [0010](../../migrations/0010_annotation_anchor_versions.sql) before
+starting writers that persist anchor versions.
 
 ## Packages and conformance
 

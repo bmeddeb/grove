@@ -69,9 +69,9 @@ func upgradeAnnotationStorage(tx *storeTx) error {
 		name    string
 		columns []column
 	}{
-		{"comment_thread", []column{{"response_json", "TEXT"}, {"message_sequence", "INTEGER NOT NULL DEFAULT 0"}}},
+		{"comment_thread", []column{{"response_json", "TEXT"}, {"message_sequence", "INTEGER NOT NULL DEFAULT 0"}, {"anchor_version", "INTEGER NOT NULL DEFAULT 1"}}},
 		{"comment_message", []column{{"response_json", "TEXT"}, {"created_sequence", "INTEGER NOT NULL DEFAULT 0"}}},
-		{"suggestion", []column{{"response_json", "TEXT"}}},
+		{"suggestion", []column{{"response_json", "TEXT"}, {"anchor_version", "INTEGER NOT NULL DEFAULT 1"}}},
 		{"annotation_event", []column{{"entity_id", "TEXT"}, {"content_revision", "INTEGER NOT NULL DEFAULT 0"}}},
 	} {
 		rows, err := tx.Query("PRAGMA table_info(" + table.name + ")")

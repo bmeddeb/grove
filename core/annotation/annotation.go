@@ -43,18 +43,19 @@ const (
 // document-level comment. Orphaned threads keep their frozen anchor and stay
 // readable and resolvable; they are never auto-deleted.
 type Thread struct {
-	ID         string    `json:"id"`
-	DocumentID string    `json:"documentId"`
-	TenantID   string    `json:"tenantId"`
-	Anchor     *Anchor   `json:"anchor"`
-	Orphaned   bool      `json:"orphaned"`
-	Resolved   bool      `json:"resolved"`
-	CreatedBy  string    `json:"createdBy"`
-	CreatedAt  time.Time `json:"createdAt"`
-	ResolvedBy string    `json:"resolvedBy,omitempty"`
-	ResolvedAt time.Time `json:"resolvedAt,omitempty"`
-	Version    int64     `json:"version"`
-	Messages   []Message `json:"messages,omitempty"`
+	ID            string    `json:"id"`
+	DocumentID    string    `json:"documentId"`
+	TenantID      string    `json:"tenantId"`
+	Anchor        *Anchor   `json:"anchor"`
+	AnchorVersion int64     `json:"anchorVersion,omitempty"`
+	Orphaned      bool      `json:"orphaned"`
+	Resolved      bool      `json:"resolved"`
+	CreatedBy     string    `json:"createdBy"`
+	CreatedAt     time.Time `json:"createdAt"`
+	ResolvedBy    string    `json:"resolvedBy,omitempty"`
+	ResolvedAt    time.Time `json:"resolvedAt,omitempty"`
+	Version       int64     `json:"version"`
+	Messages      []Message `json:"messages,omitempty"`
 }
 
 // Message is one comment in a thread. Deletion is a tombstone: the body is
@@ -82,6 +83,7 @@ type Suggestion struct {
 	Command        document.Command `json:"command"`
 	BaseRevision   int64            `json:"baseRevision"`
 	Anchor         *Anchor          `json:"anchor"`
+	AnchorVersion  int64            `json:"anchorVersion,omitempty"`
 	Orphaned       bool             `json:"orphaned"`
 	Status         string           `json:"status"`
 	AuthorID       string           `json:"authorId"`

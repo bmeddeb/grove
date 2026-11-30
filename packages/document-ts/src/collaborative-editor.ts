@@ -63,12 +63,8 @@ function blockText(env: Envelope, nodeId: string): string | null {
   return found;
 }
 
-// GROVE-203: a snapshot reset must carry the selection through the text change,
-// not re-anchor it at stale offsets. Grove edits replace one contiguous range
-// per block, so the common prefix/suffix of the block text identifies that
-// range exactly: offsets before it stay, offsets after it shift, and offsets
-// inside it clamp to the surviving boundaries. An insertion at the selection
-// edge shifts the selection past the insertion, keeping the reviewed text.
+// Preserve a useful caret or selection when replacing the displayed snapshot.
+// A snapshot can combine multiple edits, so this heuristic is only for display.
 export function mapSelectionTarget(oldEnv: Envelope, newEnv: Envelope, target: Target): Target | null {
   const oldText = blockText(oldEnv, target.nodeId);
   const newText = blockText(newEnv, target.nodeId);
@@ -182,6 +178,17 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
   let applied: Envelope | null = null;
   let confirmed: Envelope | null = null;
   let unsupportedDraft: Envelope | null = null;
+  let selectionNeedsReview = false;
+
+  function annotationSelection(): Target | null | undefined {
+    return selectionNeedsReview ? undefined : (editor?.selectionRangeTarget() ?? null);
+  }
+
+  function reviewAnnotationSelection(): void {
+    selectionNeedsReview = false;
+    const doc = opts.element.ownerDocument;
+    doc.dispatchEvent(new (doc.defaultView?.Event ?? Event)("selectionchange"));
+  }
 
   function submit(command: Command): Envelope {
     submitting = true;
@@ -241,9 +248,18 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
         ? selection.node.attrs.id : null;
       const previousEnv = editor.getEnvelope();
       const target = selectedRange(selection);
+      const annotationTarget = editor.selectionRangeTarget();
       editor.reset(optimistic);
       if (selectedImage) restoreImageSelection(editor, selectedImage);
       else restoreSelection(editor, target && mapSelectionTarget(previousEnv, optimistic, target));
+      if (opts.annotations && annotationTarget) {
+        const currentTarget = editor.selectionRangeTarget();
+        const blockChanged = blockText(previousEnv, annotationTarget.nodeId) !== blockText(optimistic, annotationTarget.nodeId);
+        if (blockChanged || currentTarget?.nodeId !== annotationTarget.nodeId ||
+            currentTarget.from !== annotationTarget.from || currentTarget.to !== annotationTarget.to) {
+          selectionNeedsReview = true;
+        }
+      }
     }
     applied = optimistic;
     if (opts.resolveImage && previousConfirmed && nextConfirmed && previousConfirmed !== nextConfirmed) {
@@ -260,7 +276,8 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
     element: opts.element,
     client: opts.annotations,
     session: opts.session,
-    getSelection: () => editor?.selectionRangeTarget() ?? null,
+    getSelection: annotationSelection,
+    reviewSelection: reviewAnnotationSelection,
     principalId: opts.principalId,
     focusEditor: () => editor?.view?.focus(),
   });
@@ -268,7 +285,8 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
     element: opts.element,
     client: opts.annotations,
     session: opts.session,
-    getSelection: () => editor?.selectionRangeTarget() ?? null,
+    getSelection: annotationSelection,
+    reviewSelection: reviewAnnotationSelection,
     principalId: opts.principalId,
     focusEditor: () => editor?.view?.focus(),
   });

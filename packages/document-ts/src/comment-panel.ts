@@ -22,6 +22,7 @@ import {
   AnnotationConflictError, retryOnConflict,
   type AnnotationClient, type CommentMessage, type CommentThread,
 } from "./annotation-client.js";
+import { AnnotationDraft, newAnnotationKey } from "./annotation-draft.js";
 import { mergeThread } from "./annotation-merge.js";
 import type { CollaborationSession } from "./collaboration.js";
 import { GroveError, type Target } from "./document.js";
@@ -30,17 +31,13 @@ export interface CommentPanelOptions {
   element: HTMLElement;
   client: AnnotationClient;
   session: Pick<CollaborationSession, "state" | "subscribe" | "subscribeAnnotations">;
-  /** Current selection as a Grove range, or null for a document-level comment. */
-  getSelection: () => Target | null;
+  /** Undefined requests selection review. Null is a document-level comment. */
+  getSelection: () => Target | null | undefined;
+  reviewSelection?: () => void;
   /** Current user id, used to gate edit/delete of own messages. The server
    * enforces authorization regardless; when omitted the actions stay visible. */
   principalId?: string;
   focusEditor?: () => void;
-}
-
-function newKey(): string {
-  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
-    (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function messageVersionOf(thread: CommentThread | undefined, messageId: string): number | undefined {
@@ -54,8 +51,18 @@ function anchorLabel(thread: CommentThread): string {
 }
 
 interface RunHooks {
-  success?: () => void;
+  success?: (thread: CommentThread) => void;
   failure?: (error: unknown) => void;
+}
+
+interface CommentEdit {
+  threadId: string;
+  messageId: string;
+  value: string;
+  baseVersion: number;
+  stale: boolean;
+  generation: number;
+  saving: boolean;
 }
 
 /** Mount the comment panel. Returns a teardown that unsubscribes and removes it. */
@@ -83,7 +90,11 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
   const composeButton = doc.createElement("button");
   composeButton.type = "button";
   composeButton.textContent = "Comment";
-  composeActions.append(composeButton);
+  const reviewSelection = doc.createElement("button");
+  reviewSelection.type = "button";
+  reviewSelection.textContent = "Use current selection";
+  reviewSelection.addEventListener("click", () => opts.reviewSelection?.());
+  composeActions.append(reviewSelection, composeButton);
   compose.append(composeLabel, composeHint, composeActions);
 
   const controls = doc.createElement("div");
@@ -106,10 +117,10 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
   opts.element.prepend(root);
 
   const threads = new Map<string, CommentThread>();
-  const replyDrafts = new Map<string, string>();
-  const replyKeys = new Map<string, { body: string; key: string }>();
-  let createDraft: { sig: string; key: string } | null = null;
-  let editing: { threadId: string; messageId: string; value: string; baseVersion: number; stale: boolean } | null = null;
+  type ReplyInput = Parameters<AnnotationClient["reply"]>[1];
+  const replyDrafts = new Map<string, AnnotationDraft<ReplyInput>>();
+  const createDraft = new AnnotationDraft<Parameters<AnnotationClient["createThread"]>[0]>();
+  let editing: CommentEdit | null = null;
   let includeResolved = false;
   let loaded = false;
   let lastConnection = session.state.connection;
@@ -118,7 +129,7 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
     feedback.textContent = message;
   }
 
-  function upsert(incoming: CommentThread): void {
+  function mergeIncoming(incoming: CommentThread): void {
     const merged = mergeThread(threads.get(incoming.id), incoming);
     threads.set(incoming.id, merged);
     // A newer message version under an open edit means the draft's base is
@@ -127,12 +138,16 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
       const current = messageVersionOf(merged, editing.messageId);
       if (current !== undefined && current !== editing.baseVersion) editing.stale = true;
     }
+  }
+
+  function upsert(incoming: CommentThread): void {
+    mergeIncoming(incoming);
     renderList();
   }
 
   function refresh(): void {
     client.listComments("all").then((all) => {
-      for (const thread of all) threads.set(thread.id, mergeThread(threads.get(thread.id), thread));
+      for (const thread of all) mergeIncoming(thread);
       loaded = true;
       renderList();
     }).catch((error) => {
@@ -164,6 +179,7 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
     item.append(meta);
 
     if (editing && editing.threadId === thread.id && editing.messageId === message.id) {
+      const draft = editing;
       // Surface the latest body while editing so a stale draft can be reviewed
       // against what other sessions wrote (GROVE-207).
       const latest = doc.createElement("p");
@@ -177,41 +193,57 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
       item.append(latest);
       const editInput = doc.createElement("textarea");
       editInput.rows = 2;
-      editInput.value = editing.value;
+      editInput.value = draft.value;
       editInput.setAttribute("aria-label", "Edit comment");
-      editInput.addEventListener("input", () => { if (editing) editing.value = editInput.value; });
+      editInput.addEventListener("input", () => {
+        if (editing !== draft || draft.value === editInput.value) return;
+        draft.value = editInput.value;
+        draft.generation++;
+      });
       const actions = doc.createElement("div");
       actions.className = "grove-comment-actions";
       const save = doc.createElement("button");
       save.type = "button";
       save.textContent = "Save";
-      save.disabled = editing.stale;
+      save.disabled = draft.stale || draft.saving || message.deleted;
       save.addEventListener("click", () => {
-        const target = editing;
-        if (!target) return;
-        const body = target.value;
+        if (editing !== draft || save.disabled) return;
+        const { value: body, generation, baseVersion } = draft;
         if (body.trim() === "") { say("The comment body cannot be empty."); return; }
-        run(() => client.editMessage(thread.id, message.id, { body, baseVersion: target.baseVersion }),
+        draft.saving = true;
+        save.disabled = true;
+        run(() => client.editMessage(thread.id, message.id, { body, baseVersion }),
           "Could not edit the comment.", {
-            success: () => { editing = null; },
-            failure: (error) => {
-              if (error instanceof AnnotationConflictError) {
-                if (editing) editing.stale = true;
-                say("This message changed elsewhere. Review the latest text, then save again.");
-                renderList();
+            success: (updated) => {
+              if (editing !== draft) return;
+              draft.saving = false;
+              if (draft.generation === generation) {
+                editing = null;
+              } else {
+                draft.baseVersion = messageVersionOf(updated, message.id) ?? baseVersion;
+                draft.stale = false;
               }
+            },
+            failure: (error) => {
+              if (editing !== draft) return;
+              draft.saving = false;
+              if (error instanceof AnnotationConflictError) {
+                draft.stale = true;
+                say("This message changed elsewhere. Review the latest text, then save again.");
+              }
+              renderList();
             },
           });
       });
       actions.append(save);
-      if (editing.stale) {
+      if (draft.stale && !draft.saving && !message.deleted) {
         const review = doc.createElement("button");
         review.type = "button";
         review.textContent = "Review latest text";
         review.addEventListener("click", () => {
-          if (!editing) return;
-          editing.baseVersion = message.version;
-          editing.stale = false;
+          if (editing !== draft) return;
+          draft.baseVersion = message.version;
+          draft.stale = false;
           renderList();
         });
         actions.append(review);
@@ -242,7 +274,8 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
       edit.type = "button";
       edit.textContent = "Edit";
       edit.addEventListener("click", () => {
-        editing = { threadId: thread.id, messageId: message.id, value: message.body, baseVersion: message.version, stale: false };
+        editing = { threadId: thread.id, messageId: message.id, value: message.body, baseVersion: message.version,
+          stale: false, saving: false, generation: 0 };
         renderList();
       });
       const del = doc.createElement("button");
@@ -305,30 +338,37 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
     card.append(messages);
 
     if (!thread.resolved) {
+      const draft = replyDrafts.get(thread.id) ?? new AnnotationDraft<ReplyInput>();
       const replyLabel = doc.createElement("label");
       replyLabel.textContent = "Reply";
       const replyInput = doc.createElement("textarea");
       replyInput.rows = 2;
       replyInput.setAttribute("aria-label", "Reply");
-      replyInput.value = replyDrafts.get(thread.id) ?? "";
-      replyInput.addEventListener("input", () => replyDrafts.set(thread.id, replyInput.value));
+      replyInput.value = draft.value;
       replyLabel.append(replyInput);
       const actions = doc.createElement("div");
       actions.className = "grove-comment-actions";
       const replyButton = doc.createElement("button");
       replyButton.type = "button";
       replyButton.textContent = "Reply";
-      replyButton.disabled = replyInput.value === "";
-      replyInput.addEventListener("input", () => { replyButton.disabled = replyInput.value === ""; });
+      replyButton.disabled = draft.value === "" || draft.pending;
+      replyInput.addEventListener("input", () => {
+        draft.change(replyInput.value);
+        replyDrafts.set(thread.id, draft);
+        replyButton.disabled = draft.value === "" || draft.pending;
+      });
       replyButton.addEventListener("click", () => {
-        const body = replyInput.value;
-        if (body === "") return;
-        replyDrafts.set(thread.id, body);
-        const previous = replyKeys.get(thread.id);
-        const key = previous && previous.body === body ? previous.key : newKey();
-        replyKeys.set(thread.id, { body, key });
-        run(() => client.reply(thread.id, { body, idempotencyKey: key }), "Could not post the reply.", {
-          success: () => { replyDrafts.delete(thread.id); replyKeys.delete(thread.id); },
+        if (draft.value === "" || draft.pending) return;
+        const request = draft.retry ?? { body: draft.value, idempotencyKey: newAnnotationKey() };
+        draft.start(request);
+        replyDrafts.set(thread.id, draft);
+        replyButton.disabled = true;
+        run(() => client.reply(thread.id, request), "Could not post the reply.", {
+          success: () => {
+            draft.succeed();
+            if (draft.value === "") replyDrafts.delete(thread.id);
+          },
+          failure: (error) => { draft.fail(error); renderList(); },
         });
       });
       actions.append(replyButton);
@@ -354,14 +394,26 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
     const selection = opts.getSelection();
     const connected = session.state.connection === "connected";
     const pending = session.state.pending.length;
-    composeHint.textContent = !selection
-      ? "No selection — adds a document-level comment."
-      : pending > 0
-        ? `On ${selection.nodeId}, offsets ${selection.from}–${selection.to} — waiting for ${pending} pending edit${pending === 1 ? "" : "s"} to save before anchoring.`
-        : `On ${selection.nodeId}, offsets ${selection.from}–${selection.to}`;
-    // GROVE-203: an anchored create needs a selection in confirmed coordinates;
-    // pending local edits make the optimistic selection unsafe to submit.
-    composeButton.disabled = !connected || composeInput.value.trim() === "" || (selection !== null && pending > 0);
+    const revision = session.state.confirmed?.revision;
+    const retry = !createDraft.pending && createDraft.retry;
+    if (retry) {
+      composeHint.textContent = retry.anchor
+        ? `Retry on the original selection from revision ${retry.baseRevision}.`
+        : "Retry the document comment.";
+    } else if (selection === undefined) {
+      composeHint.textContent = "Review the selection in the editor before adding an anchored comment.";
+    } else if (selection === null) {
+      composeHint.textContent = "No selection — adds a document-level comment.";
+    } else {
+      const location = `On ${selection.nodeId}, offsets ${selection.from}–${selection.to}`;
+      composeHint.textContent = pending > 0
+        ? `${location} — waiting for ${pending} pending edit${pending === 1 ? "" : "s"} to save before anchoring.`
+        : location;
+    }
+    reviewSelection.hidden = selection !== undefined || !!retry || !opts.reviewSelection;
+    reviewSelection.disabled = !connected || pending > 0;
+    composeButton.disabled = !connected || createDraft.pending || createDraft.value.trim() === "" ||
+      (!retry && (selection === undefined || (selection !== null && (pending > 0 || revision === undefined))));
     composeInput.disabled = !connected;
   }
 
@@ -376,7 +428,7 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
       // Clear draft/edit state before merging the receipt: the receipt bumps
       // the message version, which would otherwise mark the just-saved edit
       // stale (GROVE-207).
-      hooks?.success?.();
+      hooks?.success?.(result);
       upsert(result);
     } catch (error) {
       if (error instanceof AnnotationConflictError && error.thread) upsert(error.thread);
@@ -385,22 +437,27 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
     }
   }
 
-  composeInput.addEventListener("input", updateCompose);
+  composeInput.addEventListener("input", () => { createDraft.change(composeInput.value); updateCompose(); });
   composeButton.addEventListener("click", () => {
-    const body = composeInput.value.trim();
+    updateCompose();
+    const body = createDraft.value.trim();
     if (body === "" || composeButton.disabled) return;
     const anchor = opts.getSelection();
     const revision = session.state.confirmed?.revision;
-    const sig = JSON.stringify([body, anchor]);
-    const key = createDraft && createDraft.sig === sig ? createDraft.key : newKey();
-    createDraft = { sig, key };
-    run(() => client.createThread({
-      anchor, body, idempotencyKey: key,
-      ...(anchor && revision !== undefined ? { baseRevision: revision } : {}),
-    }), "Could not create the comment.", {
-      success: () => { createDraft = null; composeInput.value = ""; updateCompose(); },
+    const retry = createDraft.retry;
+    if (!retry && anchor === undefined) return;
+    const request = retry ?? {
+      anchor: anchor ? { ...anchor } : null, body, idempotencyKey: newAnnotationKey(),
+      ...(anchor ? { baseRevision: revision } : {}),
+    };
+    createDraft.start(request);
+    updateCompose();
+    run(() => client.createThread(request), "Could not create the comment.", {
+      success: () => { createDraft.succeed(); composeInput.value = createDraft.value; updateCompose(); },
       failure: (error) => {
-        if (error instanceof AnnotationConflictError && anchor) {
+        createDraft.fail(error);
+        updateCompose();
+        if (error instanceof AnnotationConflictError && request.anchor) {
           say("The document changed since you selected text. Review your selection and comment again.");
         }
       },

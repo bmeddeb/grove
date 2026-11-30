@@ -29,6 +29,7 @@ export interface CommentThread {
   documentId: string;
   tenantId: string;
   anchor: Anchor | null;
+  anchorVersion?: number;
   orphaned: boolean;
   resolved: boolean;
   createdBy: string;
@@ -48,6 +49,7 @@ export interface Suggestion {
   command: Command;
   baseRevision: number;
   anchor: Anchor | null;
+  anchorVersion?: number;
   orphaned: boolean;
   status: "open" | "accepted" | "rejected" | "withdrawn" | string;
   authorId: string;
@@ -162,6 +164,7 @@ function readThread(value: unknown): CommentThread | undefined {
     || typeof value.orphaned !== "boolean" || typeof value.resolved !== "boolean"
     || !isVersion(value.version)) return undefined;
   if (value.anchor !== null && !isAnchor(value.anchor)) return undefined;
+  if (value.anchorVersion !== undefined && !isVersion(value.anchorVersion)) return undefined;
   if (value.messages !== undefined && (!Array.isArray(value.messages) || !value.messages.every(readMessage))) return undefined;
   return value as unknown as CommentThread;
 }
@@ -172,6 +175,7 @@ function readSuggestion(value: unknown): Suggestion | undefined {
     || !isString(value.status) || typeof value.orphaned !== "boolean"
     || !isVersion(value.baseRevision) || !isVersion(value.version)) return undefined;
   if (value.anchor !== null && !isAnchor(value.anchor)) return undefined;
+  if (value.anchorVersion !== undefined && !isVersion(value.anchorVersion)) return undefined;
   if (!isRecord(value.command) || !isString(value.command.type)) return undefined;
   return value as unknown as Suggestion;
 }

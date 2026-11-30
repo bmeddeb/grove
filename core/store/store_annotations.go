@@ -17,7 +17,7 @@ import (
 
 // sqliteAnnotationSchema upgrades an existing SQLite catalog with the durable
 // comment and suggestion entities (GROVE-41 S3). It mirrors
-// PostgreSQL migrations 0005 through 0007. Flags are stored as 0/1 integers
+// PostgreSQL annotation migrations. Flags are stored as 0/1 integers
 // so both drivers bind them identically.
 const sqliteAnnotationSchema = `
 CREATE TABLE IF NOT EXISTS comment_thread (
@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS comment_thread (
   orphaned INT NOT NULL DEFAULT 0, resolved INT NOT NULL DEFAULT 0,
   created_by TEXT, created_at TIMESTAMP, resolved_by TEXT, resolved_at TIMESTAMP,
   version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT, response_json TEXT,
-  message_sequence INTEGER NOT NULL DEFAULT 0,
+  message_sequence INTEGER NOT NULL DEFAULT 0, anchor_version INTEGER NOT NULL DEFAULT 1,
   FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS comment_thread_idempotency ON comment_thread (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS suggestion (
   status TEXT NOT NULL DEFAULT 'open', author_id TEXT, created_at TIMESTAMP,
   decided_by TEXT, decided_at TIMESTAMP, result_revision INT,
   version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT, response_json TEXT,
+  anchor_version INTEGER NOT NULL DEFAULT 1,
   FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS suggestion_idempotency ON suggestion (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -458,7 +459,7 @@ func saveMessageHistory(tx *storeTx, threadID, messageID, body string) error {
 
 type rowScanner interface{ Scan(dest ...any) error }
 
-const threadColumns = `id,document_id,tenant_id,anchor,orphaned,resolved,created_by,created_at,resolved_by,resolved_at,version`
+const threadColumns = `id,document_id,tenant_id,anchor,orphaned,resolved,created_by,created_at,resolved_by,resolved_at,version,anchor_version`
 
 func scanThread(sc rowScanner) (*annotation.Thread, error) {
 	t := &annotation.Thread{}
@@ -466,7 +467,7 @@ func scanThread(sc rowScanner) (*annotation.Thread, error) {
 	var resolvedAt sql.NullTime
 	var orphaned, resolved int
 	err := sc.Scan(&t.ID, &t.DocumentID, &t.TenantID, &anchor, &orphaned, &resolved,
-		&t.CreatedBy, &t.CreatedAt, &resolvedBy, &resolvedAt, &t.Version)
+		&t.CreatedBy, &t.CreatedAt, &resolvedBy, &resolvedAt, &t.Version, &t.AnchorVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -500,7 +501,7 @@ func scanMessage(sc rowScanner, extraColumns ...any) (*annotation.Message, error
 	return m, nil
 }
 
-const suggestionColumns = `id,document_id,tenant_id,command,base_revision,anchor,orphaned,status,author_id,created_at,decided_by,decided_at,result_revision,version`
+const suggestionColumns = `id,document_id,tenant_id,command,base_revision,anchor,orphaned,status,author_id,created_at,decided_by,decided_at,result_revision,version,anchor_version`
 
 func scanSuggestion(sc rowScanner) (*annotation.Suggestion, error) {
 	sg := &annotation.Suggestion{}
@@ -509,7 +510,7 @@ func scanSuggestion(sc rowScanner) (*annotation.Suggestion, error) {
 	var resultRevision sql.NullInt64
 	var orphaned int
 	err := sc.Scan(&sg.ID, &sg.DocumentID, &sg.TenantID, &command, &sg.BaseRevision, &anchor, &orphaned,
-		&sg.Status, &sg.AuthorID, &sg.CreatedAt, &decidedBy, &decidedAt, &resultRevision, &sg.Version)
+		&sg.Status, &sg.AuthorID, &sg.CreatedAt, &decidedBy, &decidedAt, &resultRevision, &sg.Version, &sg.AnchorVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -582,6 +583,9 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 	}
 	if !s.validID(actor) || actor == "" {
 		return nil, annotationErr(document.CodeInvalidCommand, "a valid actor is required")
+	}
+	if baseRevision < 0 {
+		return nil, annotationErr(document.CodeInvalidCommand, "base revision cannot be negative")
 	}
 	normalized, err := annotation.NormalizeBody(body)
 	if err != nil {
@@ -1256,9 +1260,8 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 	transitions := []collaboration.Transition{{Before: before, After: after, Command: cmd}}
 
 	type anchoredRow struct {
-		id       string
-		anchor   annotation.Anchor
-		resolved bool
+		id     string
+		anchor annotation.Anchor
 	}
 	collect := func(query string) ([]anchoredRow, error) {
 		rows, err := tx.Query(query, head.documentID)
@@ -1269,20 +1272,19 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 		var out []anchoredRow
 		for rows.Next() {
 			var id, anchorStr string
-			var resolved int
-			if err := rows.Scan(&id, &anchorStr, &resolved); err != nil {
+			if err := rows.Scan(&id, &anchorStr); err != nil {
 				return nil, err
 			}
 			a := unmarshalAnchor(sql.NullString{String: anchorStr, Valid: true})
 			if a == nil {
 				continue
 			}
-			out = append(out, anchoredRow{id: id, anchor: *a, resolved: resolved != 0})
+			out = append(out, anchoredRow{id: id, anchor: *a})
 		}
 		return out, rows.Err()
 	}
 
-	threads, err := collect(`SELECT id, anchor, resolved FROM comment_thread WHERE document_id=? AND orphaned=0 AND anchor IS NOT NULL`)
+	threads, err := collect(`SELECT id, anchor FROM comment_thread WHERE document_id=? AND orphaned=0 AND anchor IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -1293,18 +1295,16 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 			return err
 		}
 		if changed {
-			if _, err := tx.Exec(`UPDATE comment_thread SET anchor=?, orphaned=? WHERE id=?`, marshalAnchor(t.Anchor), b2i(t.Orphaned), r.id); err != nil {
+			if _, err := tx.Exec(`UPDATE comment_thread SET anchor=?, orphaned=?, anchor_version=anchor_version+1 WHERE id=?`, marshalAnchor(t.Anchor), b2i(t.Orphaned), r.id); err != nil {
 				return err
 			}
-			if !r.resolved {
-				if err := queueAnnotationEvent(tx, head.documentID, head.revision+1, "comment", "anchored", r.id, "{}"); err != nil {
-					return err
-				}
+			if err := queueAnnotationEvent(tx, head.documentID, head.revision+1, "comment", "anchored", r.id, "{}"); err != nil {
+				return err
 			}
 		}
 	}
 
-	suggestions, err := collect(`SELECT id, anchor, 0 FROM suggestion WHERE document_id=? AND status='open' AND orphaned=0 AND anchor IS NOT NULL`)
+	suggestions, err := collect(`SELECT id, anchor FROM suggestion WHERE document_id=? AND status='open' AND orphaned=0 AND anchor IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -1315,7 +1315,7 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 			return err
 		}
 		if changed {
-			if _, err := tx.Exec(`UPDATE suggestion SET anchor=?, orphaned=? WHERE id=?`, marshalAnchor(sg.Anchor), b2i(sg.Orphaned), r.id); err != nil {
+			if _, err := tx.Exec(`UPDATE suggestion SET anchor=?, orphaned=?, anchor_version=anchor_version+1 WHERE id=?`, marshalAnchor(sg.Anchor), b2i(sg.Orphaned), r.id); err != nil {
 				return err
 			}
 			if err := queueAnnotationEvent(tx, head.documentID, head.revision+1, "suggestion", "anchored", r.id, "{}"); err != nil {
