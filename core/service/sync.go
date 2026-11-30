@@ -70,6 +70,11 @@ type syncBackend[Snapshot, Command, Selection any] struct {
 	validSelection   func(*Selection) bool
 	humanWritersOnly bool
 	strictMessages   bool
+	// subscribeAnnotations, when set, attaches the socket to the document's
+	// annotation broadcast stream. Only the document backend sets it; the
+	// workbook backend leaves it nil and sees no annotation events.
+	subscribeAnnotations   func(docID string) chan annotationEvent
+	unsubscribeAnnotations func(docID string, ch chan annotationEvent)
 }
 
 func decodeSyncMessage(raw []byte, target any, strict bool) error {
@@ -139,6 +144,7 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return syncResult[document.Envelope]{}, err
 			}
+			s.broadcastAnchored(id)
 			return syncResult[document.Envelope]{Snapshot: result.Snapshot, Revision: result.Revision, Hash: result.Hash, Replayed: result.Replayed, TextEdit: result.TextEdit}, nil
 		},
 		listPeers:  s.Store.SyncPeers,
@@ -146,6 +152,8 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 		validSelection: func(target *document.Target) bool {
 			return target.NodeID != "" && target.From >= 0 && target.To >= target.From
 		},
+		subscribeAnnotations:   s.annotations.subscribe,
+		unsubscribeAnnotations: s.annotations.unsubscribe,
 	})
 }
 
@@ -179,6 +187,10 @@ func serveCollaboration[Snapshot, Command, Selection any](s *Service, w http.Res
 		}
 		return
 	}
+	if socket.backend.subscribeAnnotations != nil {
+		socket.annotations = socket.backend.subscribeAnnotations(socket.docID)
+		defer socket.backend.unsubscribeAnnotations(socket.docID, socket.annotations)
+	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		Subprotocols:   []string{syncProtocol},
@@ -206,6 +218,7 @@ type syncSocket[Snapshot, Command, Selection any] struct {
 	peer       store.SyncPeerFor[Selection]
 	revision   int64
 	peers      []store.SyncPeerFor[Selection]
+	annotations chan annotationEvent
 }
 
 func (socket *syncSocket[Snapshot, Command, Selection]) authorize(write bool) *Error {
@@ -411,6 +424,19 @@ func (socket *syncSocket[Snapshot, Command, Selection]) run() {
 			}
 		case <-poll.C:
 			if err := socket.refresh(ctx); err != nil {
+				return
+			}
+		case ev, ok := <-socket.annotations:
+			if !ok {
+				socket.annotations = nil
+				continue
+			}
+			// Annotation events never carry a revision or snapshot and never
+			// advance the confirmed content revision.
+			writeCtx, cancel := context.WithTimeout(ctx, syncWriteTimeout)
+			err := wsjson.Write(writeCtx, socket.conn, ev)
+			cancel()
+			if err != nil {
 				return
 			}
 		case <-renew.C:

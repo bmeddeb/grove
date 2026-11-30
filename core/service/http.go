@@ -54,6 +54,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/documents/{id}/sync", s.serveSync)
 	mux.HandleFunc("GET /v1/documents/{id}/assets/{assetId}", s.serveDocumentImage)
 	s.registerWorkbookRoutes(mux)
+	s.registerAnnotationRoutes(mux)
 
 	mux.HandleFunc("POST /v1/documents", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

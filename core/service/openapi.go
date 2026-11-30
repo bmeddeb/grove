@@ -104,12 +104,245 @@ const openapiSpec = `{
     "/v1/documents/{id}/sync": {
       "get": {
         "summary": "Open a Grove collaboration WebSocket",
-        "description": "Upgrade using the grove.sync.v1 subprotocol and a verified Grove token. See docs/architecture/COLLABORATION.md for message shapes and reconnect semantics.",
+        "description": "Upgrade using the grove.sync.v1 subprotocol and a verified Grove token. See docs/architecture/COLLABORATION.md for message shapes and reconnect semantics. The socket also broadcasts additive annotation events (see AnnotationEvent) for comment and suggestion lifecycle changes, including anchored events after a content acceptance; these carry no revision or snapshot.",
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "responses": { "101": { "description": "WebSocket upgrade" }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" } }
       }
     },
     "/v1/documents/{id}/operations": { "get": { "summary": "Cursor-paginated audit log", "description": "Restore operations include restoredFromRevision.", "responses": { "200": { "description": "ok" } } } },
+    "/v1/documents/{id}/comments": {
+      "post": {
+        "summary": "Create a comment thread",
+        "description": "Requires comment permission (owner, editor, or commenter). An optional anchor addresses a text range; omit it for a document-level comment. A keyed create replays its stored thread. Annotations never advance the content revision.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["body"], "properties": {
+            "anchor": { "$ref": "#/components/schemas/AnnotationAnchor" },
+            "body": { "type": "string", "minLength": 1, "description": "Up to 10000 Unicode code points after normalization." },
+            "idempotencyKey": { "type": "string", "description": "Optional retry key; reuse only for the same request." }
+          }
+        } } } },
+        "responses": {
+          "201": { "description": "Created thread", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommentThread" } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "get": {
+        "summary": "List comment threads",
+        "description": "Requires document read permission. Filter by status; an omitted filter returns all threads.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["open", "resolved", "all"], "default": "all" } }
+        ],
+        "responses": {
+          "200": { "description": "Threads with their messages", "content": { "application/json": { "schema": { "type": "object", "required": ["threads"], "properties": { "threads": { "type": "array", "items": { "$ref": "#/components/schemas/CommentThread" } } } } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/documents/{id}/comments/{threadId}/messages": { "post": {
+      "summary": "Reply to a comment thread",
+      "description": "Requires comment permission. A keyed reply replays its stored reply-time state.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "threadId", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object", "required": ["body"], "properties": {
+          "body": { "type": "string", "minLength": 1 }, "idempotencyKey": { "type": "string" }
+        }
+      } } } },
+      "responses": {
+        "201": { "description": "Thread including the new reply", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommentThread" } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+        "409": { "$ref": "#/components/responses/Error" }
+      }
+    } },
+    "/v1/documents/{id}/comments/{threadId}/messages/{msgId}": {
+      "patch": {
+        "summary": "Edit a comment message",
+        "description": "Only the message author with comment permission may edit. baseVersion must match the message version; a stale edit returns conflict with the current thread.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "threadId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "msgId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["body", "baseVersion"], "properties": {
+            "body": { "type": "string", "minLength": 1 }, "baseVersion": { "type": "integer", "format": "int64", "minimum": 1 }
+          }
+        } } } },
+        "responses": {
+          "200": { "description": "Updated thread", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommentThread" } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+          "409": { "description": "Stale baseVersion; the body includes the current thread.", "content": { "application/json": { "schema": { "allOf": [
+            { "$ref": "#/components/schemas/Error" }, { "type": "object", "properties": { "thread": { "$ref": "#/components/schemas/CommentThread" } } }
+          ] } } } }
+        }
+      },
+      "delete": {
+        "summary": "Delete a comment message",
+        "description": "Only the message author with comment permission may delete. The message becomes a tombstone; the thread is retained.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "threadId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "msgId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["baseVersion"], "properties": { "baseVersion": { "type": "integer", "format": "int64", "minimum": 1 } }
+        } } } },
+        "responses": {
+          "200": { "description": "Updated thread", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommentThread" } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/documents/{id}/comments/{threadId}/resolve": { "post": {
+      "summary": "Resolve a comment thread",
+      "description": "The thread author or a principal with write permission (owner or editor) may resolve. baseVersion must match the thread version.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "threadId", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object", "required": ["baseVersion"], "properties": { "baseVersion": { "type": "integer", "format": "int64", "minimum": 1 } }
+      } } } },
+      "responses": {
+        "200": { "description": "Resolved thread", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommentThread" } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+        "409": { "$ref": "#/components/responses/Error" }
+      }
+    } },
+    "/v1/documents/{id}/comments/{threadId}/reopen": { "post": {
+      "summary": "Reopen a resolved comment thread",
+      "description": "The thread author or a principal with write permission may reopen. baseVersion must match the thread version.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "threadId", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object", "required": ["baseVersion"], "properties": { "baseVersion": { "type": "integer", "format": "int64", "minimum": 1 } }
+      } } } },
+      "responses": {
+        "200": { "description": "Reopened thread", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommentThread" } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+        "409": { "$ref": "#/components/responses/Error" }
+      }
+    } },
+    "/v1/documents/{id}/suggestions": {
+      "post": {
+        "summary": "Propose a suggestion",
+        "description": "Requires write permission (owner or editor). A suggestion is one held document command plus the revision it was authored against; it does not change content until accepted.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["baseRevision", "command"], "properties": {
+            "baseRevision": { "type": "integer", "format": "int64", "minimum": 1 },
+            "idempotencyKey": { "type": "string" },
+            "command": { "$ref": "#/components/schemas/Command" }
+          }
+        } } } },
+        "responses": {
+          "201": { "description": "Proposed suggestion", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Suggestion" } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "get": {
+        "summary": "List suggestions",
+        "description": "Requires document read permission. Filter by status; an omitted filter returns all suggestions.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["open", "accepted", "rejected", "withdrawn", "all"], "default": "all" } }
+        ],
+        "responses": {
+          "200": { "description": "Suggestions", "content": { "application/json": { "schema": { "type": "object", "required": ["suggestions"], "properties": { "suggestions": { "type": "array", "items": { "$ref": "#/components/schemas/Suggestion" } } } } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/documents/{id}/suggestions/{sid}/accept": { "post": {
+      "summary": "Accept a suggestion",
+      "description": "Requires write permission. Accepts through the ordinary command path with rebase. On a content conflict the suggestion stays open and the response carries the current suggestion and document head so the reviewer can rebase or reject. The acceptor is recorded as the operation actor; the proposer remains the suggestion author.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "sid", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object", "required": ["baseVersion"], "properties": { "baseVersion": { "type": "integer", "format": "int64", "minimum": 1 } }
+      } } } },
+      "responses": {
+        "200": { "description": "Accepted suggestion and the resulting document revision", "content": { "application/json": { "schema": {
+          "type": "object", "required": ["suggestion", "revision", "hash", "snapshot"], "properties": {
+            "suggestion": { "$ref": "#/components/schemas/Suggestion" },
+            "revision": { "type": "integer", "format": "int64", "minimum": 1 },
+            "hash": { "type": "string" }, "snapshot": { "$ref": "#/components/schemas/DocumentSnapshotV1" }
+          }
+        } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+        "409": { "description": "Content conflict; the suggestion stays open. The body includes the current suggestion and document head revision.", "content": { "application/json": { "schema": { "allOf": [
+          { "$ref": "#/components/schemas/Error" },
+          { "type": "object", "properties": { "suggestion": { "$ref": "#/components/schemas/Suggestion" }, "revision": { "type": "integer", "format": "int64", "minimum": 1 } } }
+        ] } } } }
+      }
+    } },
+    "/v1/documents/{id}/suggestions/{sid}/reject": { "post": {
+      "summary": "Reject a suggestion",
+      "description": "Requires write permission. baseVersion must match the suggestion version.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "sid", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object", "required": ["baseVersion"], "properties": { "baseVersion": { "type": "integer", "format": "int64", "minimum": 1 } }
+      } } } },
+      "responses": {
+        "200": { "description": "Rejected suggestion", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Suggestion" } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+        "409": { "$ref": "#/components/responses/Error" }
+      }
+    } },
+    "/v1/documents/{id}/suggestions/{sid}/withdraw": { "post": {
+      "summary": "Withdraw a suggestion",
+      "description": "Only the proposing author with write permission may withdraw. baseVersion must match the suggestion version.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "sid", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object", "required": ["baseVersion"], "properties": { "baseVersion": { "type": "integer", "format": "int64", "minimum": 1 } }
+      } } } },
+      "responses": {
+        "200": { "description": "Withdrawn suggestion", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Suggestion" } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+        "409": { "$ref": "#/components/responses/Error" }
+      }
+    } },
     "/v1/workbooks": { "post": {
       "summary": "Create a workbook at revision 1",
       "description": "Requires a human principal with tenant write access. Omit the envelope to create a blank workbook. The request limit is 32 MiB.",
@@ -475,6 +708,67 @@ const openapiSpec = `{
           { "type": "object", "required": ["target"], "properties": { "type": { "enum": ["document.removeImage"] }, "target": { "$ref": "#/components/schemas/DocumentBlockTargetV1" } } },
           { "type": "object", "description": "Replace the page setup. Omit pageSetup or send null to restore default settings.", "properties": { "type": { "enum": ["document.setPageSetup"] } } }
         ]
+      },
+      "AnnotationAnchor": {
+        "type": "object", "nullable": true,
+        "description": "Addresses a text range by stable node ID. Offsets count Unicode code points; the end offset is exclusive. A null anchor marks a document-level comment. Reuses the collaboration addressing type.",
+        "required": ["nodeId"], "properties": {
+          "nodeId": { "type": "string", "minLength": 1 },
+          "from": { "type": "integer", "minimum": 0 },
+          "to": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "CommentMessage": {
+        "type": "object", "required": ["id", "threadId", "authorId", "createdAt", "body", "deleted", "version"],
+        "properties": {
+          "id": { "type": "string" }, "threadId": { "type": "string" }, "tenantId": { "type": "string" },
+          "authorId": { "type": "string" }, "createdAt": { "type": "string", "format": "date-time" },
+          "editedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "body": { "type": "string", "description": "Empty for a deleted tombstone." },
+          "deleted": { "type": "boolean" }, "version": { "type": "integer", "format": "int64", "minimum": 1 }
+        }
+      },
+      "CommentThread": {
+        "type": "object", "required": ["id", "documentId", "orphaned", "resolved", "createdBy", "createdAt", "version"],
+        "properties": {
+          "id": { "type": "string" }, "documentId": { "type": "string" }, "tenantId": { "type": "string" },
+          "anchor": { "$ref": "#/components/schemas/AnnotationAnchor" },
+          "orphaned": { "type": "boolean", "description": "True when the anchored range no longer exists; the frozen anchor is retained." },
+          "resolved": { "type": "boolean" },
+          "createdBy": { "type": "string" }, "createdAt": { "type": "string", "format": "date-time" },
+          "resolvedBy": { "type": "string" }, "resolvedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "version": { "type": "integer", "format": "int64", "minimum": 1 },
+          "messages": { "type": "array", "items": { "$ref": "#/components/schemas/CommentMessage" } }
+        }
+      },
+      "Suggestion": {
+        "type": "object", "required": ["id", "documentId", "command", "baseRevision", "orphaned", "status", "authorId", "createdAt", "version"],
+        "properties": {
+          "id": { "type": "string" }, "documentId": { "type": "string" }, "tenantId": { "type": "string" },
+          "command": { "$ref": "#/components/schemas/Command" },
+          "baseRevision": { "type": "integer", "format": "int64", "minimum": 1 },
+          "anchor": { "$ref": "#/components/schemas/AnnotationAnchor" },
+          "orphaned": { "type": "boolean" },
+          "status": { "type": "string", "enum": ["open", "accepted", "rejected", "withdrawn"] },
+          "authorId": { "type": "string", "description": "The proposer; retained after acceptance." },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "decidedBy": { "type": "string", "description": "The acceptor, rejector, or withdrawer." },
+          "decidedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "resultRevision": { "type": "integer", "format": "int64", "minimum": 1, "description": "Document revision created by acceptance." },
+          "version": { "type": "integer", "format": "int64", "minimum": 1 }
+        }
+      },
+      "AnnotationEvent": {
+        "type": "object", "required": ["type", "kind", "action"],
+        "description": "Additive collaboration socket broadcast for comment and suggestion lifecycle changes. Carries no revision or snapshot and never advances the client's confirmed content revision. Existing clients ignore unknown event types. Only the payload fields relevant to the action are set.",
+        "properties": {
+          "type": { "type": "string", "enum": ["annotation"] },
+          "kind": { "type": "string", "enum": ["comment", "suggestion"] },
+          "action": { "type": "string", "enum": ["created", "replied", "edited", "deleted", "resolved", "reopened", "proposed", "accepted", "rejected", "withdrawn", "anchored"] },
+          "thread": { "$ref": "#/components/schemas/CommentThread" },
+          "message": { "$ref": "#/components/schemas/CommentMessage" },
+          "suggestion": { "$ref": "#/components/schemas/Suggestion" }
+        }
       }
     }
   }
