@@ -160,7 +160,36 @@ func transformAnchorStep(anchor Anchor, oldText []rune, transition Transition) (
 			return remapByOffsets(anchor, startBounds, endBounds)
 		}
 	}
+	// A restore (or any edit aimed elsewhere) may truncate this block to a
+	// surviving prefix. Anchors wholly inside the prefix stay live; a range
+	// overlapping the removed suffix keeps its surviving part; anything wholly
+	// past the prefix orphans at its frozen range (GROVE-179).
+	if runePrefix(oldText, newText) {
+		clamped, orphaned := clampAnchorToPrefix(anchor, len(newText))
+		return clamped, orphaned, nil
+	}
 	return anchor, true, nil
+}
+
+// clampAnchorToPrefix maps an anchor through a truncation of its block text to
+// the surviving prefix of length n. A collapsed point at or before the boundary
+// survives; a point past it orphans. A range starting at or past the boundary
+// orphans; a range overlapping the boundary keeps [From,n); a range wholly inside
+// the prefix is unchanged (GROVE-179).
+func clampAnchorToPrefix(anchor Anchor, n int) (Anchor, bool) {
+	if anchor.From == anchor.To {
+		if anchor.From > n {
+			return anchor, true
+		}
+		return anchor, false
+	}
+	if anchor.From >= n {
+		return anchor, true
+	}
+	if anchor.To > n {
+		anchor.To = n
+	}
+	return anchor, false
 }
 
 func runePrefix(text, prefix []rune) bool {

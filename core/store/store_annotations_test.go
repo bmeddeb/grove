@@ -683,6 +683,68 @@ func testRestoreTransformsAnchors(t *testing.T, open func() (*Store, error)) {
 	}
 }
 
+func TestRestoreKeepsPrefixAnchors(t *testing.T) {
+	testRestoreKeepsPrefixAnchors(t, sqliteOpen(t))
+}
+
+func TestRestoreKeepsPrefixAnchorsPostgres(t *testing.T) {
+	testRestoreKeepsPrefixAnchors(t, postgresOpen(t))
+}
+
+// A restore that truncates a block to a surviving prefix keeps anchors wholly
+// inside the prefix live, clamps ranges overlapping the removed suffix to the
+// boundary, and orphans anchors wholly inside the suffix at their frozen range.
+// Threads and suggestions follow the same rule (GROVE-179).
+func testRestoreKeepsPrefixAnchors(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+	if _, err := s.SubmitCommand(docID, actor, 1, "grow", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 4, To: 4}, Text: "ef"}); err != nil {
+		t.Fatal(err)
+	}
+	prefix, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 1, To: 3}, "prefix", "pk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 4, To: 6}, "suffix", "sk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlap, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 3, To: 5}, "overlap", "ok", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, err := s.ProposeSuggestion(docID, actor, document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 1, To: 3}, Text: "Y"}, 2, "sgk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RestoreDocumentVersion(docID, actor, RestoreDocumentRequest{Revision: 1, BaseRevision: 2, IdempotencyKey: "restore"}); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	check := func(id string, wantFrom, wantTo int, wantOrphaned bool) {
+		t.Helper()
+		got, err := s.GetThread(docID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Orphaned != wantOrphaned || got.Anchor == nil || got.Anchor.From != wantFrom || got.Anchor.To != wantTo {
+			t.Fatalf("thread %s = %+v orphaned=%v; want [%d,%d) orphaned=%v", id, got.Anchor, got.Orphaned, wantFrom, wantTo, wantOrphaned)
+		}
+	}
+	check(prefix.ID, 1, 3, false)  // wholly inside the surviving prefix "abcd"
+	check(overlap.ID, 3, 4, false) // overlaps the removed suffix: clamped to the boundary
+	check(suffix.ID, 4, 6, true)   // wholly inside the removed suffix: frozen orphan
+	gotSg, err := s.GetSuggestion(docID, sg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSg.Orphaned || gotSg.Anchor == nil || gotSg.Anchor.From != 1 || gotSg.Anchor.To != 3 {
+		t.Fatalf("suggestion in prefix must stay live [1,3): %+v orphaned=%v", gotSg.Anchor, gotSg.Orphaned)
+	}
+	if _, err := s.SubmitCommand(docID, actor, 3, "ins", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatalf("editor write after truncating restore: %v", err)
+	}
+	check(prefix.ID, 2, 4, false)
+}
+
 func TestCreateThreadReplaysOriginalResponse(t *testing.T) {
 	testCreateThreadReplaysOriginalResponse(t, sqliteOpen(t))
 }

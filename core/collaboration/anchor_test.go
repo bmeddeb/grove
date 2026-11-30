@@ -94,3 +94,39 @@ func TestValidateAnchorBounds(t *testing.T) {
 		t.Fatal("UTF-16-length bound accepted")
 	}
 }
+
+// A command aimed elsewhere that truncates the anchor block to a surviving
+// prefix (a restore) keeps anchors inside the prefix, clamps ranges overlapping
+// the removed suffix, and orphans anything wholly past the prefix (GROVE-179).
+func TestTransformAnchorTruncatedPrefix(t *testing.T) {
+	before := snapshot(paragraph("p", "abcdef"))
+	after := snapshot(paragraph("p", "abcd"))
+	tr := Transition{Before: before, After: after, Command: document.Command{Type: "document.restoreVersion"}}
+	for _, tc := range []struct {
+		name         string
+		from, to     int
+		wantFrom     int
+		wantTo       int
+		wantOrphaned bool
+	}{
+		{"collapsed inside prefix", 2, 2, 2, 2, false},
+		{"collapsed at boundary", 4, 4, 4, 4, false},
+		{"collapsed past prefix", 5, 5, 5, 5, true},
+		{"range inside prefix", 1, 3, 1, 3, false},
+		{"range overlapping suffix", 3, 5, 3, 4, false},
+		{"range starting at boundary", 4, 6, 4, 6, true},
+		{"range wholly in suffix", 5, 6, 5, 6, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			anchor := Anchor{NodeID: "p", From: tc.from, To: tc.to}
+			got, orphaned, err := TransformAnchor(anchor, []Transition{tr})
+			if err != nil {
+				t.Fatalf("transform: %v", err)
+			}
+			if orphaned != tc.wantOrphaned || got.From != tc.wantFrom || got.To != tc.wantTo {
+				t.Fatalf("[%d,%d) -> [%d,%d) orphaned=%v; want [%d,%d) orphaned=%v",
+					tc.from, tc.to, got.From, got.To, orphaned, tc.wantFrom, tc.wantTo, tc.wantOrphaned)
+			}
+		})
+	}
+}
