@@ -170,6 +170,82 @@ func decodeThreadResponse(stored string) (*annotation.Thread, error) {
 	return &t, nil
 }
 
+// replySnapshot is the bounded durable record a keyed reply stores so an exact
+// retry replays the state the reply first returned (GROVE-184). Thread is the
+// thread wrapper at reply time (metadata, anchor, resolution, version) with no
+// messages; Reply is the new message's original; Prior carries the predecessors
+// whose reply-time state cannot be recovered from their own stored original —
+// messages already edited or deleted (version != 1) and unkeyed messages (no
+// stored original). Unedited keyed predecessors are reconstructed from their
+// own row, so the common case stays O(1) per reply (GROVE-181).
+type replySnapshot struct {
+	Thread annotation.Thread    `json:"thread"`
+	Reply  annotation.Message   `json:"reply"`
+	Prior  []annotation.Message `json:"prior,omitempty"`
+}
+
+// storedResponseKind distinguishes the response_json formats a comment_message
+// row may carry: a legacy full-thread reply snapshot (GROVE-175), the bounded
+// replySnapshot (GROVE-184), or a compact per-message original (GROVE-181 root
+// messages and legacy compact replies).
+type storedResponseKind int
+
+const (
+	storedMessage storedResponseKind = iota
+	storedThread
+	storedReplySnapshot
+)
+
+func classifyStoredResponse(stored string) storedResponseKind {
+	var probe struct {
+		Reply    json.RawMessage `json:"reply"`
+		Messages json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(stored), &probe); err != nil {
+		return storedMessage
+	}
+	switch {
+	case len(probe.Reply) > 0:
+		return storedReplySnapshot
+	case len(probe.Messages) > 0:
+		return storedThread
+	default:
+		return storedMessage
+	}
+}
+
+// decodeStoredMessage extracts a message's original body/version/editedAt from
+// any stored response format, so a later reply can reconstruct a predecessor
+// regardless of which format wrote its row (GROVE-183). A legacy full-thread
+// snapshot is searched by message ID; found is false when the ID is absent, so
+// the caller falls back to the live row.
+func decodeStoredMessage(stored, messageID string) (m annotation.Message, found bool, err error) {
+	switch classifyStoredResponse(stored) {
+	case storedReplySnapshot:
+		var rs replySnapshot
+		if err := json.Unmarshal([]byte(stored), &rs); err != nil {
+			return annotation.Message{}, false, err
+		}
+		return rs.Reply, true, nil
+	case storedThread:
+		var t annotation.Thread
+		if err := json.Unmarshal([]byte(stored), &t); err != nil {
+			return annotation.Message{}, false, err
+		}
+		for _, msg := range t.Messages {
+			if msg.ID == messageID {
+				return msg, true, nil
+			}
+		}
+		return annotation.Message{}, false, nil
+	default:
+		if err := json.Unmarshal([]byte(stored), &m); err != nil {
+			return annotation.Message{}, false, err
+		}
+		return m, true, nil
+	}
+}
+
 // applyCurrentTombstones re-applies the live deleted state to a stored thread
 // snapshot. A replay returns the original bodies and versions, but a message
 // deleted after the snapshot was stored must still withhold its body and show
@@ -203,31 +279,73 @@ func (s *Store) applyCurrentTombstones(tx *storeTx, threadID string, t *annotati
 }
 
 // reconstructReplySnapshot rebuilds the thread snapshot a keyed reply first
-// returned without storing the whole thread per reply (GROVE-181). It walks the
-// live messages in order up to and including the replayed reply: each message's
-// stored original (response_json) supplies its historical body and version, the
-// live row supplies ordering and the current tombstone, and a message with no
-// stored original (an unkeyed reply) contributes its live body. The thread
-// wrapper comes from the original create snapshot when present, else the live
-// thread. Deleted messages withhold their body (GROVE-176).
+// returned. It dispatches on the stored response format (GROVE-183): a legacy
+// full-thread snapshot is replayed directly with current tombstones; the bounded
+// replySnapshot replays the reply-time wrapper, the reply's original, and the
+// captured predecessors; a compact per-message record falls back to the create
+// wrapper. Predecessors are walked in live order up to and including the replayed
+// reply, each restored to its reply-time body/version, and deleted messages
+// withhold their body (GROVE-176).
 func (s *Store) reconstructReplySnapshot(tx *storeTx, docID, threadID, messageID string) (*annotation.Thread, error) {
-	var base *annotation.Thread
+	var response sql.NullString
+	if err := tx.QueryRow("SELECT response_json FROM comment_message WHERE id=? AND thread_id=? AND document_id=?", messageID, threadID, docID).Scan(&response); err != nil {
+		return nil, err
+	}
+	if !response.Valid {
+		return s.threadWithMessages(tx, docID, threadID)
+	}
+	switch classifyStoredResponse(response.String) {
+	case storedThread:
+		t, err := decodeThreadResponse(response.String)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.applyCurrentTombstones(tx, threadID, t); err != nil {
+			return nil, err
+		}
+		return t, nil
+	case storedReplySnapshot:
+		var rs replySnapshot
+		if err := json.Unmarshal([]byte(response.String), &rs); err != nil {
+			return nil, err
+		}
+		return s.assembleReplySnapshot(tx, threadID, messageID, rs.Thread, rs.Reply, rs.Prior)
+	default:
+		var m annotation.Message
+		if err := json.Unmarshal([]byte(response.String), &m); err != nil {
+			return nil, err
+		}
+		base, err := s.createWrapper(tx, docID, threadID)
+		if err != nil {
+			return nil, err
+		}
+		return s.assembleReplySnapshot(tx, threadID, messageID, *base, m, nil)
+	}
+}
+
+// createWrapper returns the thread wrapper from the original create snapshot
+// when present, else the live thread row. Used for legacy compact reply records
+// that did not store a reply-time wrapper.
+func (s *Store) createWrapper(tx *storeTx, docID, threadID string) (*annotation.Thread, error) {
 	var createResponse sql.NullString
 	if err := tx.QueryRow("SELECT response_json FROM comment_thread WHERE id=? AND document_id=?", threadID, docID).Scan(&createResponse); err != nil {
 		return nil, err
 	}
 	if createResponse.Valid {
-		t, err := decodeThreadResponse(createResponse.String)
-		if err != nil {
-			return nil, err
-		}
-		base = t
-	} else {
-		t, err := scanThread(tx.QueryRow("SELECT "+threadColumns+" FROM comment_thread WHERE id=? AND document_id=?", threadID, docID))
-		if err != nil {
-			return nil, err
-		}
-		base = t
+		return decodeThreadResponse(createResponse.String)
+	}
+	return scanThread(tx.QueryRow("SELECT " + threadColumns + " FROM comment_thread WHERE id=? AND document_id=?", threadID, docID))
+}
+
+// assembleReplySnapshot walks the live messages in order up to and including the
+// replayed reply, restoring each to its reply-time state: the replayed reply uses
+// its stored original, a captured predecessor uses its captured state, and any
+// other predecessor uses its own stored original (any format) or, lacking one,
+// its live body. The live row supplies identity, order, and the current tombstone.
+func (s *Store) assembleReplySnapshot(tx *storeTx, threadID, messageID string, base annotation.Thread, replyOriginal annotation.Message, prior []annotation.Message) (*annotation.Thread, error) {
+	captured := make(map[string]annotation.Message, len(prior))
+	for _, m := range prior {
+		captured[m.ID] = m
 	}
 	rows, err := tx.Query("SELECT "+messageColumns+", response_json FROM comment_message WHERE thread_id=? ORDER BY created_at, id", threadID)
 	if err != nil {
@@ -247,12 +365,20 @@ func (s *Store) reconstructReplySnapshot(tx *storeTx, docID, threadID, messageID
 		if editedAt.Valid {
 			m.EditedAt = editedAt.Time
 		}
-		if response.Valid {
-			var original annotation.Message
-			if err := json.Unmarshal([]byte(response.String), &original); err != nil {
+		switch {
+		case m.ID == messageID:
+			m.Body, m.Version, m.EditedAt = replyOriginal.Body, replyOriginal.Version, replyOriginal.EditedAt
+		case captured[m.ID].ID != "":
+			c := captured[m.ID]
+			m.Body, m.Version, m.EditedAt = c.Body, c.Version, c.EditedAt
+		case response.Valid:
+			original, found, err := decodeStoredMessage(response.String, m.ID)
+			if err != nil {
 				return nil, err
 			}
-			m.Body, m.Version, m.EditedAt = original.Body, original.Version, original.EditedAt
+			if found {
+				m.Body, m.Version, m.EditedAt = original.Body, original.Version, original.EditedAt
+			}
 		}
 		if m.Deleted {
 			m.Body = "" // tombstone wins over the stored original body
@@ -266,7 +392,41 @@ func (s *Store) reconstructReplySnapshot(tx *storeTx, docID, threadID, messageID
 		return nil, err
 	}
 	base.Messages = msgs
-	return base, nil
+	return &base, nil
+}
+
+// captureReplyPredecessors records the reply-time state of predecessors that
+// cannot be reconstructed from their own stored original: messages already
+// edited or deleted (version != 1) and unkeyed messages (no response_json).
+// Unedited keyed predecessors are left to their own row, keeping the durable
+// record bounded (GROVE-181/184).
+func (s *Store) captureReplyPredecessors(tx *storeTx, threadID, replyID string) ([]annotation.Message, error) {
+	rows, err := tx.Query("SELECT "+messageColumns+", response_json FROM comment_message WHERE thread_id=? AND id<>? ORDER BY created_at, id", threadID, replyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var prior []annotation.Message
+	for rows.Next() {
+		var m annotation.Message
+		var editedAt sql.NullTime
+		var deleted int
+		var response sql.NullString
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.TenantID, &m.AuthorID, &m.CreatedAt, &editedAt, &m.Body, &deleted, &m.Version, &response); err != nil {
+			return nil, err
+		}
+		m.Deleted = deleted != 0
+		if editedAt.Valid {
+			m.EditedAt = editedAt.Time
+		}
+		if m.Deleted {
+			m.Body = ""
+		}
+		if m.Version != 1 || !response.Valid {
+			prior = append(prior, m)
+		}
+	}
+	return prior, rows.Err()
 }
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -516,14 +676,23 @@ func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool)
 		return nil, err
 	}
 	if key != "" {
-		// Bound the durable replay data to this reply's own original message, not
-		// the whole preceding thread; the snapshot is reconstructed on replay from
-		// each message's stored original (GROVE-181).
+		// Record the reply-time wrapper, this reply's original message, and any
+		// predecessor whose reply-time state cannot be recovered from its own row.
+		// Unedited keyed predecessors are reconstructed from their stored original,
+		// so the durable record stays bounded (GROVE-181) while an exact retry
+		// replays the reply-time metadata, anchor, and message versions (GROVE-184).
 		newMsg, err := s.loadMessageTx(tx, docID, threadID, messageID)
 		if err != nil {
 			return nil, err
 		}
-		if err := storeAnnotationResponse(tx, "comment_message", messageID, newMsg); err != nil {
+		prior, err := s.captureReplyPredecessors(tx, threadID, messageID)
+		if err != nil {
+			return nil, err
+		}
+		wrapper := *replied
+		wrapper.Messages = nil
+		rs := replySnapshot{Thread: wrapper, Reply: *newMsg, Prior: prior}
+		if err := storeAnnotationResponse(tx, "comment_message", messageID, rs); err != nil {
 			return nil, err
 		}
 	}

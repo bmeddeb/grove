@@ -1040,6 +1040,176 @@ func testReplyReplaysOriginalResponse(t *testing.T, open func() (*Store, error))
 	}
 }
 
+func TestReplyReplaysReplyTimeState(t *testing.T) {
+	testReplyReplaysReplyTimeState(t, sqliteOpen(t))
+}
+
+func TestReplyReplaysReplyTimeStatePostgres(t *testing.T) {
+	testReplyReplaysReplyTimeState(t, postgresOpen(t))
+}
+
+// A keyed reply replays the thread metadata, anchor, and prior-message versions
+// as they were at reply time, including edits, an anchor shift, and resolution
+// before the reply, and ignoring changes made after it (GROVE-184).
+func testReplyReplaysReplyTimeState(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "hello world")
+	anchor := &annotation.Anchor{NodeID: "p", From: 1, To: 3}
+	thread, err := s.CreateThread(docID, actor, anchor, "initial root", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID := thread.Messages[0].ID
+	if _, err := s.EditMessage(docID, thread.ID, rootID, actor, "edited before reply", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SubmitCommand(docID, actor, 1, "shift", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResolveThread(docID, thread.ID, actor, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	replied, err := s.Reply(docID, thread.ID, actor, "the reply", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shifted := annotation.Anchor{NodeID: "p", From: 2, To: 4}
+	if !replied.Resolved || replied.Version != 2 || replied.Anchor == nil || *replied.Anchor != shifted ||
+		replied.Messages[0].Body != "edited before reply" || replied.Messages[0].Version != 2 {
+		t.Fatalf("reply did not return reply-time state: %+v", replied)
+	}
+	replayed, err := s.Reply(docID, thread.ID, actor, "the reply", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertReplyTimeState(t, replayed, shifted)
+	// Changes after the reply must not leak into the replayed snapshot.
+	if _, err := s.EditMessage(docID, thread.ID, rootID, actor, "edited after reply", 2, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReopenThread(docID, thread.ID, actor, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SubmitCommand(docID, actor, 2, "shift2", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "y"}); err != nil {
+		t.Fatal(err)
+	}
+	replayed2, err := s.Reply(docID, thread.ID, actor, "the reply", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertReplyTimeState(t, replayed2, shifted)
+}
+
+func assertReplyTimeState(t *testing.T, got *annotation.Thread, wantAnchor annotation.Anchor) {
+	t.Helper()
+	if !got.Resolved || got.Version != 2 || got.Anchor == nil || *got.Anchor != wantAnchor {
+		t.Fatalf("replay wrapper = resolved %v version %d anchor %+v; want resolved v2 %+v", got.Resolved, got.Version, got.Anchor, wantAnchor)
+	}
+	if len(got.Messages) != 2 || got.Messages[0].Body != "edited before reply" || got.Messages[0].Version != 2 || got.Messages[1].Body != "the reply" {
+		t.Fatalf("replay messages = %+v; want edited root v2 + the reply", got.Messages)
+	}
+}
+
+func TestReplyReplaysUnkeyedPredecessorState(t *testing.T) {
+	testReplyReplaysUnkeyedPredecessorState(t, sqliteOpen(t))
+}
+
+func TestReplyReplaysUnkeyedPredecessorStatePostgres(t *testing.T) {
+	testReplyReplaysUnkeyedPredecessorState(t, postgresOpen(t))
+}
+
+// An unkeyed predecessor has no stored original, so the keyed reply captures its
+// reply-time state; edits before the reply are reflected and edits after it are
+// not (GROVE-184).
+func testReplyReplaysUnkeyedPredecessorState(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "hello world")
+	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unkeyed, err := s.Reply(docID, thread.ID, actor, "unkeyed original", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := unkeyed.Messages[1].ID
+	if _, err := s.EditMessage(docID, thread.ID, uid, actor, "unkeyed edited", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reply(docID, thread.ID, actor, "keyed reply", "rk", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EditMessage(docID, thread.ID, uid, actor, "unkeyed after", 2, true); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.Reply(docID, thread.ID, actor, "keyed reply", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replayed.Messages) != 3 || replayed.Messages[1].Body != "unkeyed edited" || replayed.Messages[1].Version != 2 || replayed.Messages[2].Body != "keyed reply" {
+		t.Fatalf("unkeyed predecessor replay = %+v; want reply-time edited v2", replayed.Messages)
+	}
+}
+
+func TestReplyReplaysLegacyFullThreadSnapshot(t *testing.T) {
+	testReplyReplaysLegacyFullThreadSnapshot(t, sqliteOpen(t))
+}
+
+func TestReplyReplaysLegacyFullThreadSnapshotPostgres(t *testing.T) {
+	testReplyReplaysLegacyFullThreadSnapshot(t, postgresOpen(t))
+}
+
+// A keyed reply stored in the older full-thread format replays its body rather
+// than an empty message; a later compact reply reconstructs past the legacy row;
+// and current tombstones still apply (GROVE-183).
+func testReplyReplaysLegacyFullThreadSnapshot(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "hello world")
+	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replied, err := s.Reply(docID, thread.ID, actor, "legacy body", "lk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rewrite the reply row in the pre-compact full-thread format (GROVE-175).
+	legacy, err := json.Marshal(replied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE comment_message SET response_json=? WHERE thread_id=? AND idempotency_key='lk'", string(legacy), thread.ID); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.Reply(docID, thread.ID, actor, "legacy body", "lk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replayed.Messages) != 2 || replayed.Messages[1].Body != "legacy body" || replayed.Messages[1].Version != 1 {
+		t.Fatalf("legacy retry = %+v; want legacy body v1", replayed.Messages)
+	}
+	// A later compact reply walks past the legacy row without losing its body.
+	if _, err := s.Reply(docID, thread.ID, actor, "modern reply", "rk", true); err != nil {
+		t.Fatal(err)
+	}
+	mixed, err := s.Reply(docID, thread.ID, actor, "modern reply", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mixed.Messages) != 3 || mixed.Messages[1].Body != "legacy body" || mixed.Messages[2].Body != "modern reply" {
+		t.Fatalf("mixed-format replay = %+v; want legacy body preserved", mixed.Messages)
+	}
+	// Tombstones still apply when replaying the legacy snapshot.
+	rootID := thread.Messages[0].ID
+	if _, err := s.DeleteMessage(docID, thread.ID, rootID, actor, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	tombstoned, err := s.Reply(docID, thread.ID, actor, "legacy body", "lk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tombstoned.Messages[0].Deleted || tombstoned.Messages[0].Body != "" || tombstoned.Messages[1].Body != "legacy body" {
+		t.Fatalf("legacy retry must apply current tombstones: %+v", tombstoned.Messages)
+	}
+}
+
 func TestProposeSuggestionReplaysOriginalResponse(t *testing.T) {
 	testProposeSuggestionReplaysOriginalResponse(t, sqliteOpen(t))
 }
