@@ -8,6 +8,7 @@ import {
 } from "./annotation-client.js";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import type { Command, Envelope, Target } from "./document.js";
+import { GroveError } from "./document.js";
 
 const snapshot: Envelope = {
   schema: "grove.document", schemaVersion: 1,
@@ -29,11 +30,13 @@ function fakeClient(initial: Suggestion[] = []) {
   const calls: Array<{ method: string; args: any[] }> = [];
   let seq = 0;
   let head = 1;
+  let listOverride: Suggestion[] | null = null;
   const fake = {
     forceAcceptConflict: false,
     client: null as unknown as AnnotationClient,
     store, calls,
     setHead(revision: number) { head = revision; },
+    setListOverride(v: Suggestion[] | null) { listOverride = v; },
   };
   const record = (method: string, ...args: any[]) => { calls.push({ method, args }); };
   const current = (id: string) => {
@@ -44,7 +47,7 @@ function fakeClient(initial: Suggestion[] = []) {
   const conflict = (s: Suggestion, revision?: number) =>
     new AnnotationConflictError("conflict", undefined, clone(s), revision);
   fake.client = {
-    async listSuggestions() { record("listSuggestions"); return [...store.values()].map(clone); },
+    async listSuggestions() { record("listSuggestions"); return (listOverride ?? [...store.values()]).map(clone); },
     async proposeSuggestion(input) {
       record("proposeSuggestion", input);
       const id = "s" + (++seq + 10);
@@ -107,6 +110,16 @@ function fakeSession() {
     emit(e: AnnotationEvent) { for (const l of [...annotationListeners]) l(e); },
     setConnection(connection: CollaborationState["connection"]) {
       state = { ...state, connection };
+      for (const l of listeners) l(state);
+    },
+    setPending(count: number) {
+      state = {
+        ...state,
+        pending: Array.from({ length: count }, (_, i) => ({
+          key: "k" + i, status: "queued",
+          command: { type: "document.insertText", target: { nodeId: "p", from: 0, to: 0 }, text: "x" },
+        })) as unknown as CollaborationState["pending"],
+      };
       for (const l of listeners) l(state);
     },
   };
@@ -267,4 +280,124 @@ test("selectionchange refreshes the proposal hint without a session event", asyn
   f.setSelection({ nodeId: "p", from: 1, to: 2 });
   document.dispatchEvent(new window.Event("selectionchange"));
   assert.equal(f.element.querySelector(".grove-suggestions"), null);
+});
+
+// GROVE-203: proposals are held while local edits are pending so the command
+// is built from confirmed coordinates.
+
+test("propose waits for pending edits and keeps the draft", async () => {
+  const f = mount();
+  await flush();
+  f.session.setPending(1);
+  f.input.value = "held proposal";
+  f.input.dispatchEvent(new window.Event("input"));
+  assert.equal(f.proposeButton.disabled, true);
+  assert.match(f.element.querySelector(".grove-suggestion-hint")!.textContent!, /waiting for 1 pending edit/);
+  f.proposeButton.click();
+  await flush();
+  assert.equal(f.fake.calls.filter((c) => c.method === "proposeSuggestion").length, 0);
+  assert.equal(f.input.value, "held proposal");
+  f.session.setPending(0);
+  assert.equal(f.proposeButton.disabled, false);
+  f.proposeButton.click();
+  await flush();
+  const propose = f.fake.calls.find((c) => c.method === "proposeSuggestion")!;
+  assert.equal(propose.args[0].baseRevision, 1);
+  assert.deepEqual(propose.args[0].command.target, { nodeId: "p", from: 0, to: 5 });
+  assert.equal(f.input.value, "");
+  f.destroy();
+});
+
+// GROVE-204: delayed lists and broadcasts merge by version so they never
+// reopen a decided suggestion.
+
+test("a delayed list cannot reopen an accepted suggestion", async () => {
+  const f = mount([suggestion()]);
+  await flush();
+  const stale = clone(f.fake.store.get("s1")!);
+  buttonByText(cards(f.element)[0], "Accept")!.click();
+  await flush();
+  assert.equal(cards(f.element).length, 0);
+  f.fake.setListOverride([stale]);
+  f.session.setConnection("closed");
+  f.session.setConnection("connected");
+  await flush();
+  assert.equal(cards(f.element).length, 0);
+  buttonByText(f.element, "Show decided")!.click();
+  assert.match(cards(f.element)[0].textContent!, /accepted/);
+  f.destroy();
+});
+
+test("a delayed broadcast cannot undo an accept receipt", async () => {
+  const f = mount([suggestion()]);
+  await flush();
+  const stale = clone(f.fake.store.get("s1")!);
+  buttonByText(cards(f.element)[0], "Accept")!.click();
+  await flush();
+  f.session.emit({ type: "annotation", kind: "suggestion", action: "proposed", suggestion: stale });
+  assert.equal(cards(f.element).length, 0);
+  buttonByText(f.element, "Show decided")!.click();
+  assert.match(cards(f.element)[0].textContent!, /accepted/);
+  f.destroy();
+});
+
+// GROVE-205: reconnecting refetches suggestions missed in the offline gap.
+
+test("reconnect refetches proposals and decisions missed while offline", async () => {
+  const f = mount([suggestion()]);
+  await flush();
+  f.input.value = "draft survives";
+  f.input.dispatchEvent(new window.Event("input"));
+  f.session.setConnection("closed");
+  f.fake.store.set("s2", suggestion({ id: "s2", createdAt: "2026-11-30T00:00:01Z" }));
+  const s1 = f.fake.store.get("s1")!;
+  s1.status = "rejected";
+  s1.version = 2;
+  f.session.setConnection("connected");
+  await flush();
+  assert.equal(f.fake.calls.filter((c) => c.method === "listSuggestions").length, 2);
+  const open = cards(f.element);
+  assert.equal(open.length, 1);
+  assert.equal(open[0].dataset.suggestionId, "s2");
+  buttonByText(f.element, "Show decided")!.click();
+  assert.match(cards(f.element).find((c) => c.dataset.suggestionId === "s1")!.textContent!, /rejected/);
+  assert.equal(f.input.value, "draft survives");
+  f.destroy();
+});
+
+// GROVE-206: a failed propose keeps the draft and reuses its idempotency key.
+
+test("a failed propose keeps the draft and reuses its idempotency key", async () => {
+  const f = mount();
+  await flush();
+  const original = f.fake.client.proposeSuggestion.bind(f.fake.client);
+  const keys: string[] = [];
+  f.fake.client.proposeSuggestion = async (input) => {
+    keys.push(input.idempotencyKey!);
+    if (keys.length === 1) throw new GroveError("unavailable", "transport failed");
+    return original(input);
+  };
+  f.input.value = "keep me";
+  f.input.dispatchEvent(new window.Event("input"));
+  f.proposeButton.click();
+  await flush();
+  assert.match(f.element.textContent!, /transport failed/);
+  assert.equal(f.input.value, "keep me");
+  f.proposeButton.click();
+  await flush();
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(f.input.value, "");
+  assert.equal(cards(f.element).length, 1);
+  f.destroy();
+});
+
+test("live updates keep the proposal draft", async () => {
+  const f = mount();
+  await flush();
+  f.input.value = "compose draft";
+  f.input.dispatchEvent(new window.Event("input"));
+  f.session.emit({ type: "annotation", kind: "suggestion", action: "proposed", suggestion: suggestion({ id: "other" }) });
+  assert.equal(f.input.value, "compose draft");
+  f.destroy();
 });

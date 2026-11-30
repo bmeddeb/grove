@@ -6,10 +6,17 @@
 // through the session's normal snapshot path, so the panel only tracks suggestion
 // state. An accept whose command no longer rebases stays open and surfaces as
 // feedback for the reviewer to reject and re-propose.
+//
+// Reconciliation rules (GROVE-203/204/205/206): proposals are held while local
+// edits are pending so the command is built from confirmed coordinates; lists,
+// receipts and broadcasts merge by version so delayed responses never revive
+// decided state; reconnecting refetches because the socket skips the offline
+// gap; a failed propose keeps the draft and reuses its idempotency key on retry.
 import {
   AnnotationConflictError, retryOnConflict,
   type AnnotationClient, type Suggestion,
 } from "./annotation-client.js";
+import { mergeSuggestion } from "./annotation-merge.js";
 import type { CollaborationSession } from "./collaboration.js";
 import { GroveError, type Command, type Target } from "./document.js";
 
@@ -94,15 +101,29 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
   opts.element.prepend(root);
 
   const suggestions = new Map<string, Suggestion>();
+  let proposeDraft: { sig: string; key: string } | null = null;
   let includeDecided = false;
   let loaded = false;
+  let lastConnection = session.state.connection;
 
   const say = (message: string) => { feedback.textContent = message; };
   const isOwn = (authorId: string) => opts.principalId === undefined || authorId === opts.principalId;
 
-  function upsert(suggestion: Suggestion): void {
-    suggestions.set(suggestion.id, suggestion);
+  function upsert(incoming: Suggestion): void {
+    suggestions.set(incoming.id, mergeSuggestion(suggestions.get(incoming.id), incoming));
     renderList();
+  }
+
+  function refresh(): void {
+    client.listSuggestions("all").then((all) => {
+      for (const suggestion of all) suggestions.set(suggestion.id, mergeSuggestion(suggestions.get(suggestion.id), suggestion));
+      loaded = true;
+      renderList();
+    }).catch((error) => {
+      loaded = true;
+      say(error instanceof GroveError ? error.message : "Could not load suggestions.");
+      renderList();
+    });
   }
 
   function sorted(): Suggestion[] {
@@ -209,21 +230,28 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
     const selection = opts.getSelection();
     const revision = session.state.confirmed?.revision;
     const connected = session.state.connection === "connected";
+    const pending = session.state.pending.length;
     hint.textContent = !selection
       ? "Select text in the document to propose a change."
       : revision === undefined
         ? "Waiting for the document to load."
-        : selection.from === selection.to
-          ? `Insert at ${selection.nodeId}[${selection.from}] on revision ${revision}.`
-          : `Replace ${selection.nodeId}[${selection.from}–${selection.to}] on revision ${revision}.`;
-    proposeButton.disabled = !connected || !selection || revision === undefined || input.value === "";
+        : pending > 0
+          ? `On ${selection.nodeId}[${selection.from}–${selection.to}] — waiting for ${pending} pending edit${pending === 1 ? "" : "s"} to save before proposing.`
+          : selection.from === selection.to
+            ? `Insert at ${selection.nodeId}[${selection.from}] on revision ${revision}.`
+            : `Replace ${selection.nodeId}[${selection.from}–${selection.to}] on revision ${revision}.`;
+    // GROVE-203: the command must use confirmed coordinates; pending local
+    // edits make the optimistic selection unsafe to submit.
+    proposeButton.disabled = !connected || !selection || revision === undefined || input.value === "" || pending > 0;
     input.disabled = !connected || !selection;
   }
 
-  async function run(action: () => Promise<Suggestion>, failure: string): Promise<void> {
+  async function run(action: () => Promise<Suggestion>, failure: string, hooks?: { success?: () => void }): Promise<void> {
     say("");
     try {
-      upsert(await action());
+      const result = await action();
+      hooks?.success?.();
+      upsert(result);
     } catch (error) {
       if (error instanceof AnnotationConflictError && error.suggestion) upsert(error.suggestion);
       say(error instanceof GroveError ? error.message : failure);
@@ -237,10 +265,15 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
     const text = input.value;
     if (!selection || revision === undefined || text === "" || proposeButton.disabled) return;
     const command = commandForSelection(selection, text);
-    input.value = "";
-    updateCompose();
-    run(() => client.proposeSuggestion({ command, baseRevision: revision, idempotencyKey: newKey() }),
-      "Could not propose the suggestion.");
+    // GROVE-206: keep the draft until the write succeeds; retrying the same
+    // proposal reuses its idempotency key so an ambiguous failure can't double-apply.
+    const sig = JSON.stringify([command, revision]);
+    const key = proposeDraft && proposeDraft.sig === sig ? proposeDraft.key : newKey();
+    proposeDraft = { sig, key };
+    run(() => client.proposeSuggestion({ command, baseRevision: revision, idempotencyKey: key }),
+      "Could not propose the suggestion.", {
+        success: () => { proposeDraft = null; input.value = ""; updateCompose(); },
+      });
   });
   showDecided.addEventListener("click", () => {
     includeDecided = !includeDecided;
@@ -252,22 +285,20 @@ export function mountSuggestionReview(opts: SuggestionReviewOptions): () => void
   const unsubAnnotations = session.subscribeAnnotations?.((event) => {
     if (event.kind === "suggestion" && event.suggestion) upsert(event.suggestion);
   }) ?? (() => {});
-  const unsubState = session.subscribe(() => updateCompose());
+  const unsubState = session.subscribe((state) => {
+    // GROVE-205: the socket resumes at the current outbox cursor, so events
+    // from the offline gap never arrive; refetch on reconnect.
+    const reconnected = state.connection === "connected" && lastConnection !== "connected";
+    lastConnection = state.connection;
+    updateCompose();
+    if (reconnected) refresh();
+  });
   // Editor selection changes emit no session event; keep the proposal hint in
   // step with the command propose will actually build.
   const onSelectionChange = () => updateCompose();
   doc.addEventListener("selectionchange", onSelectionChange);
 
-  client.listSuggestions("all").then((all) => {
-    for (const suggestion of all) suggestions.set(suggestion.id, suggestion);
-    loaded = true;
-    renderList();
-  }).catch((error) => {
-    loaded = true;
-    say(error instanceof GroveError ? error.message : "Could not load suggestions.");
-    renderList();
-  });
-
+  refresh();
   updateCompose();
   renderList();
 

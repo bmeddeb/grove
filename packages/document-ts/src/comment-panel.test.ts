@@ -9,6 +9,7 @@ import {
 import type { AnnotationEvent } from "./annotation-client.js";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import type { Envelope, Target } from "./document.js";
+import { GroveError } from "./document.js";
 
 const snapshot: Envelope = {
   schema: "grove.document", schemaVersion: 1,
@@ -33,12 +34,14 @@ function thread(over: Partial<CommentThread> = {}): CommentThread {
 }
 
 // fakeClient is an in-memory annotation service mirroring the Go CAS rules:
-// edit/delete compare baseVersion to the MESSAGE version; resolve/reopen compare
-// it to the THREAD version. Every mutation bumps the thread version and returns
-// the full thread, exactly as the wire contract requires.
+// edit/delete compare baseVersion to the MESSAGE version and bump only that
+// message's version; reply appends a message without touching the thread
+// version; resolve/reopen compare and bump the THREAD version. Every mutation
+// returns the full thread, exactly as the wire contract requires.
 function fakeClient(initial: CommentThread[] = []) {
   const store = new Map<string, CommentThread>(initial.map((t) => [t.id, clone(t)]));
   const calls: Array<{ method: string; args: any[] }> = [];
+  let listOverride: CommentThread[] | null = null;
   let seq = 0;
   const record = (method: string, ...args: any[]) => { calls.push({ method, args }); };
   const current = (id: string) => {
@@ -48,7 +51,7 @@ function fakeClient(initial: CommentThread[] = []) {
   };
   const conflict = (t: CommentThread) => new AnnotationConflictError("stale", clone(t));
   const client: AnnotationClient = {
-    async listComments() { record("listComments"); return [...store.values()].map(clone); },
+    async listComments() { record("listComments"); return (listOverride ?? [...store.values()]).map(clone); },
     async createThread(input) {
       record("createThread", input);
       const id = "t" + (++seq + 10);
@@ -62,8 +65,7 @@ function fakeClient(initial: CommentThread[] = []) {
     async reply(id, input) {
       record("reply", id, input);
       const t = current(id);
-      t.messages!.push(message({ id: "m" + (++seq), threadId: id, body: input.body, authorId: "u2" }));
-      t.version++;
+      t.messages!.push(message({ id: "mr" + (++seq), threadId: id, body: input.body, authorId: "u2" }));
       return clone(t);
     },
     async editMessage(id, mid, input) {
@@ -74,7 +76,6 @@ function fakeClient(initial: CommentThread[] = []) {
       m.body = input.body;
       m.editedAt = "2026-11-30T01:00:00Z";
       m.version++;
-      t.version++;
       return clone(t);
     },
     async deleteMessage(id, mid, baseVersion) {
@@ -85,7 +86,6 @@ function fakeClient(initial: CommentThread[] = []) {
       m.body = "";
       m.deleted = true;
       m.version++;
-      t.version++;
       return clone(t);
     },
     async resolveThread(id, baseVersion) {
@@ -110,7 +110,7 @@ function fakeClient(initial: CommentThread[] = []) {
     async rejectSuggestion() { throw new Error("unused"); },
     async withdrawSuggestion() { throw new Error("unused"); },
   };
-  return { client, store, calls };
+  return { client, store, calls, setListOverride: (v: CommentThread[] | null) => { listOverride = v; } };
 }
 
 function fakeSession() {
@@ -129,12 +129,22 @@ function fakeSession() {
       state = { ...state, connection };
       for (const l of listeners) l(state);
     },
+    setPending(count: number) {
+      state = {
+        ...state,
+        pending: Array.from({ length: count }, (_, i) => ({
+          key: "k" + i, status: "queued",
+          command: { type: "document.insertText", target: { nodeId: "p", from: 0, to: 0 }, text: "x" },
+        })) as unknown as CollaborationState["pending"],
+      };
+      for (const l of listeners) l(state);
+    },
   };
   return session;
 }
 
 function mount(initial: CommentThread[] = [], principalId?: string) {
-  const { client, store, calls } = fakeClient(initial);
+  const { client, store, calls, setListOverride } = fakeClient(initial);
   const session = fakeSession();
   let selection: Target | null = { nodeId: "p", from: 0, to: 5 };
   const element = document.body.appendChild(document.createElement("div"));
@@ -145,7 +155,7 @@ function mount(initial: CommentThread[] = [], principalId?: string) {
   const setSelection = (s: Target | null) => { selection = s; };
   const compose = element.querySelector<HTMLTextAreaElement>(".grove-comment-compose textarea")!;
   const composeButton = [...element.querySelectorAll<HTMLButtonElement>(".grove-comment-compose button")].find((b) => b.textContent === "Comment")!;
-  return { element, destroy, client, store, calls, session, setSelection, compose, composeButton };
+  return { element, destroy, client, store, calls, setListOverride, session, setSelection, compose, composeButton };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -253,22 +263,59 @@ test("resolve then reopen toggles the thread state under thread CAS", async () =
   f.destroy();
 });
 
-test("a stale edit retries against the fresh conflict message version", async () => {
+test("a stale edit is held for review instead of silently rebasing", async () => {
   const f = mount([thread()], "u1");
   await flush();
   // A concurrent edit advances the stored message version; the panel still holds 1.
   f.store.get("t1")!.messages![0].version = 5;
-  f.store.get("t1")!.version = 6;
   buttonByText(threadCards(f.element)[0], "Edit")!.click();
-  const card = threadCards(f.element)[0];
+  let card = threadCards(f.element)[0];
   const editInput = card.querySelector<HTMLTextAreaElement>("textarea[aria-label='Edit comment']")!;
-  editInput.value = "retried";
+  editInput.value = "my draft";
   editInput.dispatchEvent(new window.Event("input"));
   buttonByText(card, "Save")!.click();
   await flush();
-  const edits = f.calls.filter((c) => c.method === "editMessage");
-  assert.deepEqual(edits.map((c) => c.args[2].baseVersion), [1, 5]);
-  assert.match(threadCards(f.element)[0].textContent!, /retried/);
+  // Exactly one attempt, against the base the user started from — no blind retry.
+  assert.deepEqual(f.calls.filter((c) => c.method === "editMessage").map((c) => c.args[2].baseVersion), [1]);
+  assert.match(f.element.textContent!, /changed elsewhere/);
+  card = threadCards(f.element)[0];
+  assert.equal(buttonByText(card, "Save")!.disabled, true);
+  assert.equal(card.querySelector<HTMLTextAreaElement>("textarea[aria-label='Edit comment']")!.value, "my draft");
+  assert.match(card.textContent!, /first/);
+  // Explicit review rebases onto the latest version, keeping the draft body.
+  buttonByText(card, "Review latest text")!.click();
+  card = threadCards(f.element)[0];
+  assert.equal(buttonByText(card, "Save")!.disabled, false);
+  buttonByText(card, "Save")!.click();
+  await flush();
+  assert.deepEqual(f.calls.filter((c) => c.method === "editMessage").map((c) => c.args[2].baseVersion), [1, 5]);
+  assert.match(threadCards(f.element)[0].textContent!, /my draft/);
+  f.destroy();
+});
+
+test("a newer broadcast marks an open edit stale and keeps the draft", async () => {
+  const f = mount([thread()], "u1");
+  await flush();
+  buttonByText(threadCards(f.element)[0], "Edit")!.click();
+  let card = threadCards(f.element)[0];
+  const editInput = card.querySelector<HTMLTextAreaElement>("textarea[aria-label='Edit comment']")!;
+  editInput.value = "my draft";
+  editInput.dispatchEvent(new window.Event("input"));
+  const peer = f.store.get("t1")!.messages![0];
+  peer.body = "peer edit";
+  peer.version = 2;
+  peer.editedAt = "2026-11-30T01:00:00Z";
+  f.session.emit({ type: "annotation", kind: "comment", action: "edited", thread: clone(f.store.get("t1")!) });
+  card = threadCards(f.element)[0];
+  assert.equal(buttonByText(card, "Save")!.disabled, true);
+  assert.match(card.textContent!, /peer edit/);
+  assert.equal(card.querySelector<HTMLTextAreaElement>("textarea[aria-label='Edit comment']")!.value, "my draft");
+  assert.equal(f.calls.filter((c) => c.method === "editMessage").length, 0);
+  buttonByText(card, "Review latest text")!.click();
+  buttonByText(threadCards(f.element)[0], "Save")!.click();
+  await flush();
+  assert.equal(f.calls.find((c) => c.method === "editMessage")!.args[2].baseVersion, 2);
+  assert.match(threadCards(f.element)[0].textContent!, /my draft/);
   f.destroy();
 });
 
@@ -340,4 +387,222 @@ test("selectionchange refreshes the anchor hint without a session event", async 
   f.setSelection({ nodeId: "p", from: 1, to: 2 });
   document.dispatchEvent(new window.Event("selectionchange"));
   assert.equal(f.element.querySelector(".grove-comments"), null);
+});
+
+// GROVE-203: anchored creates bind to the confirmed revision, and are held
+// while local edits are pending so the selection is in confirmed coordinates.
+
+test("anchored create binds the confirmed revision as baseRevision", async () => {
+  const f = mount();
+  await flush();
+  f.compose.value = "bound";
+  f.compose.dispatchEvent(new window.Event("input"));
+  f.composeButton.click();
+  await flush();
+  const create = f.calls.find((c) => c.method === "createThread")!;
+  assert.equal(create.args[0].baseRevision, 1);
+  assert.deepEqual(create.args[0].anchor, { nodeId: "p", from: 0, to: 5 });
+  f.destroy();
+});
+
+test("document-level create omits baseRevision", async () => {
+  const f = mount();
+  await flush();
+  f.setSelection(null);
+  f.compose.value = "doc";
+  f.compose.dispatchEvent(new window.Event("input"));
+  f.composeButton.click();
+  await flush();
+  const create = f.calls.find((c) => c.method === "createThread")!;
+  assert.equal(create.args[0].baseRevision, undefined);
+  f.destroy();
+});
+
+test("anchored create waits for pending edits and keeps the draft", async () => {
+  const f = mount();
+  await flush();
+  f.session.setPending(2);
+  f.compose.value = "held";
+  f.compose.dispatchEvent(new window.Event("input"));
+  assert.equal(f.composeButton.disabled, true);
+  assert.match(f.element.querySelector(".grove-comment-hint")!.textContent!, /waiting for 2 pending edits/);
+  f.composeButton.click();
+  await flush();
+  assert.equal(f.calls.filter((c) => c.method === "createThread").length, 0);
+  assert.equal(f.compose.value, "held");
+  f.session.setPending(0);
+  assert.equal(f.composeButton.disabled, false);
+  f.composeButton.click();
+  await flush();
+  assert.equal(f.calls.find((c) => c.method === "createThread")!.args[0].baseRevision, 1);
+  assert.equal(f.compose.value, "");
+  f.destroy();
+});
+
+test("document-level comments are allowed while edits are pending", async () => {
+  const f = mount();
+  await flush();
+  f.setSelection(null);
+  f.session.setPending(1);
+  f.compose.value = "doc while pending";
+  f.compose.dispatchEvent(new window.Event("input"));
+  assert.equal(f.composeButton.disabled, false);
+  f.composeButton.click();
+  await flush();
+  const create = f.calls.find((c) => c.method === "createThread")!;
+  assert.equal(create.args[0].anchor, null);
+  assert.equal(create.args[0].baseRevision, undefined);
+  f.destroy();
+});
+
+// GROVE-204: delayed lists, receipts and broadcasts merge by version so they
+// never revive superseded message bodies, even at an unchanged thread version.
+
+test("a delayed list cannot revive a deleted message", async () => {
+  const f = mount([thread()]);
+  await flush();
+  const stale = clone(f.store.get("t1")!);
+  f.session.emit({ type: "annotation", kind: "comment", action: "deleted", thread: thread({ messages: [message({ body: "", deleted: true, version: 2 })] }) });
+  assert.match(threadCards(f.element)[0].textContent!, /Comment deleted/);
+  f.setListOverride([stale]);
+  f.session.setConnection("closed");
+  f.session.setConnection("connected");
+  await flush();
+  assert.match(threadCards(f.element)[0].textContent!, /Comment deleted/);
+  assert.doesNotMatch(threadCards(f.element)[0].textContent!, /first/);
+  f.destroy();
+});
+
+test("a delayed list cannot undo a newer message edit at the same thread version", async () => {
+  const f = mount([thread()]);
+  await flush();
+  const stale = clone(f.store.get("t1")!);
+  f.session.emit({ type: "annotation", kind: "comment", action: "edited", thread: thread({ messages: [message({ body: "newer", version: 2, editedAt: "2026-11-30T01:00:00Z" })] }) });
+  f.setListOverride([stale]);
+  f.session.setConnection("closed");
+  f.session.setConnection("connected");
+  await flush();
+  assert.match(threadCards(f.element)[0].textContent!, /newer/);
+  assert.doesNotMatch(threadCards(f.element)[0].textContent!, /first/);
+  f.destroy();
+});
+
+test("a delayed broadcast cannot undo a delete receipt", async () => {
+  const f = mount([thread()], "u1");
+  await flush();
+  const stale = clone(f.store.get("t1")!);
+  buttonByText(threadCards(f.element)[0], "Delete")!.click();
+  await flush();
+  assert.match(threadCards(f.element)[0].textContent!, /Comment deleted/);
+  f.session.emit({ type: "annotation", kind: "comment", action: "created", thread: stale });
+  assert.match(threadCards(f.element)[0].textContent!, /Comment deleted/);
+  assert.doesNotMatch(threadCards(f.element)[0].textContent!, /first/);
+  f.destroy();
+});
+
+// GROVE-205: the socket resumes at the current outbox cursor, so reconnecting
+// must refetch to pick up creates, decisions and tombstones from the gap.
+
+test("reconnect refetches comments missed while offline", async () => {
+  const f = mount();
+  await flush();
+  f.compose.value = "draft survives";
+  f.compose.dispatchEvent(new window.Event("input"));
+  f.session.setConnection("closed");
+  f.store.set("t2", thread({ id: "t2", messages: [message({ id: "m2", threadId: "t2", body: "offline note" })] }));
+  f.session.setConnection("connected");
+  await flush();
+  assert.equal(threadCards(f.element).length, 1);
+  assert.match(f.element.textContent!, /offline note/);
+  assert.equal(f.calls.filter((c) => c.method === "listComments").length, 2);
+  assert.equal(f.compose.value, "draft survives");
+  f.destroy();
+});
+
+test("reconnect picks up resolves and tombstones missed while offline", async () => {
+  const f = mount([thread()]);
+  await flush();
+  f.session.setConnection("closed");
+  const t = f.store.get("t1")!;
+  t.resolved = true;
+  t.version = 2;
+  t.messages![0].body = "";
+  t.messages![0].deleted = true;
+  t.messages![0].version = 2;
+  f.session.setConnection("connected");
+  await flush();
+  buttonByText(f.element, "Show resolved")!.click();
+  const card = threadCards(f.element)[0];
+  assert.match(card.textContent!, /Resolved/);
+  assert.match(card.textContent!, /Comment deleted/);
+  f.destroy();
+});
+
+// GROVE-206: failed writes keep drafts; retrying an unchanged draft reuses its
+// idempotency key; live updates never clear drafts.
+
+test("a failed create keeps the draft and reuses its idempotency key", async () => {
+  const f = mount();
+  await flush();
+  const original = f.client.createThread.bind(f.client);
+  const keys: string[] = [];
+  f.client.createThread = async (input) => {
+    keys.push(input.idempotencyKey!);
+    if (keys.length === 1) throw new GroveError("unavailable", "transport failed");
+    return original(input);
+  };
+  f.compose.value = "keep me";
+  f.compose.dispatchEvent(new window.Event("input"));
+  f.composeButton.click();
+  await flush();
+  assert.match(f.element.textContent!, /transport failed/);
+  assert.equal(f.compose.value, "keep me");
+  f.composeButton.click();
+  await flush();
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(f.compose.value, "");
+  assert.match(f.element.textContent!, /keep me/);
+  f.destroy();
+});
+
+test("a failed reply keeps the draft and reuses its idempotency key", async () => {
+  const f = mount([thread()]);
+  await flush();
+  const original = f.client.reply.bind(f.client);
+  const keys: string[] = [];
+  f.client.reply = async (id, input) => {
+    keys.push(input.idempotencyKey!);
+    if (keys.length === 1) throw new GroveError("unavailable", "transport failed");
+    return original(id, input);
+  };
+  const reply = threadCards(f.element)[0].querySelector<HTMLTextAreaElement>("textarea[aria-label=Reply]")!;
+  reply.value = "kept reply";
+  reply.dispatchEvent(new window.Event("input"));
+  buttonByText(threadCards(f.element)[0], "Reply")!.click();
+  await flush();
+  assert.match(f.element.textContent!, /transport failed/);
+  assert.equal(threadCards(f.element)[0].querySelector<HTMLTextAreaElement>("textarea[aria-label=Reply]")!.value, "kept reply");
+  buttonByText(threadCards(f.element)[0], "Reply")!.click();
+  await flush();
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.match(threadCards(f.element)[0].textContent!, /kept reply/);
+  assert.equal(threadCards(f.element)[0].querySelector<HTMLTextAreaElement>("textarea[aria-label=Reply]")!.value, "");
+  f.destroy();
+});
+
+test("live updates keep compose and reply drafts", async () => {
+  const f = mount([thread()]);
+  await flush();
+  f.compose.value = "compose draft";
+  f.compose.dispatchEvent(new window.Event("input"));
+  const reply = threadCards(f.element)[0].querySelector<HTMLTextAreaElement>("textarea[aria-label=Reply]")!;
+  reply.value = "reply draft";
+  reply.dispatchEvent(new window.Event("input"));
+  f.session.emit({ type: "annotation", kind: "comment", action: "created", thread: thread({ id: "other", messages: [message({ id: "mo", threadId: "other", body: "elsewhere" })] }) });
+  assert.equal(f.compose.value, "compose draft");
+  const card = threadCards(f.element).find((c) => c.dataset.threadId === "t1")!;
+  assert.equal(card.querySelector<HTMLTextAreaElement>("textarea[aria-label=Reply]")!.value, "reply draft");
+  f.destroy();
 });
