@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -547,7 +548,10 @@ func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, bas
 	if err != nil {
 		return nil, err
 	}
-	fp := annotationFingerprint("suggestion", actor, string(payload))
+	// Bind the key to the authoring revision as well as the command: the same
+	// command proposed against a different revision is a different request, so a
+	// reused key must mismatch rather than replay (GROVE-174).
+	fp := annotationFingerprint("suggestion", actor, strconv.FormatInt(baseRevision, 10), string(payload))
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -573,11 +577,23 @@ func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, bas
 		return nil, err
 	}
 	anchor := annotation.AnchorFromCommand(cmd, base)
+	// The display anchor is authored against baseRevision; bring it forward to the
+	// locked head through the accepted transitions so it is valid where the editor
+	// will render it. The held command and base revision stay intact for acceptance
+	// (GROVE-172). An orphan freezes at the last valid range; an intervening restore
+	// or log gap is a typed conflict.
+	anchor, orphaned, err := bringAnchorForward(tx, docID, baseRevision, locked.revision, base, anchor)
+	if err != nil {
+		if errors.Is(err, collaboration.ErrConflict) {
+			return nil, annotationConflict("suggestion anchor no longer applies at the current head")
+		}
+		return nil, err
+	}
 	now := time.Now()
 	id := s.nextID()
 	if _, err := tx.Exec(`INSERT INTO suggestion (id,document_id,tenant_id,command,base_revision,anchor,orphaned,status,author_id,created_at,version,idempotency_key,request_hash)
-		VALUES (?,?,?,?,?,?,0,'open',?,?,1,?,?)`,
-		id, docID, locked.tenantID, string(payload), baseRevision, marshalAnchor(anchor), actor, now, nullableKey(key), fp); err != nil {
+		VALUES (?,?,?,?,?,?,?,'open',?,?,1,?,?)`,
+		id, docID, locked.tenantID, string(payload), baseRevision, marshalAnchor(anchor), b2i(orphaned), actor, now, nullableKey(key), fp); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -833,6 +849,47 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 }
 
 // ---- small helpers ----
+
+// bringAnchorForward follows a display anchor from its authoring revision to the
+// locked head through the accepted transitions, mirroring rebaseCommand's walk.
+// The held command and base revision are never rewritten here. An intervening
+// restore or a gap in the committed log conflicts; once an anchor orphans it
+// freezes at its last valid range and ignores the remaining transitions
+// (GROVE-172). before is the authoring-revision snapshot.
+func bringAnchorForward(tx *storeTx, docID string, baseRevision, head int64, before *document.Envelope, anchor *annotation.Anchor) (*annotation.Anchor, bool, error) {
+	if anchor == nil || baseRevision == head {
+		return anchor, false, nil
+	}
+	current := *anchor
+	orphaned := false
+	err := walkCommittedCommands(tx, docID, baseRevision, head, func(snapshot, payload []byte) error {
+		if orphaned {
+			return nil
+		}
+		after, err := document.DecodeSnapshot(snapshot)
+		if err != nil {
+			return err
+		}
+		var committed document.Command
+		if err := json.Unmarshal(payload, &committed); err != nil {
+			return err
+		}
+		if committed.Type == restoreVersionOperation {
+			return collaboration.ErrConflict
+		}
+		next, orph, err := collaboration.TransformAnchor(current, []collaboration.Transition{{Before: before, After: after, Command: committed}})
+		if err != nil {
+			return err
+		}
+		current, orphaned = next, orph
+		before = after
+		return nil
+	})
+	if err != nil {
+		return anchor, false, err
+	}
+	return &current, orphaned, nil
+}
 
 func nullableKey(key string) any {
 	if key == "" {

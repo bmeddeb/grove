@@ -380,6 +380,128 @@ func testSuggestionLifecycle(t *testing.T, open func() (*Store, error)) {
 	}
 }
 
+func TestSuggestionStaleAnchorBroughtForward(t *testing.T) {
+	testSuggestionStaleAnchorBroughtForward(t, sqliteOpen(t))
+}
+
+func TestSuggestionStaleAnchorBroughtForwardPostgres(t *testing.T) {
+	testSuggestionStaleAnchorBroughtForward(t, postgresOpen(t))
+}
+
+// A suggestion authored against an older revision stores a display anchor that is
+// valid at the current head, not at the authoring revision. The held command and
+// base revision stay intact for acceptance (GROVE-172).
+func testSuggestionStaleAnchorBroughtForward(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+	// rev2: delete "bcd" -> "a".
+	del := document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 1, To: 4}, Text: ""}
+	if _, err := s.SubmitCommand(docID, actor, 1, "del", del); err != nil {
+		t.Fatal(err)
+	}
+	// Propose against rev1: insert "!" at offset 4 (end of "abcd"). The raw display
+	// anchor [4,4) is out of bounds at head "a"; it must be brought forward to [1,1).
+	cmd := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 4, To: 4}, Text: "!"}
+	sg, err := s.ProposeSuggestion(docID, actor, cmd, 1, "stale", true)
+	if err != nil {
+		t.Fatalf("propose stale: %v", err)
+	}
+	if sg.Anchor == nil || sg.Orphaned || sg.Anchor.From != 1 || sg.Anchor.To != 1 {
+		t.Fatalf("display anchor not brought forward to [1,1): %+v orphaned=%v", sg.Anchor, sg.Orphaned)
+	}
+	if sg.BaseRevision != 1 || sg.Command.Target.From != 4 {
+		t.Fatalf("held intent rewritten: base=%d cmd=%+v", sg.BaseRevision, sg.Command)
+	}
+	// A subsequent ordinary editor write at head must succeed: the stored anchor is
+	// valid, so the eager transform follows it instead of rolling back invalid_offset.
+	if _, err := s.SubmitCommand(docID, actor, 2, "ins", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatalf("editor write after stale propose must succeed: %v", err)
+	}
+	got, err := s.GetSuggestion(docID, sg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Anchor == nil || got.Orphaned || got.Anchor.From != 2 || got.Anchor.To != 2 {
+		t.Fatalf("anchor after editor insert at 0: %+v orphaned=%v, want [2,2)", got.Anchor, got.Orphaned)
+	}
+}
+
+func TestSuggestionStaleAnchorOrphanAndRestore(t *testing.T) {
+	testSuggestionStaleAnchorOrphanAndRestore(t, sqliteOpen(t))
+}
+
+func TestSuggestionStaleAnchorOrphanAndRestorePostgres(t *testing.T) {
+	testSuggestionStaleAnchorOrphanAndRestore(t, postgresOpen(t))
+}
+
+// Bringing a stale anchor forward preserves orphan behavior (a split before the
+// anchored range freezes it) and conflicts on an intervening restore (GROVE-172).
+func testSuggestionStaleAnchorOrphanAndRestore(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+	// rev2: split p at 1 -> p="a", q="bcd".
+	split := document.Command{Type: document.CmdSplitBlock, Target: document.Target{NodeID: "p", From: 1, To: 1}, NewID: "q"}
+	if _, err := s.SubmitCommand(docID, actor, 1, "split", split); err != nil {
+		t.Fatal(err)
+	}
+	// Propose against rev1 a replacement of p[2,4); its display anchor [2,4) lies
+	// after the split point, so bringing it forward orphans it (split before the
+	// anchor). The frozen anchor and orphan flag are stored; the held intent stays.
+	cmd := document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 2, To: 4}, Text: "X"}
+	sg, err := s.ProposeSuggestion(docID, actor, cmd, 1, "orphan", true)
+	if err != nil {
+		t.Fatalf("propose stale orphan: %v", err)
+	}
+	if !sg.Orphaned || sg.Anchor == nil || sg.Anchor.From != 2 || sg.Anchor.To != 4 {
+		t.Fatalf("orphan must freeze at [2,4): %+v orphaned=%v", sg.Anchor, sg.Orphaned)
+	}
+	if sg.BaseRevision != 1 || sg.Command.Target.From != 2 {
+		t.Fatalf("held intent rewritten: base=%d cmd=%+v", sg.BaseRevision, sg.Command)
+	}
+
+	// Intervening restore: a propose whose authoring-to-head walk crosses a restore
+	// is a typed conflict (the display anchor cannot be reliably brought forward).
+	s2, _, actor2, doc2 := annotationFixture(t, open, "abcd")
+	if _, err := s2.SubmitCommand(doc2, actor2, 1, "adv", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.RestoreDocumentVersion(doc2, actor2, RestoreDocumentRequest{Revision: 1, BaseRevision: 2, IdempotencyKey: "restore"}); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	cmd2 := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 4, To: 4}, Text: "!"}
+	if _, err := s2.ProposeSuggestion(doc2, actor2, cmd2, 1, "restore-conflict", true); !isCode(err, annotation.CodeConflict) {
+		t.Fatalf("propose across an intervening restore must conflict: %v", err)
+	}
+}
+
+func TestSuggestionIdempotencyBindsRevision(t *testing.T) {
+	testSuggestionIdempotencyBindsRevision(t, sqliteOpen(t))
+}
+
+func TestSuggestionIdempotencyBindsRevisionPostgres(t *testing.T) {
+	testSuggestionIdempotencyBindsRevision(t, postgresOpen(t))
+}
+
+// A suggestion idempotency key is bound to the authoring revision: the same
+// command and key against a different revision is a mismatch, while an identical
+// retry replays the original (GROVE-174).
+func testSuggestionIdempotencyBindsRevision(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+	if _, err := s.SubmitCommand(docID, actor, 1, "adv", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 2, To: 2}, Text: "X"}
+	sg, err := s.ProposeSuggestion(docID, actor, cmd, 1, "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.ProposeSuggestion(docID, actor, cmd, 1, "rk", true)
+	if err != nil || replayed.ID != sg.ID {
+		t.Fatalf("identical retry must replay original: %+v, %v", replayed, err)
+	}
+	if _, err := s.ProposeSuggestion(docID, actor, cmd, 2, "rk", true); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("key reuse across authoring revisions must mismatch: %v", err)
+	}
+}
+
 func TestAnnotationSQLiteUpgrade(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "upgrade.db")
 	first, err := Open(file)
