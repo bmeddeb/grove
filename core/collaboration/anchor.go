@@ -826,7 +826,7 @@ const streamSafeMaxNonStarters = 30
 
 // insertCGJFences mirrors the executor's stream-safe segmentation on the source
 // atoms: it inserts a generated CGJ fence (src = -1) after every 30 consecutive
-// non-starters, resetting the count at any starter (ccc == 0). Canonical ordering
+// non-starters, resetting the count at any segmentation starter. Canonical ordering
 // then cannot move a mark across a fence, exactly as the accepted text keeps marks
 // on their own side of a generated joiner; without this, a lower-class mark inserted
 // after a long same-class run reorders across the joiner on the source side only,
@@ -834,11 +834,18 @@ const streamSafeMaxNonStarters = 30
 // Counting decomposed atoms reproduces norm.streamSafe's per-rune leading/trailing
 // non-starter counts, including the trailing marks of precomposed starters, and is
 // linear in the atom count.
+//
+// The reset test is the executor's segmentation boundary (norm.Properties.
+// BoundaryBefore), NOT ccc == 0: Hangul Jamo V (U+1161–U+11A7) and T (U+11A8–U+11FF)
+// have canonical combining class 0 yet combine backward, so norm.streamSafe counts
+// them as non-starters (nLead > 0) and a long Jamo run overflows into a generated
+// joiner just like a combining-mark run. Resetting on ccc == 0 alone missed those
+// fences and diverged from the accepted text (GROVE-180).
 func insertCGJFences(atoms []atom) []atom {
 	out := make([]atom, 0, len(atoms))
 	count := 0
 	for _, a := range atoms {
-		if a.ccc == 0 {
+		if streamSafeStarter(a.r) {
 			count = 0
 			out = append(out, a)
 			continue
@@ -851,6 +858,17 @@ func insertCGJFences(atoms []atom) []atom {
 		out = append(out, a)
 	}
 	return out
+}
+
+// streamSafeStarter reports whether r begins a new stream-safe segment, matching
+// the executor's segmentation (norm.Properties.BoundaryBefore: ccc == 0 and not
+// combining backward). It is the reset condition for fence counting; canonical
+// ordering still uses ccc, so a ccc-0 non-starter such as a Hangul Jamo V/T stays
+// in place while counting toward the joiner overflow (GROVE-180).
+func streamSafeStarter(r rune) bool {
+	var buf [4]byte
+	n := utf8.EncodeRune(buf[:], r)
+	return norm.NFC.Properties(buf[:n]).BoundaryBefore()
 }
 
 // decomposeAtoms expands rs to NFD atoms, tagging each with its source index.
