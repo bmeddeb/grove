@@ -75,6 +75,32 @@ const openapiSpec = `{
         "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" }
       }
     } },
+    "/v1/documents/{id}/versions/{revision}/restore": { "post": {
+      "summary": "Restore a historical snapshot as a new document revision",
+      "description": "Requires a human editor. Creates one attributed revision from the selected content, keeping the previous history and recording restoredFromRevision in the operation log.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "revision", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } }
+      ],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object", "required": ["baseRevision", "idempotencyKey"], "additionalProperties": false,
+        "properties": {
+          "baseRevision": { "type": "integer", "format": "int64", "minimum": 1, "description": "The shared head reviewed before confirmation." },
+          "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128, "description": "1 to 128 bytes with a non-whitespace character and no NUL. Reuse only for the same source revision and reviewed head." }
+        }
+      } } } },
+      "responses": {
+        "200": { "description": "Accepted restore or replay of its original result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DocumentCommandResultV1" } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+        "409": { "description": "A stale restore includes the current revision and snapshot. A changed request with a reused key returns idempotency_mismatch.", "content": { "application/json": { "schema": { "allOf": [
+          { "$ref": "#/components/schemas/Error" },
+          { "type": "object", "properties": { "revision": { "type": "integer", "format": "int64", "minimum": 1 }, "snapshot": { "$ref": "#/components/schemas/DocumentSnapshotV1" } } }
+        ] } } } },
+        "413": { "$ref": "#/components/responses/Error" }
+      }
+    } },
     "/v1/documents/{id}/sync": {
       "get": {
         "summary": "Open a Grove collaboration WebSocket",
@@ -83,7 +109,7 @@ const openapiSpec = `{
         "responses": { "101": { "description": "WebSocket upgrade" }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" } }
       }
     },
-    "/v1/documents/{id}/operations": { "get": { "summary": "Cursor-paginated audit log", "responses": { "200": { "description": "ok" } } } },
+    "/v1/documents/{id}/operations": { "get": { "summary": "Cursor-paginated audit log", "description": "Restore operations include restoredFromRevision.", "responses": { "200": { "description": "ok" } } } },
     "/v1/workbooks": { "post": {
       "summary": "Create a workbook at revision 1",
       "description": "Requires a human principal with tenant write access. Omit the envelope to create a blank workbook. The request limit is 32 MiB.",

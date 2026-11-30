@@ -14,7 +14,10 @@ func (s *Service) serveWorkbookSync(w http.ResponseWriter, r *http.Request) {
 	serveCollaboration(s, w, r, syncBackend[workbook.Envelope, workbook.Command, store.WorkbookSelection]{
 		authorize: s.authorizeWorkbook,
 		head:      s.Store.WorkbookHead,
-		submit: func(id, principal string, base int64, key string, cmd workbook.Command) (syncResult[workbook.Envelope], error) {
+		submit: func(id, principal string, base int64, key string, cmd workbook.Command, reviewed bool) (syncResult[workbook.Envelope], error) {
+			if reviewed {
+				return syncResult[workbook.Envelope]{}, &Error{Code: "invalid_command", Message: "unknown collaboration message"}
+			}
 			result, err := s.Store.SubmitWorkbookCommand(id, principal, base, key, cmd)
 			if err != nil {
 				return syncResult[workbook.Envelope]{}, err

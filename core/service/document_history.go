@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -10,7 +11,7 @@ import (
 )
 
 func (s *Service) serveDocumentVersionSummaries(w http.ResponseWriter, r *http.Request) {
-	if err := s.authorizeDocumentHistory(r); err != nil {
+	if _, err := s.documentHistoryEditor(r); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -56,7 +57,7 @@ type documentVersionPage struct {
 }
 
 func (s *Service) serveDocumentVersion(w http.ResponseWriter, r *http.Request) {
-	if err := s.authorizeDocumentHistory(r); err != nil {
+	if _, err := s.documentHistoryEditor(r); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -79,19 +80,66 @@ type documentVersionSnapshot struct {
 	Snapshot    json.RawMessage `json:"snapshot"`
 }
 
-func (s *Service) authorizeDocumentHistory(r *http.Request) error {
+func (s *Service) serveDocumentRestore(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.documentHistoryEditor(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	revision, err := strconv.ParseInt(r.PathValue("revision"), 10, 64)
+	if err != nil || revision < 1 {
+		writeErr(w, &Error{Code: document.CodeInvalidCommand, Message: "revision must be a positive integer"})
+		return
+	}
+	var request struct {
+		BaseRevision   int64  `json:"baseRevision"`
+		IdempotencyKey string `json:"idempotencyKey"`
+	}
+	if err := readJSONBody(w, r, &request, 4<<10); err != nil {
+		writeErr(w, err)
+		return
+	}
+	docID := r.PathValue("id")
+	result, err := s.Store.RestoreDocumentVersion(docID, actor, store.RestoreDocumentRequest{
+		Revision: revision, BaseRevision: request.BaseRevision, IdempotencyKey: request.IdempotencyKey,
+	})
+	if errors.Is(err, store.ErrConflict) {
+		_, latest, head, getErr := s.Get(docID, actor)
+		if getErr != nil {
+			writeErr(w, getErr)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, map[string]any{
+			"error":    map[string]string{"code": "conflict", "message": "the document changed after the revision was reviewed"},
+			"revision": head,
+			"snapshot": latest,
+		})
+		return
+	}
+	if err != nil {
+		writeErr(w, wrap(err))
+		return
+	}
+	writeJSON(w, map[string]any{"revision": result.Revision, "snapshot": result.Snapshot, "hash": result.Hash, "replayed": result.Replayed})
+}
+
+func (s *Service) documentHistoryEditor(r *http.Request) (string, error) {
 	docID := r.PathValue("id")
 	identity, err := s.documentIdentity(r, docID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	kind, err := s.Store.PrincipalKind(identity.Principal)
 	if err != nil {
-		return wrap(err)
+		return "", wrap(err)
 	}
 	if kind != "human" || identity.AgentDocument != "" {
-		return &Error{Code: "permission_denied", Message: "document revision previews require a human editor"}
+		return "", &Error{Code: "permission_denied", Message: "document revision history requires a human editor"}
 	}
-	_, err = s.authorize(docID, identity.Principal, true)
-	return err
+	if _, err := s.authorize(docID, identity.Principal, true); err != nil {
+		return "", err
+	}
+	return identity.Principal, nil
 }

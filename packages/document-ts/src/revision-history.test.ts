@@ -1,12 +1,12 @@
 import "./domsetup.js";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import { mountCollaborativeEditor } from "./collaborative-editor.js";
 import { type Envelope } from "./document.js";
 import {
-  createDocumentRevisionHistoryClient, mountDocumentRevisionHistory, type DocumentRevision,
-  type DocumentRevisionHistoryClient,
+  createDocumentRevisionHistoryClient, DocumentRevisionRestoreError, mountDocumentRevisionHistory, type DocumentRevision,
+  type DocumentRevisionHistoryClient, type DocumentRevisionRestoreRequest,
 } from "./revision-history.js";
 import { groveSchema } from "./schema.js";
 
@@ -181,4 +181,142 @@ test("GROVE-146 history exposes empty and retry states and ignores obsolete snap
   stale.resolve!({ revision: 2, snapshot: snapshot("stale response") });
   await settled();
   assert.equal(element.querySelector(".grove-revision-preview p")?.textContent, "new selection");
+});
+
+test("GROVE-147 restore client sends the reviewed head, distinguishes stale heads, and parses replay results", async () => {
+  const requests: Array<{ url: string; method?: string; auth: string | null; body: unknown }> = [];
+  const client = createDocumentRevisionHistoryClient({
+    baseUrl: "https://grove.test/proxy", documentId: "a/b", token: "token",
+    async fetch(input, init) {
+      requests.push({ url: String(input), method: init?.method, auth: new Headers(init?.headers).get("Authorization"), body: JSON.parse(String(init?.body)) });
+      if (requests.length === 1) return Response.json({
+        error: { code: "conflict", message: "Document changed" }, revision: 4, snapshot: snapshot("newer"),
+      }, { status: 409 });
+      return Response.json({ revision: 5, snapshot: snapshot("historical"), hash: "result-hash", replayed: true });
+    },
+  });
+  await assert.rejects(client.restore!(1, { baseRevision: 3, idempotencyKey: "first" }), (error) => {
+    assert.ok(error instanceof DocumentRevisionRestoreError);
+    assert.equal(error.code, "conflict");
+    assert.deepEqual(error.head, { revision: 4, snapshot: snapshot("newer") });
+    return true;
+  });
+  assert.deepEqual(await client.restore!(1, { baseRevision: 4, idempotencyKey: "second" }), {
+    revision: 5, snapshot: snapshot("historical"), hash: "result-hash", replayed: true,
+  });
+  assert.deepEqual(requests, [
+    { url: "https://grove.test/proxy/v1/documents/a%2Fb/versions/1/restore", method: "POST", auth: "Bearer token", body: { baseRevision: 3, idempotencyKey: "first" } },
+    { url: "https://grove.test/proxy/v1/documents/a%2Fb/versions/1/restore", method: "POST", auth: "Bearer token", body: { baseRevision: 4, idempotencyKey: "second" } },
+  ]);
+});
+
+function restoreFixture(t: TestContext, restore: NonNullable<DocumentRevisionHistoryClient["restore"]>) {
+  const original = snapshot("historical");
+  const current = snapshot("shared");
+  let state: CollaborationState = {
+    connection: "connected", confirmed: { revision: 2, snapshot: current }, optimistic: current, pending: [], peers: [], draft: null,
+  };
+  let notify: ((state: CollaborationState) => void) | undefined;
+  let restored = false;
+  const element = document.body.appendChild(document.createElement("div"));
+  const history = mountDocumentRevisionHistory({
+    element,
+    client: {
+      async list() { return { versions: [...(restored ? [{ revision: 5, source: "restore" }] : []), { revision: 2 }, { revision: 1 }] }; },
+      async get(revision) { return { revision, snapshot: revision === 1 ? original : current }; },
+      async restore(revision, request, signal) {
+        const response = await restore(revision, request, signal);
+        restored = true;
+        return response;
+      },
+    },
+    session: {
+      get state() { return state; },
+      subscribe(listener) {
+        notify = listener;
+        listener(state);
+        return () => { notify = undefined; };
+      },
+    },
+  });
+  t.after(() => { history.destroy(); element.remove(); });
+  const publish = (patch: Partial<CollaborationState>) => {
+    state = { ...state, ...patch };
+    notify?.(state);
+  };
+  const select = async () => {
+    button(element, "Version history").click();
+    await settled();
+    button(element, "Revision 1").click();
+    await settled();
+  };
+  return { element, publish, select, original, current, get state() { return state; } };
+}
+
+test("GROVE-147 restore confirmation follows the reviewed head and waits for the shared revision", async (t) => {
+  const requests: Array<{ revision: number; request: DocumentRevisionRestoreRequest }> = [];
+  const fixture = restoreFixture(t, async (revision, request) => {
+    requests.push({ revision, request });
+    return { revision: 5, snapshot: original, hash: "restored", replayed: false };
+  });
+  const { element, publish, select, original } = fixture;
+  await select();
+  const start = button(element, "Restore this version"), confirm = button(element, "Confirm restore");
+  const status = element.querySelector(".grove-revision-restore [role=status]");
+  publish({ draft: snapshot("unsaved") });
+  assert.equal(start.disabled, true);
+  publish({ draft: null });
+  start.click();
+  assert.equal(document.activeElement, confirm);
+  assert.match(confirm.closest("fieldset")?.textContent ?? "", /shared revision 2/);
+  const newer = snapshot("new peer edit");
+  publish({ confirmed: { revision: 3, snapshot: newer }, optimistic: newer });
+  assert.equal(confirm.closest("fieldset")?.hidden, true);
+  assert.match(status?.textContent ?? "", /shared document changed/);
+  assert.equal(requests.length, 0);
+  start.click();
+  assert.match(confirm.closest("fieldset")?.textContent ?? "", /shared revision 3/);
+  confirm.click();
+  await settled();
+  assert.deepEqual(requests.map(({ revision, request }) => [revision, request.baseRevision]), [[1, 3]]);
+  assert.ok(requests[0].request.idempotencyKey);
+  assert.match(status?.textContent ?? "", /Waiting for the live document/);
+  assert.equal(start.disabled, true);
+  assert.ok(button(element, "Revision 5"));
+  assert.equal(fixture.state.confirmed?.snapshot, newer);
+  publish({ confirmed: { revision: 5, snapshot: original }, optimistic: original });
+  assert.equal(status?.textContent, "Restored version 1 as revision 5.");
+});
+
+test("GROVE-147 retries the identical restore after a lost response and requires review after a stale rejection", async (t) => {
+  const attempts: Array<{ revision: number; request: DocumentRevisionRestoreRequest }> = [];
+  const newer = snapshot("new shared text");
+  const { element, publish, select, original } = restoreFixture(t, async (revision, request) => {
+    attempts.push({ revision, request });
+    if (attempts.length === 1) throw new TypeError("Connection closed after the request was sent");
+    if (attempts.length === 2) throw new DocumentRevisionRestoreError(409, "conflict", "Document changed", { revision: 4, snapshot: newer });
+    return { revision: 5, snapshot: original, hash: "restored", replayed: false };
+  });
+  await select();
+  button(element, "Restore this version").click();
+  button(element, "Confirm restore").click();
+  await settled();
+  const retry = button(element, "Retry restore");
+  assert.equal(retry.hidden, false);
+  button(element, "Close history").click();
+  await select();
+  retry.click();
+  await settled();
+  assert.deepEqual(attempts[0], attempts[1]);
+  const start = button(element, "Restore this version");
+  assert.equal(start.disabled, true);
+  assert.match(element.querySelector(".grove-revision-comparison")?.textContent ?? "", /Changes from revision 1 to 4/);
+  publish({ confirmed: { revision: 4, snapshot: newer }, optimistic: newer });
+  assert.equal(start.disabled, false);
+  start.click();
+  button(element, "Confirm restore").click();
+  await settled();
+  assert.equal(attempts.length, 3);
+  assert.equal(attempts[2].request.baseRevision, 4);
+  assert.notEqual(attempts[2].request.idempotencyKey, attempts[1].request.idempotencyKey);
 });

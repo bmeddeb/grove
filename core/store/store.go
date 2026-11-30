@@ -60,13 +60,14 @@ type Version struct {
 }
 
 type Operation struct {
-	ID                 string
-	DocumentID         string
-	ActorID            string
-	OperationType      string
-	Outcome            string
-	ResultingVersionID string
-	IdempotencyKey     string
+	ID                   string
+	DocumentID           string
+	ActorID              string
+	OperationType        string
+	Outcome              string
+	ResultingVersionID   string
+	IdempotencyKey       string
+	RestoredFromRevision int64 `json:"restoredFromRevision,omitempty"`
 }
 
 type SubmitResult struct {
@@ -365,8 +366,9 @@ func (s *Store) ListVersions(docID string, afterRev int64, limit int) ([]Version
 }
 
 func (s *Store) ListOperations(docID string, afterID string, limit int) ([]Operation, error) {
-	query := `SELECT id,document_id,actor_id,operation_type,outcome,resulting_version_id,idempotency_key FROM document_operation WHERE document_id=?`
-	args := []any{docID}
+	query := `SELECT id,document_id,actor_id,operation_type,outcome,resulting_version_id,idempotency_key,
+		CASE WHEN operation_type=? THEN payload END FROM document_operation WHERE document_id=?`
+	args := []any{restoreVersionOperation, docID}
 	if afterID != "" {
 		if !s.validID(afterID) {
 			return nil, &document.Error{Code: document.CodeInvalidCommand, Message: "invalid operations cursor"}
@@ -382,9 +384,16 @@ func (s *Store) ListOperations(docID string, afterID string, limit int) ([]Opera
 	var out []Operation
 	for rows.Next() {
 		var o Operation
-		var resultID, key sql.NullString
-		if err := rows.Scan(&o.ID, &o.DocumentID, &o.ActorID, &o.OperationType, &o.Outcome, &resultID, &key); err != nil {
+		var resultID, key, restorePayload sql.NullString
+		if err := rows.Scan(&o.ID, &o.DocumentID, &o.ActorID, &o.OperationType, &o.Outcome, &resultID, &key, &restorePayload); err != nil {
 			return nil, err
+		}
+		if restorePayload.Valid {
+			var payload restoreVersionPayload
+			if err := json.Unmarshal([]byte(restorePayload.String), &payload); err != nil {
+				return nil, err
+			}
+			o.RestoredFromRevision = payload.RestoredFromRevision
 		}
 		o.ResultingVersionID = resultID.String
 		o.IdempotencyKey = key.String

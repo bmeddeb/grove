@@ -42,8 +42,8 @@ const unsubscribe = session.subscribe(({ connection, confirmed, pending, peers, 
   updateStatus({ connection, revision: confirmed?.revision, pending, peers, draft });
 });
 
-// To resolve the first conflict, supply a command against the confirmed snapshot.
-// session.retry(pendingKey, correctedCommand);
+// To resolve the first conflict, pass the revision shown during review.
+// session.retry(pendingKey, correctedCommand, reviewedRevision);
 // session.discard(pendingKey);
 
 // When unmounting:
@@ -53,6 +53,13 @@ session.destroy();
 ```
 
 The mounted adapter sends in-block text editing, simple paragraph splits and merges, and explicit Grove toolbar commands. Native transactions that cannot be represented faithfully as one Grove command are exposed through `unsupportedDraft` and the optional `onUnsupportedEdit` callback. An authoritative replacement resets local ProseMirror undo history and restores a selection when its block is still present. Hosts can use the session without a DOM and consume peer selections separately. Keep a session alive while disconnected to retain its pending queue.
+
+The mounted editor shows connection, save, revision, and peer status. When an
+edit conflicts, it shows the original block text, the current shared text, and
+the local draft. Keep the shared text or edit a resolution. If the head advances
+during review, review the latest comparison before applying. A deleted target
+or structural conflict exposes the draft for manual recovery. The same review
+data is available from `state.pending[0].review` to hosts using the session alone.
 
 ## Browse document revisions
 
@@ -79,6 +86,18 @@ snapshot for a single revision. Both history reads require editor permission.
 Preview images use the mounted editor's asset resolver and the existing document
 asset route.
 
+From a historical preview, choose **Restore this version**, review the changes
+against the current shared revision, and confirm. Restore appends an attributed
+revision and records its source revision in the operation history. Connected
+editors receive the new head through their normal sync connection. Pending
+writes based on a revision before the restore are checked for conflict.
+
+The restore endpoint is `POST /v1/documents/{id}/versions/{revision}/restore`.
+Provide `baseRevision` for the reviewed head and an `idempotencyKey`. On a
+revision conflict the response includes the latest head for review. After an
+interrupted delivery, retry with the same request and key to recover the
+original result. Older revisions and their hashes remain available.
+
 ## WebSocket protocol
 
 Connect to `GET /v1/documents/{id}/sync` with subprotocol `grove.sync.v1`. Native clients can use a verified Bearer token in `Authorization`. Browser clients offer the token in an additional `grove.auth.<token>` subprotocol. Only `grove.sync.v1` is negotiated. Use TLS outside loopback development. Behind a proxy, forward upgrades and exclude credential-bearing headers from request logs. Origins must match the service unless explicitly allowed by `Service.SyncOrigins`.
@@ -88,13 +107,14 @@ Messages are JSON objects. Selection offsets and command ranges count Unicode co
 | Direction | Type | Fields |
 | --- | --- | --- |
 | Browser to Go | `submit` | `key`, `baseRevision`, `command` |
+| Browser to Go | `resolve` | `key`, reviewed `baseRevision`, `command` |
 | Browser to Go | `presence` | `selection` as `{ nodeId, from, to }` or null |
 | Go to browser | `snapshot` | `revision`, `snapshot` |
 | Go to browser | `ack` | `key`, `revision`, `snapshot`, `hash`, optional `replayed` |
 | Go to browser | `error` | `code`, `message`, optional `key`, and on conflict the current `revision` and `snapshot` when available |
 | Go to browser | `presence` | `peers` as current connections with `id`, `principalId` and nullable `selection` |
 
-The server sends a head snapshot on each connection. A submission key binds the actor, document, original base revision, and command. A retry must resend the same request. A successful replay returns the original accepted revision and hash, even after other edits. Conflicts and document validation failures are replayed as errors. A new attempt after resolution needs a new key. The client advances its confirmed revision monotonically, including when an acknowledgement arrives for an older revision.
+The server sends a head snapshot on each connection. A submission key binds the actor, document, message type, original base revision, and command. A retry must resend the same request. A successful replay returns the original accepted revision and hash, even after other edits. Conflicts and document validation failures are replayed as errors. A new attempt after resolution needs a new key. The client advances its confirmed revision monotonically, including when an acknowledgement arrives for an older revision. A `resolve` frame commits only when the reviewed revision is still the head.
 
 ## Workbook collaboration
 

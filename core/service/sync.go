@@ -62,7 +62,7 @@ type syncResult[Snapshot any] struct {
 type syncBackend[Snapshot, Command, Selection any] struct {
 	authorize        func(id, principal string, write bool) (*store.Unit, error)
 	head             func(id string, after int64) (*Snapshot, int64, error)
-	submit           func(id, principal string, base int64, key string, command Command) (syncResult[Snapshot], error)
+	submit           func(id, principal string, base int64, key string, command Command, reviewed bool) (syncResult[Snapshot], error)
 	listPeers        func(id string) ([]store.SyncPeerFor[Selection], error)
 	upsertPeer       func(id string, peer store.SyncPeerFor[Selection]) error
 	validSelection   func(*Selection) bool
@@ -123,8 +123,12 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 	serveCollaboration(s, w, r, syncBackend[document.Envelope, document.Command, document.Target]{
 		authorize: s.authorize,
 		head:      s.Store.SyncHead,
-		submit: func(id, principal string, base int64, key string, cmd document.Command) (syncResult[document.Envelope], error) {
-			result, err := s.Store.SubmitCollaborativeCommandWithPolicy(id, principal, base, key, cmd, func() error {
+		submit: func(id, principal string, base int64, key string, cmd document.Command, reviewed bool) (syncResult[document.Envelope], error) {
+			submit := s.Store.SubmitCollaborativeCommandWithPolicy
+			if reviewed {
+				submit = s.Store.SubmitReviewedCommand
+			}
+			result, err := submit(id, principal, base, key, cmd, func() error {
 				if cmd.Type == document.CmdSetLink && !document.ValidLinkHref(cmd.Href) {
 					return &Error{Code: "unsafe_content", Message: "link href not in allowlist"}
 				}
@@ -290,7 +294,7 @@ func (socket *syncSocket[Snapshot, Command, Selection]) refresh(ctx context.Cont
 
 func (socket *syncSocket[Snapshot, Command, Selection]) handle(ctx context.Context, req syncRequestFor[Command, Selection]) error {
 	switch req.Type {
-	case "submit":
+	case "submit", "resolve":
 		if err := socket.authorize(true); err != nil {
 			return socket.sendError(ctx, req.Key, err)
 		}
@@ -307,7 +311,7 @@ func (socket *syncSocket[Snapshot, Command, Selection]) handle(ctx context.Conte
 		if strings.TrimSpace(req.Key) == "" || len(req.Key) > 128 || req.BaseRevision < 1 || req.Command == nil {
 			return socket.sendError(ctx, req.Key, &Error{Code: "invalid_command", Message: "a key, positive base revision and command are required"})
 		}
-		result, err := socket.backend.submit(socket.docID, socket.peer.PrincipalID, req.BaseRevision, req.Key, *req.Command)
+		result, err := socket.backend.submit(socket.docID, socket.peer.PrincipalID, req.BaseRevision, req.Key, *req.Command, req.Type == "resolve")
 		if err != nil {
 			return socket.sendError(ctx, req.Key, syncPublicError(wrap(err)))
 		}

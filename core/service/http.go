@@ -182,6 +182,7 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, map[string]any{"versions": v})
 	})
 	mux.HandleFunc("GET /v1/documents/{id}/versions/{revision}", s.serveDocumentVersion)
+	mux.HandleFunc("POST /v1/documents/{id}/versions/{revision}/restore", s.serveDocumentRestore)
 
 	mux.HandleFunc("GET /v1/documents/{id}/operations", func(w http.ResponseWriter, r *http.Request) {
 		limit := queryLimit(r)

@@ -277,6 +277,60 @@ test("does not silently retarget queued edits on ambiguous repeated characters",
   session.destroy();
 });
 
+test("review preserves the authored block across retargeting, reconnect and a stale resolution", (t) => {
+  const { session, sockets, tick } = setup();
+  t.after(() => session.destroy());
+  const socket = sockets[0];
+  socket.snapshot(1, "one abc");
+  const first = session.submit(insert(0, "!"));
+  const edit = session.submit(replace(5, 8, "mine"));
+  socket.ack(first, 3, "Z!one abc");
+  assert.deepEqual(socket.sent.at(-1)?.command, replace(6, 9, "mine"));
+  socket.receive({ type: "error", key: edit, code: "conflict", message: "overlap", revision: 4, snapshot: doc("Z!one shared") });
+  assert.deepEqual(session.state.pending[0].review, {
+    target: { nodeId: "p1", from: 5, to: 8 }, originalText: "!one abc", sharedText: "Z!one shared",
+    draftText: "!one mine", editable: true,
+  });
+  assert.throws(() => session.retry(edit, replace(6, 12, "reviewed"), 3), { code: "conflict" });
+  const resolution = session.retry(edit, replace(6, 12, "reviewed"), 4);
+  const request = socket.sent.at(-1);
+  assert.deepEqual(request, { type: "resolve", key: resolution, baseRevision: 4, command: replace(6, 12, "reviewed") });
+  assert.equal(session.state.confirmed?.revision, 4);
+
+  socket.close();
+  tick();
+  const resumed = sockets[1];
+  resumed.snapshot(5, "Z!one peer");
+  assert.deepEqual(resumed.sent.at(-1), request);
+  resumed.receive({ type: "error", key: resolution, code: "conflict", message: "changed", revision: 5, snapshot: doc("Z!one peer") });
+  assert.deepEqual(session.state.pending[0].review, {
+    target: { nodeId: "p1", from: 5, to: 8 }, originalText: "!one abc", sharedText: "Z!one peer",
+    draftText: "Z!one reviewed", editable: true,
+  });
+  const retry = session.retry(resolution, replace(6, 10, "both"), 5);
+  resumed.ack(retry, 6, "Z!one both");
+  assert.deepEqual(session.state.pending, []);
+  assert.equal(textOf(session.state.confirmed?.snapshot ?? null), "Z!one both");
+});
+
+test("review keeps a copyable text draft when the shared block has been deleted", (t) => {
+  const { session, sockets } = setup();
+  t.after(() => session.destroy());
+  const socket = sockets[0];
+  socket.snapshot(1, "original");
+  const key = session.submit(replace(0, 8, "draft"));
+  const removed = doc("other block");
+  removed.content.content![0].attrs!.id = "p2";
+  socket.receive({ type: "error", key, code: "conflict", message: "removed", revision: 2, snapshot: removed });
+  assert.deepEqual(session.state.pending[0].review, {
+    target: { nodeId: "p1", from: 0, to: 8 }, originalText: "original", sharedText: undefined,
+    draftText: "draft", editable: false,
+  });
+  session.discard(key);
+  assert.equal(session.state.draft, null);
+  assert.deepEqual(session.state.confirmed?.snapshot, removed);
+});
+
 test("keeps queued insertions for review when their inherited mark changes", () => {
   const { session, sockets } = setup();
   const socket = sockets[0];

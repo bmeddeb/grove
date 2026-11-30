@@ -43,7 +43,30 @@ export const groveCSS = `
 .grove-revision-comparison p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .grove-revision-comparison del { background: #ffebe8; }
 .grove-revision-comparison ins { background: #e1f5e8; }
+.grove-revision-restore { margin-block-start: 0.75rem; }
+.grove-revision-restore fieldset { border: 1px solid #d4d7dc; margin: 0; padding: 0.65rem; }
+.grove-revision-restore fieldset button + button { margin-inline-start: 0.4rem; }
+.grove-revision-restore p:empty { display: none; }
 @media (max-width: 38rem) { .grove-revision-columns { grid-template-columns: minmax(0, 1fr); } }
+.grove-collaboration { color: #1a1d21; font: 0.9375rem/1.45 system-ui, sans-serif; margin-block-end: 0.75rem; }
+.grove-collaboration-status { color: #4f5863; font-size: 0.875rem; margin: 0 0 0.35rem; }
+.grove-conflict-review { border: 1px solid #d4d7dc; border-inline-start: 3px solid #a95418; border-radius: 4px; padding: 0.85rem; }
+.grove-conflict-review h2 { margin: 0; font-size: 1.15rem; }
+.grove-conflict-address { margin: 0.2rem 0 0.65rem; color: #4f5863; overflow-wrap: anywhere; }
+.grove-conflict-comparison { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.grove-conflict-comparison section { border: 1px solid #d4d7dc; border-radius: 4px; background: #f7f8fa; padding: 0.5rem; }
+.grove-conflict-comparison h3 { margin: 0; font-size: 0.875rem; }
+.grove-conflict-comparison pre { font: inherit; margin: 0.3rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.grove-conflict-review > label { margin-block-start: 0.65rem; }
+.grove-conflict-review > label:not([hidden]) { display: block; }
+.grove-conflict-review textarea { box-sizing: border-box; display: block; width: 100%; border: 1px solid #d4d7dc; border-radius: 4px; margin-block-start: 0.25rem; padding: 0.5rem; font: inherit; resize: vertical; }
+.grove-conflict-feedback { color: #83400f; margin: 0.55rem 0; }
+.grove-conflict-feedback:empty { display: none; }
+.grove-conflict-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-start: 0.65rem; }
+.grove-conflict-actions button { border: 1px solid #d4d7dc; border-radius: 4px; padding: 0.3rem 0.65rem; background: #fff; color: inherit; font: inherit; }
+.grove-conflict-actions button:hover:not(:disabled) { background: #f2f3f5; cursor: pointer; }
+.grove-conflict-actions .grove-conflict-apply:not(:disabled) { background: #245cc2; border-color: #245cc2; color: #fff; }
+@media (max-width: 38rem) { .grove-conflict-comparison { grid-template-columns: minmax(0, 1fr); } }
 `;
 
 export function injectGroveStyles(doc: Document = document): void {

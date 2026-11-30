@@ -23,9 +23,31 @@ export interface DocumentRevisionPage {
   nextBefore?: number;
 }
 
+export interface DocumentRevisionRestoreRequest {
+  baseRevision: number;
+  idempotencyKey: string;
+}
+
+export interface DocumentRevisionRestoreResult extends DocumentRevision {
+  hash: string;
+  replayed: boolean;
+}
+
+export class DocumentRevisionRestoreError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly head?: DocumentRevision,
+  ) {
+    super(message);
+  }
+}
+
 export interface DocumentRevisionHistoryClient {
   list(before?: number, signal?: AbortSignal): Promise<DocumentRevisionPage>;
   get(revision: number, signal?: AbortSignal): Promise<DocumentRevision>;
+  restore?(revision: number, restore: DocumentRevisionRestoreRequest, signal?: AbortSignal): Promise<DocumentRevisionRestoreResult>;
 }
 
 export interface DocumentRevisionHistoryClientOptions {
@@ -43,6 +65,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function decodeRevision(value: unknown): DocumentRevision {
+  if (!isRecord(value) || !isRevision(value.revision) || !isRecord(value.snapshot))
+    throw new Error("Invalid saved revision");
+  const snapshot = value.snapshot as unknown as Envelope;
+  validate(snapshot);
+  return { revision: value.revision, snapshot };
+}
+
 export function createDocumentRevisionHistoryClient(opts: DocumentRevisionHistoryClientOptions): DocumentRevisionHistoryClient {
   const url = new URL(opts.baseUrl);
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new TypeError("Revision history requires an HTTP base URL");
@@ -51,9 +81,15 @@ export function createDocumentRevisionHistoryClient(opts: DocumentRevisionHistor
   url.hash = "";
   const request = opts.fetch ?? globalThis.fetch.bind(globalThis);
 
-  async function getJSON(endpoint: URL, signal?: AbortSignal): Promise<unknown> {
+  function send(endpoint: URL, init: RequestInit): Promise<Response> {
     const token = typeof opts.token === "function" ? opts.token() : opts.token;
-    const response = await request(endpoint, { headers: { Authorization: `Bearer ${token}` }, signal });
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    return request(endpoint, { ...init, headers });
+  }
+
+  async function getJSON(endpoint: URL, signal?: AbortSignal): Promise<unknown> {
+    const response = await send(endpoint, { signal });
     if (!response.ok) throw new Error(`Revision history request failed (${response.status})`);
     return response.json();
   }
@@ -87,12 +123,34 @@ export function createDocumentRevisionHistoryClient(opts: DocumentRevisionHistor
       if (!isRevision(revision)) throw new TypeError("Expected a positive revision");
       const detailURL = new URL(url);
       detailURL.pathname += `/${revision}`;
-      const data = await getJSON(detailURL, signal);
-      if (!isRecord(data) || data.revision !== revision || !isRecord(data.snapshot))
-        throw new Error("Invalid saved revision");
-      const snapshot = data.snapshot as unknown as Envelope;
-      validate(snapshot);
-      return { revision, snapshot };
+      const saved = decodeRevision(await getJSON(detailURL, signal));
+      if (saved.revision !== revision) throw new Error("Invalid saved revision");
+      return saved;
+    },
+    async restore(revision, { baseRevision, idempotencyKey }, signal) {
+      if (!isRevision(revision) || !isRevision(baseRevision) || !idempotencyKey.trim())
+        throw new TypeError("Restore requires a source revision, base revision, and idempotency key");
+      const restoreURL = new URL(url);
+      restoreURL.pathname += `/${revision}/restore`;
+      const response = await send(restoreURL, {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal,
+        body: JSON.stringify({ baseRevision, idempotencyKey }),
+      });
+      const data: unknown = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        const detail = isRecord(data) && isRecord(data.error) ? data.error : {};
+        const code = typeof detail.code === "string" ? detail.code : "";
+        const message = typeof detail.message === "string" ? detail.message : `Restore request failed (${response.status})`;
+        let head: DocumentRevision | undefined;
+        if (response.status === 409 && code === "conflict") {
+          try { head = decodeRevision(data); } catch { /* Wait for the authenticated sync snapshot. */ }
+        }
+        throw new DocumentRevisionRestoreError(response.status, code, message, head);
+      }
+      const result = decodeRevision(data);
+      if (!isRecord(data) || typeof data.hash !== "string" || typeof data.replayed !== "boolean" || result.revision <= baseRevision)
+        throw new Error("Invalid restore confirmation");
+      return { ...result, hash: data.hash, replayed: data.replayed };
     },
   };
 }
@@ -231,11 +289,21 @@ export interface MountedDocumentRevisionHistory {
   destroy(): void;
 }
 
-/** Mount a read-only version browser without changing the live editor or its selection. */
+interface RestorePlan {
+  revision: number;
+  baseRevision: number;
+}
+
+interface RestoreAttempt extends RestorePlan {
+  idempotencyKey: string;
+}
+
+/** Mount a version browser with an optional confirmed restore action. */
 export function mountDocumentRevisionHistory({
   element, client, session, resolveImage,
 }: DocumentRevisionHistoryOptions): MountedDocumentRevisionHistory {
   const doc = element.ownerDocument;
+  const restore = session && client.restore?.bind(client);
   const root = doc.createElement("div");
   root.className = "grove-revision-history";
   const open = button(doc, "Version history");
@@ -275,7 +343,25 @@ export function mountDocumentRevisionHistory({
   const comparison = doc.createElement("div");
   comparison.className = "grove-revision-comparison";
   comparison.setAttribute("aria-live", "polite");
-  previewColumn.append(previewStatus, preview, compareLabel, comparison);
+  const restoreArea = doc.createElement("div");
+  restoreArea.className = "grove-revision-restore";
+  restoreArea.hidden = true;
+  const startRestore = button(doc, "Restore this version");
+  const restoreReview = doc.createElement("fieldset");
+  restoreReview.hidden = true;
+  const restoreLegend = doc.createElement("legend");
+  restoreLegend.textContent = "Review restore";
+  const restoreDetails = doc.createElement("p");
+  const confirmRestore = button(doc, "Confirm restore");
+  const cancelRestore = button(doc, "Cancel restore");
+  restoreReview.append(restoreLegend, restoreDetails, confirmRestore, cancelRestore);
+  const retryRestore = button(doc, "Retry restore");
+  const restoreStatus = doc.createElement("p");
+  restoreStatus.setAttribute("role", "status");
+  restoreStatus.tabIndex = -1;
+  const restoreAvailability = doc.createElement("p");
+  restoreArea.append(startRestore, restoreReview, retryRestore, restoreStatus, restoreAvailability);
+  previewColumn.append(previewStatus, preview, compareLabel, comparison, restoreArea);
   body.append(menu, previewColumn);
   panel.append(heading, close, body);
   root.append(open, panel);
@@ -286,8 +372,15 @@ export function mountDocumentRevisionHistory({
   let compareRequest: AbortController | undefined;
   let disposePreview: (() => void) | undefined;
   let nextBefore: number | undefined;
+  let retryRefresh = false;
   let selected: DocumentRevision | undefined;
   let selectedButton: HTMLButtonElement | undefined;
+  let reviewedRestore: RestorePlan | undefined;
+  let attemptedRestore: RestoreAttempt | undefined;
+  let restoreRequest: AbortController | undefined;
+  let restoreReceipt: { revision: number; source: number } | undefined;
+  let newerHead: DocumentRevision | undefined;
+  let minimumRestoreHead = 0;
 
   function reset(): void {
     pageRequest?.abort();
@@ -297,8 +390,10 @@ export function mountDocumentRevisionHistory({
     disposePreview?.();
     disposePreview = undefined;
     nextBefore = undefined;
+    retryRefresh = false;
     selected = undefined;
     selectedButton = undefined;
+    reviewedRestore = undefined;
     list.replaceChildren();
     more.hidden = retry.hidden = true;
     more.removeAttribute("aria-disabled");
@@ -307,9 +402,14 @@ export function mountDocumentRevisionHistory({
     previewStatus.textContent = "Select a revision to see its contents.";
     compareLabel.hidden = true;
     compare.value = "none";
+    updateRestoreControls();
   }
 
-  async function loadPage(): Promise<void> {
+  async function loadPage(refresh = false): Promise<void> {
+    if (refresh) {
+      pageRequest?.abort();
+      pageRequest = undefined;
+    }
     if (pageRequest) return;
     const request = new AbortController();
     pageRequest = request;
@@ -317,17 +417,25 @@ export function mountDocumentRevisionHistory({
     retry.setAttribute("aria-disabled", "true");
     listStatus.textContent = "Loading revisions…";
     try {
-      const page = await client.list(nextBefore, request.signal);
+      const page = await client.list(refresh ? undefined : nextBefore, request.signal);
       if (request.signal.aborted) return;
+      if (refresh) {
+        list.replaceChildren();
+        selectedButton = undefined;
+      }
       let firstAdded: HTMLButtonElement | undefined;
       for (const entry of page.versions) {
         const item = doc.createElement("li");
         const control = button(doc, `Revision ${entry.revision}`);
-        control.setAttribute("aria-pressed", "false");
+        const isSelected = selected?.revision === entry.revision;
+        control.setAttribute("aria-pressed", String(isSelected));
+        if (isSelected) selectedButton = control;
         control.addEventListener("click", () => { void selectRevision(entry.revision, control); });
         const metadata = doc.createElement("div");
         metadata.className = "grove-revision-metadata";
-        metadata.append(entry.authorName || entry.authorId || entry.source || "Unknown author");
+        const restored = entry.source === "restore";
+        metadata.append(entry.authorName || entry.authorId || (restored ? "Unknown author" : entry.source || "Unknown author"));
+        if (restored) metadata.append(" · Restored version");
         if (entry.createdAt) {
           const stamp = new Date(entry.createdAt);
           if (Number.isFinite(stamp.getTime())) {
@@ -350,6 +458,7 @@ export function mountDocumentRevisionHistory({
     } catch {
       if (request.signal.aborted) return;
       const actionFocused = doc.activeElement === more;
+      retryRefresh = refresh;
       more.hidden = true;
       listStatus.textContent = "Could not load revisions.";
       retry.hidden = false;
@@ -369,6 +478,8 @@ export function mountDocumentRevisionHistory({
     const request = new AbortController();
     previewRequest = request;
     selected = undefined;
+    reviewedRestore = undefined;
+    updateRestoreControls();
     disposePreview?.();
     disposePreview = undefined;
     compare.value = "none";
@@ -387,6 +498,7 @@ export function mountDocumentRevisionHistory({
       compare.options[1].disabled = revision <= 1;
       compare.options[2].disabled = !session?.state.confirmed;
       compareLabel.hidden = false;
+      updateRestoreControls();
     } catch {
       if (request.signal.aborted) return;
       previewStatus.textContent = `Could not load revision ${revision}. Select it to retry.`;
@@ -399,7 +511,8 @@ export function mountDocumentRevisionHistory({
     if (!selected || compare.value === "none") return;
     const chosen = selected;
     if (compare.value === "current") {
-      const head = session?.state.confirmed;
+      const confirmed = session?.state.confirmed;
+      const head = newerHead && newerHead.revision > (confirmed?.revision ?? 0) ? newerHead : confirmed;
       if (head) renderComparison(comparison, chosen, head);
       return;
     }
@@ -411,6 +524,85 @@ export function mountDocumentRevisionHistory({
       if (!request.signal.aborted) renderComparison(comparison, prior, chosen);
     } catch {
       if (!request.signal.aborted) comparison.textContent = "Could not load the previous revision.";
+    }
+  }
+
+  function updateRestoreControls(): void {
+    if (!restore || !session) return;
+    const { confirmed, connection, pending, draft } = session.state;
+    const historical = selected && confirmed && selected.revision < confirmed.revision;
+    const hasDraft = pending.length > 0 || draft !== null;
+    const catchingUp = !confirmed || confirmed.revision < minimumRestoreHead;
+    const unavailable = connection !== "connected" || hasDraft || catchingUp;
+    startRestore.hidden = !historical || !!reviewedRestore || !!attemptedRestore;
+    startRestore.disabled = unavailable;
+    restoreReview.hidden = !reviewedRestore;
+    confirmRestore.disabled = unavailable;
+    retryRestore.hidden = !attemptedRestore || !!restoreRequest;
+    restoreAvailability.textContent = !historical || attemptedRestore ? ""
+      : hasDraft ? "Save or resolve your pending edits before restoring a version."
+      : connection !== "connected" ? "Connect to the shared document to restore a version."
+      : catchingUp ? "Waiting for the latest shared revision."
+      : "";
+    if (restoreReceipt) {
+      const { source, revision } = restoreReceipt;
+      restoreStatus.textContent = catchingUp
+        ? `Restored version ${source} as revision ${revision}. Waiting for the live document to catch up…`
+        : `Restored version ${source} as revision ${revision}.`;
+    }
+    restoreArea.hidden = !historical && !attemptedRestore && !restoreStatus.textContent;
+  }
+
+  function showCurrentComparison(): void {
+    compare.value = "current";
+    void updateComparison();
+  }
+
+  function invalidateRestoreReview(): void {
+    const returnFocus = restoreReview.contains(doc.activeElement);
+    reviewedRestore = undefined;
+    restoreStatus.textContent = "The shared document changed. Review the latest comparison before restoring again.";
+    showCurrentComparison();
+    updateRestoreControls();
+    if (returnFocus) restoreStatus.focus();
+  }
+
+  async function submitRestore(attempt: RestoreAttempt): Promise<void> {
+    if (!restore || restoreRequest) return;
+    const request = new AbortController();
+    restoreRequest = request;
+    reviewedRestore = undefined;
+    attemptedRestore = attempt;
+    restoreReceipt = undefined;
+    restoreStatus.textContent = `Restoring version ${attempt.revision}…`;
+    updateRestoreControls();
+    if (!panel.hidden) restoreStatus.focus();
+    try {
+      const result = await restore(attempt.revision, {
+        baseRevision: attempt.baseRevision,
+        idempotencyKey: attempt.idempotencyKey,
+      }, request.signal);
+      if (request.signal.aborted) return;
+      attemptedRestore = undefined;
+      restoreReceipt = { source: attempt.revision, revision: result.revision };
+      minimumRestoreHead = result.revision;
+      if (!panel.hidden) void loadPage(true);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (error instanceof DocumentRevisionRestoreError && error.status === 409 && error.code === "conflict") {
+        attemptedRestore = undefined;
+        newerHead = error.head;
+        minimumRestoreHead = newerHead?.revision ?? attempt.baseRevision + 1;
+        invalidateRestoreReview();
+      } else if (error instanceof DocumentRevisionRestoreError && error.status < 500 && ![408, 429].includes(error.status)) {
+        attemptedRestore = undefined;
+        restoreStatus.textContent = error.message;
+      } else {
+        restoreStatus.textContent = "Could not confirm the restore. Retry to check the same request.";
+      }
+    } finally {
+      restoreRequest = undefined;
+      if (!request.signal.aborted) updateRestoreControls();
     }
   }
 
@@ -438,10 +630,39 @@ export function mountDocumentRevisionHistory({
     }
   });
   more.addEventListener("click", () => { void loadPage(); });
-  retry.addEventListener("click", () => { void loadPage(); });
+  retry.addEventListener("click", () => { void loadPage(retryRefresh); });
   compare.addEventListener("change", () => { void updateComparison(); });
+  startRestore.addEventListener("click", () => {
+    const head = session?.state.confirmed;
+    if (!selected || !head || startRestore.disabled) return;
+    restoreReceipt = undefined;
+    restoreStatus.textContent = "";
+    reviewedRestore = { revision: selected.revision, baseRevision: head.revision };
+    restoreDetails.textContent = `Restore version ${selected.revision} as a new revision based on shared revision ${head.revision}?`;
+    showCurrentComparison();
+    updateRestoreControls();
+    confirmRestore.focus();
+  });
+  cancelRestore.addEventListener("click", () => {
+    reviewedRestore = undefined;
+    updateRestoreControls();
+    startRestore.focus();
+  });
+  confirmRestore.addEventListener("click", () => {
+    if (!reviewedRestore || confirmRestore.disabled) return;
+    if (reviewedRestore.baseRevision !== session?.state.confirmed?.revision) return invalidateRestoreReview();
+    const idempotencyKey = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+    void submitRestore({ ...reviewedRestore, idempotencyKey });
+  });
+  retryRestore.addEventListener("click", () => {
+    if (attemptedRestore) void submitRestore(attemptedRestore);
+  });
   let headRevision: number | undefined;
   const unsubscribe = session?.subscribe(({ confirmed }) => {
+    if (newerHead && confirmed && confirmed.revision >= newerHead.revision) newerHead = undefined;
+    if (reviewedRestore && reviewedRestore.baseRevision !== confirmed?.revision) invalidateRestoreReview();
+    updateRestoreControls();
     if (headRevision === confirmed?.revision) return;
     headRevision = confirmed?.revision;
     compare.options[2].disabled = !confirmed;
@@ -450,6 +671,7 @@ export function mountDocumentRevisionHistory({
 
   return {
     destroy() {
+      restoreRequest?.abort();
       reset();
       unsubscribe?.();
       root.remove();

@@ -15,10 +15,18 @@ import (
 
 const maxRebaseRevisions = 128
 
+type documentCommandMode uint8
+
+const (
+	legacyDocumentCommand documentCommandMode = iota
+	collaborativeDocumentCommand
+	reviewedDocumentCommand
+)
+
 // SubmitCommand executes a command against the requested head. Existing HTTP
 // callers retain their strict revision and idempotency semantics.
 func (s *Store) SubmitCommand(docID, actor string, baseRevision int64, key string, cmd document.Command) (*SubmitResult, error) {
-	return s.submit(docID, actor, baseRevision, key, cmd, false, nil)
+	return s.submit(docID, actor, baseRevision, key, cmd, legacyDocumentCommand, nil)
 }
 
 // SubmitCollaborativeCommand rebases eligible stale commands. Each key belongs
@@ -30,13 +38,20 @@ func (s *Store) SubmitCollaborativeCommand(docID, actor string, baseRevision int
 // SubmitCollaborativeCommandWithPolicy applies the ingress policy only to a
 // fresh request. A matching retry returns its recorded result.
 func (s *Store) SubmitCollaborativeCommandWithPolicy(docID, actor string, baseRevision int64, key string, cmd document.Command, policy func() error) (*SubmitResult, error) {
-	if key == "" || len(key) > 128 || baseRevision < 1 {
-		return nil, &document.Error{Code: document.CodeInvalidCommand, Message: "a positive base revision and a key of 1 to 128 bytes are required"}
-	}
-	return s.submit(docID, actor, baseRevision, key, cmd, true, policy)
+	return s.submit(docID, actor, baseRevision, key, cmd, collaborativeDocumentCommand, policy)
 }
 
-func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd document.Command, collaborative bool, policy func() error) (*SubmitResult, error) {
+// SubmitReviewedCommand commits a resolution only at the revision the editor reviewed.
+// Replays still return the recorded result after the head advances.
+func (s *Store) SubmitReviewedCommand(docID, actor string, baseRevision int64, key string, cmd document.Command, policy func() error) (*SubmitResult, error) {
+	return s.submit(docID, actor, baseRevision, key, cmd, reviewedDocumentCommand, policy)
+}
+
+func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd document.Command, mode documentCommandMode, policy func() error) (*SubmitResult, error) {
+	collaborative := mode != legacyDocumentCommand
+	if collaborative && (key == "" || len(key) > 128 || baseRevision < 1) {
+		return nil, &document.Error{Code: document.CodeInvalidCommand, Message: "a positive base revision and a key of 1 to 128 bytes are required"}
+	}
 	if !s.validID(docID) {
 		return nil, ErrNotFound
 	}
@@ -60,6 +75,9 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		payload, err := json.Marshal(cmd)
 		if err != nil {
 			return nil, err
+		}
+		if mode == reviewedDocumentCommand {
+			payload = append([]byte("resolve:"), payload...)
 		}
 		fingerprint = collaborationFingerprint(baseRevision, payload)
 		replayed, err := replayCollaboration(tx, docID, actor, key, fingerprint)
@@ -111,7 +129,7 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		return nil, cause
 	}
 
-	if baseRevision != head && (!collaborative || baseRevision > head || head-baseRevision > maxRebaseRevisions) {
+	if baseRevision != head && (mode != collaborativeDocumentCommand || baseRevision > head || head-baseRevision > maxRebaseRevisions) {
 		return reject(ErrConflict)
 	}
 	baseID, base, err := loadRevision(tx, docID, head)
@@ -313,6 +331,9 @@ func rebaseCommand(tx *storeTx, docID string, baseRevision, head int64, cmd docu
 		var committed document.Command
 		if err := json.Unmarshal(payload, &committed); err != nil {
 			return err
+		}
+		if committed.Type == restoreVersionOperation {
+			return collaboration.ErrConflict
 		}
 		cmd, err = collaboration.Rebase(cmd, []collaboration.Transition{{Before: before, After: after, Command: committed}})
 		before = after

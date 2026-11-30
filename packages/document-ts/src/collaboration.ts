@@ -16,11 +16,20 @@ export interface CollaborationProblem {
   message: string;
 }
 
+export interface CollaborationReview {
+  target: Target;
+  originalText?: string;
+  sharedText?: string;
+  draftText: string;
+  editable: boolean;
+}
+
 export interface CollaborationPending {
   key: string;
   command: Command;
   status: "queued" | "in-flight" | "conflict";
   error?: CollaborationProblem;
+  review?: CollaborationReview;
 }
 
 export interface CollaborationState {
@@ -59,14 +68,14 @@ export interface CollaborationSession {
   submit(command: Command): string;
   setSelection(selection: Target | null): void;
   /** Replace the first conflicting command with intent expressed on the current head. */
-  retry(key: string, command: Command): string;
+  retry(key: string, command: Command, reviewedRevision?: number): string;
   discard(key: string): void;
   reconnect(): void;
   destroy(): void;
 }
 
 interface Submission {
-  type: "submit";
+  type: "submit" | "resolve";
   key: string;
   baseRevision: number;
   command: Command;
@@ -76,8 +85,15 @@ interface Pending {
   key: string;
   command: Command;
   basis: EditBasis;
+  review: ReviewOrigin;
   request?: Submission;
   error?: CollaborationProblem;
+}
+
+interface ReviewOrigin {
+  command: Command;
+  originalBlock?: GNode;
+  draftBlock?: GNode;
 }
 
 type EditBasis = { block?: GNode } | { content: string } | { pageSetup: string };
@@ -194,6 +210,34 @@ function editBasis(command: Command, env: Envelope): EditBasis {
   return { content: canonicalJSON(env.content) };
 }
 
+function reviewOrigin(command: Command, basis: EditBasis, before: Envelope, after: Envelope, previous?: ReviewOrigin): ReviewOrigin {
+  const id = command.target?.nodeId ?? "";
+  let originalBlock = "block" in basis ? basis.block : id ? uniqueBlock(before, id) : undefined;
+  if (previous && (previous.command.target?.nodeId ?? "") === id) {
+    originalBlock = previous.originalBlock;
+    command = previous.command;
+  }
+  return {
+    command,
+    originalBlock,
+    draftBlock: id ? uniqueBlock(after, id) : undefined,
+  };
+}
+
+function reviewDetails(origin: ReviewOrigin, head: Envelope): CollaborationReview {
+  const target = origin.command.target ?? { nodeId: "", from: 0, to: 0 };
+  const sharedBlock = target.nodeId ? uniqueBlock(head, target.nodeId) : undefined;
+  const text = (block: GNode | undefined) => block && (block.content ?? []).map((run) => run.text ?? "").join("");
+  const textEdit = origin.command.type === "document.insertText" || origin.command.type === "document.replaceText";
+  return {
+    target: { ...target },
+    originalText: text(origin.originalBlock),
+    sharedText: text(sharedBlock),
+    draftText: (textEdit ? text(origin.draftBlock) : undefined) ?? JSON.stringify(origin.command, null, 2),
+    editable: textEdit && !!origin.draftBlock && !!sharedBlock,
+  };
+}
+
 // Compare code points with their marks. If several equivalent splices explain
 // a repeated substring, only positions outside all of them can be mapped.
 function runes(block: GNode): string[] {
@@ -278,6 +322,7 @@ class Session implements CollaborationSession {
         command: structuredClone(item.command),
         status: item.error ? "conflict" : this.#sentKey === item.key ? "in-flight" : "queued",
         error: item.error,
+        ...(item.error && this.#confirmed ? { review: reviewDetails(item.review, this.#confirmed.snapshot) } : {}),
       })),
       peers: this.#peers,
       draft: this.#draft,
@@ -295,8 +340,7 @@ class Session implements CollaborationSession {
     this.#requireOpen();
     if (!this.#confirmed || !this.#optimistic) throw new GroveError("not_ready", "Wait for the initial document snapshot");
     if (this.#queue.some((item) => item.error)) throw new GroveError("conflict", "Resolve the pending conflict before editing");
-    const item = this.#makePending(command, this.#optimistic);
-    const result = apply(this.#optimistic, item.command);
+    const { item, result } = this.#makePending(command, this.#optimistic);
     if (this.#queue.length === 0) this.#prepare(item);
     this.#queue.push(item);
     this.#optimistic = result;
@@ -314,13 +358,14 @@ class Session implements CollaborationSession {
     this.#sendPresence();
   }
 
-  retry(key: string, command: Command): string {
+  retry(key: string, command: Command, reviewedRevision?: number): string {
     this.#requireConflict(key);
-    const snapshot = this.#confirmed!.snapshot;
-    const item = this.#makePending(command, snapshot);
-    apply(snapshot, item.command);
+    const { revision, snapshot } = this.#confirmed!;
+    if (reviewedRevision !== undefined && reviewedRevision !== revision)
+      throw new GroveError("conflict", "The shared revision changed. Review the latest text before applying a resolution.");
+    const { item } = this.#makePending(command, snapshot, reviewedRevision !== undefined ? this.#queue[0].review : undefined);
     this.#queue[0] = item;
-    this.#prepare(item);
+    this.#prepare(item, reviewedRevision !== undefined);
     this.#project();
     this.#sendNext();
     this.#notify();
@@ -372,19 +417,23 @@ class Session implements CollaborationSession {
     }
   }
 
-  #makePending(command: Command, basis: Envelope): Pending {
+  #makePending(command: Command, before: Envelope, previous?: ReviewOrigin): { item: Pending; result: Envelope } {
     const key = this.#createKey();
     if (!key || this.#queue.some((item) => item.key === key)) {
       throw new GroveError("invalid_command", "Collaboration submission keys must be unique");
     }
     if (command.type !== "document.setPageSetup" && !isTarget(command.target))
       throw new GroveError("invalid_offset", "Invalid command target");
-    return { key, command: structuredClone(command), basis: editBasis(command, basis) };
+    const local = structuredClone(command);
+    const result = apply(before, local);
+    const basis = editBasis(local, before);
+    const review = reviewOrigin(local, basis, before, result, previous);
+    return { item: { key, command: local, basis, review }, result };
   }
 
-  #prepare(item: Pending): void {
+  #prepare(item: Pending, reviewed = false): void {
     item.request = {
-      type: "submit",
+      type: reviewed ? "resolve" : "submit",
       key: item.key,
       baseRevision: this.#confirmed!.revision,
       command: item.command,

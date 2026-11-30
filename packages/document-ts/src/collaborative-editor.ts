@@ -1,6 +1,7 @@
 import type { ResolvedPos } from "prosemirror-model";
 import { NodeSelection, TextSelection, type Selection, type Transaction } from "prosemirror-state";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
+import { mountCollaborationReview } from "./collaboration-review.js";
 import { fromPM } from "./convert.js";
 import { apply, canonicalJSON, normalize, type Command, type Envelope, type Target } from "./document.js";
 import { createGroveEditor, type GroveEditor, type ImageAssetResolver } from "./editor.js";
@@ -200,6 +201,7 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
   }
 
   const unsub = opts.session.subscribe(render);
+  const destroyReview = mountCollaborationReview(opts.element, opts.session, () => editor?.view?.focus());
   const history = opts.revisionHistory && mountDocumentRevisionHistory({
     element: opts.element, client: opts.revisionHistory, session: opts.session, resolveImage: opts.resolveImage,
   });
@@ -208,6 +210,7 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
     get unsupportedDraft() { return unsupportedDraft; },
     destroy() {
       history?.destroy();
+      destroyReview();
       unsub();
       if (opts.session.state.connection !== "closed") opts.session.setSelection(null);
       editor?.destroy();
