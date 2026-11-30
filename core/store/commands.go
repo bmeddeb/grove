@@ -81,8 +81,17 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		}
 		fingerprint = collaborationFingerprint(baseRevision, payload)
 		replayed, err := replayCollaboration(tx, docID, actor, key, fingerprint)
-		if err != nil || replayed != nil {
-			return replayed, err
+		if err != nil {
+			return nil, err
+		}
+		if replayed != nil {
+			if isTextEdit(cmd) {
+				replayed.TextEdit, err = replayAcceptedTextEdit(tx, docID, replayed.Revision)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return replayed, nil
 		}
 		if policy != nil {
 			if err := policy(); err != nil {
@@ -176,6 +185,7 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		if err := recordCollaboration(tx, docID, actor, key, fingerprint, "accepted", written.Revision, nil, nil); err != nil {
 			return nil, err
 		}
+		written.TextEdit = acceptedTextEdit(cmd, base)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

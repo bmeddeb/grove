@@ -1,4 +1,5 @@
 import { apply, canonicalJSON, GroveError, SCHEMA_NAME, validSchemaVersion, type Command, type Envelope, type GNode, type Target } from "./document.js";
+import { inverseTextEdit, uniqueTextBlock, type AcceptedTextEdit } from "./collaboration-history.js";
 
 export interface CollaborationRevision {
   revision: number;
@@ -66,6 +67,8 @@ export interface CollaborationSession {
   readonly state: CollaborationState;
   subscribe(listener: (state: CollaborationState) => void): () => void;
   submit(command: Command): string;
+  undo?(): boolean;
+  redo?(): boolean;
   setSelection(selection: Target | null): void;
   /** Replace the first conflicting command with intent expressed on the current head. */
   retry(key: string, command: Command, reviewedRevision?: number): string;
@@ -88,24 +91,30 @@ interface Pending {
   review: ReviewOrigin;
   request?: Submission;
   error?: CollaborationProblem;
+  history?: HistoryDirection;
 }
 
 interface ReviewOrigin {
   command: Command;
   originalBlock?: GNode;
   draftBlock?: GNode;
+  readOnly?: boolean;
 }
+
+type HistoryDirection = "undo" | "redo";
+type HistoryEntry = NonNullable<ReturnType<typeof inverseTextEdit>> & { revision: number };
 
 type EditBasis = { block?: GNode } | { content: string } | { pageSetup: string };
 
 type Incoming =
   | ({ type: "snapshot" } & CollaborationRevision)
-  | ({ type: "ack"; key: string } & CollaborationRevision)
+  | ({ type: "ack"; key: string; textEdit?: AcceptedTextEdit } & CollaborationRevision)
   | ({ type: "error"; key?: string; head?: CollaborationRevision } & CollaborationProblem)
   | { type: "presence"; peers: CollaborationPeer[] };
 
 const protocol = "grove.sync.v1";
 const socketOpen = 1;
+const historyLimit = 128;
 const retryable = new Set(["internal", "unavailable", "busy", "rate_limited"]);
 const terminal = new Set(["unauthenticated", "permission_denied", "not_found"]);
 const textCommands = new Set([
@@ -159,6 +168,16 @@ function readRevision(value: Record<string, unknown>): CollaborationRevision | u
   return { revision, snapshot: snapshot as unknown as Envelope };
 }
 
+function readAcceptedTextEdit(value: unknown): AcceptedTextEdit | undefined {
+  if (!isRecord(value) || !isTarget(value.target) || !isRecord(value.before)) return undefined;
+  const { before, target } = value;
+  if ((before.type !== "paragraph" && before.type !== "heading")
+    || !isRecord(before.attrs) || before.attrs.id !== target.nodeId
+    || (before.content !== undefined && (!Array.isArray(before.content)
+      || !before.content.every((node) => isRecord(node) && node.type === "text" && typeof node.text === "string")))) return undefined;
+  return { target, before: before as unknown as GNode };
+}
+
 function parseMessage(data: unknown): Incoming | undefined {
   if (typeof data !== "string") return undefined;
   let value: unknown;
@@ -176,7 +195,8 @@ function parseMessage(data: unknown): Incoming | undefined {
     }
     case "ack": {
       const revision = readRevision(value);
-      if (revision && typeof value.key === "string") return { type: "ack", key: value.key, ...revision };
+      if (revision && typeof value.key === "string")
+        return { type: "ack", key: value.key, ...revision, textEdit: readAcceptedTextEdit(value.textEdit) };
       return undefined;
     }
     case "error": {
@@ -190,29 +210,17 @@ function parseMessage(data: unknown): Incoming | undefined {
   return undefined;
 }
 
-function uniqueBlock(env: Envelope, id: string): GNode | undefined {
-  let block: GNode | undefined;
-  const visit = (node: GNode): boolean => {
-    if ((node.type === "paragraph" || node.type === "heading") && node.attrs?.id === id) {
-      if (block) return false;
-      block = node;
-    }
-    return (node.content ?? []).every(visit);
-  };
-  return visit(env.content) ? block : undefined;
-}
-
 function editBasis(command: Command, env: Envelope): EditBasis {
   // Text drafts retain only the affected block, which keeps a disconnected
   // typing queue from holding a copy of every other block for every keystroke.
-  if (textCommands.has(command.type)) return { block: uniqueBlock(env, command.target.nodeId) };
+  if (textCommands.has(command.type)) return { block: uniqueTextBlock(env, command.target.nodeId) };
   if (command.type === "document.setPageSetup") return { pageSetup: canonicalJSON(env.pageSetup) };
   return { content: canonicalJSON(env.content) };
 }
 
 function reviewOrigin(command: Command, basis: EditBasis, before: Envelope, after: Envelope, previous?: ReviewOrigin): ReviewOrigin {
   const id = command.target?.nodeId ?? "";
-  let originalBlock = "block" in basis ? basis.block : id ? uniqueBlock(before, id) : undefined;
+  let originalBlock = "block" in basis ? basis.block : id ? uniqueTextBlock(before, id) : undefined;
   if (previous && (previous.command.target?.nodeId ?? "") === id) {
     originalBlock = previous.originalBlock;
     command = previous.command;
@@ -220,13 +228,13 @@ function reviewOrigin(command: Command, basis: EditBasis, before: Envelope, afte
   return {
     command,
     originalBlock,
-    draftBlock: id ? uniqueBlock(after, id) : undefined,
+    draftBlock: id ? uniqueTextBlock(after, id) : undefined,
   };
 }
 
 function reviewDetails(origin: ReviewOrigin, head: Envelope): CollaborationReview {
   const target = origin.command.target ?? { nodeId: "", from: 0, to: 0 };
-  const sharedBlock = target.nodeId ? uniqueBlock(head, target.nodeId) : undefined;
+  const sharedBlock = target.nodeId ? uniqueTextBlock(head, target.nodeId) : undefined;
   const text = (block: GNode | undefined) => block && (block.content ?? []).map((run) => run.text ?? "").join("");
   const textEdit = origin.command.type === "document.insertText" || origin.command.type === "document.replaceText";
   return {
@@ -234,7 +242,7 @@ function reviewDetails(origin: ReviewOrigin, head: Envelope): CollaborationRevie
     originalText: text(origin.originalBlock),
     sharedText: text(sharedBlock),
     draftText: (textEdit ? text(origin.draftBlock) : undefined) ?? JSON.stringify(origin.command, null, 2),
-    editable: textEdit && !!origin.draftBlock && !!sharedBlock,
+    editable: textEdit && !!origin.draftBlock && !!sharedBlock && !origin.readOnly,
   };
 }
 
@@ -259,7 +267,7 @@ function retarget(command: Command, basis: EditBasis, head: Envelope): Command |
 
   const { nodeId, from, to } = command.target;
   const oldBlock = basis.block;
-  const newBlock = uniqueBlock(head, nodeId);
+  const newBlock = uniqueTextBlock(head, nodeId);
   if (!oldBlock || !newBlock || oldBlock.type !== newBlock.type
     || canonicalJSON(oldBlock.attrs) !== canonicalJSON(newBlock.attrs)) return undefined;
   if (oldBlock === newBlock) return command;
@@ -290,6 +298,8 @@ class Session implements CollaborationSession {
   readonly #createKey: () => string;
   readonly #listeners = new Set<(state: CollaborationState) => void>();
   readonly #queue: Pending[] = [];
+  readonly #undo: HistoryEntry[] = [];
+  readonly #redo: HistoryEntry[] = [];
   #connection: CollaborationState["connection"] = "connecting";
   #confirmed: CollaborationRevision | null = null;
   #optimistic: Envelope | null = null;
@@ -349,6 +359,14 @@ class Session implements CollaborationSession {
     return item.key;
   }
 
+  undo(): boolean {
+    return this.#submitHistory("undo");
+  }
+
+  redo(): boolean {
+    return this.#submitHistory("redo");
+  }
+
   setSelection(selection: Target | null): void {
     this.#requireOpen();
     if (selection !== null && !isTarget(selection)) throw new GroveError("invalid_offset", "Invalid presence selection");
@@ -363,7 +381,9 @@ class Session implements CollaborationSession {
     const { revision, snapshot } = this.#confirmed!;
     if (reviewedRevision !== undefined && reviewedRevision !== revision)
       throw new GroveError("conflict", "The shared revision changed. Review the latest text before applying a resolution.");
-    const { item } = this.#makePending(command, snapshot, reviewedRevision !== undefined ? this.#queue[0].review : undefined);
+    const previous = this.#queue[0];
+    const { item } = this.#makePending(command, snapshot, reviewedRevision !== undefined ? previous.review : undefined);
+    item.history = previous.history;
     this.#queue[0] = item;
     this.#prepare(item, reviewedRevision !== undefined);
     this.#project();
@@ -417,11 +437,16 @@ class Session implements CollaborationSession {
     }
   }
 
-  #makePending(command: Command, before: Envelope, previous?: ReviewOrigin): { item: Pending; result: Envelope } {
+  #newKey(): string {
     const key = this.#createKey();
     if (!key || this.#queue.some((item) => item.key === key)) {
       throw new GroveError("invalid_command", "Collaboration submission keys must be unique");
     }
+    return key;
+  }
+
+  #makePending(command: Command, before: Envelope, previous?: ReviewOrigin): { item: Pending; result: Envelope } {
+    const key = this.#newKey();
     if (command.type !== "document.setPageSetup" && !isTarget(command.target))
       throw new GroveError("invalid_offset", "Invalid command target");
     const local = structuredClone(command);
@@ -440,11 +465,57 @@ class Session implements CollaborationSession {
     };
   }
 
+  #submitHistory(direction: HistoryDirection): boolean {
+    if (this.#destroyed || this.#connection === "closed" || this.#queue.length) return true;
+    const entry = (direction === "undo" ? this.#undo : this.#redo).at(-1);
+    if (!entry || !this.#confirmed) return false;
+    const { command } = entry;
+    const key = this.#newKey();
+    const item: Pending = {
+      key, command, history: direction, basis: { block: entry.before },
+      review: { command, originalBlock: entry.before, draftBlock: entry.draft, readOnly: !entry.exact },
+    };
+    if (entry.exact) {
+      // Only the authoritative log can tell whether intervening writes overlap
+      // this accepted splice, including a change whose visible text reverted.
+      item.request = { type: "submit", key, baseRevision: entry.revision, command };
+    } else {
+      item.error = { code: "conflict", message: "Recover the draft manually to preserve its formatting." };
+    }
+    this.#queue.push(item);
+    this.#project();
+    this.#sendNext();
+    this.#notify();
+    return true;
+  }
+
+  #rememberHistory(item: Pending, ack: Extract<Incoming, { type: "ack" }>): void {
+    const entry = ack.textEdit && inverseTextEdit(ack.textEdit, ack.snapshot);
+    let stack = this.#undo;
+    if (item.history === "undo") {
+      this.#undo.pop();
+      stack = this.#redo;
+    } else if (item.history === "redo") {
+      this.#redo.pop();
+    } else {
+      this.#redo.length = 0;
+      // A newer local operation without an inverse belongs to the editor's
+      // native history. Let it handle that operation before any earlier text.
+      if (!ack.textEdit) this.#undo.length = 0;
+    }
+    if (entry) {
+      stack.push({ ...entry, revision: ack.revision });
+      if (stack.length > historyLimit) stack.shift();
+    }
+  }
+
   #project(): void {
     const previous = this.#optimistic;
     let current = this.#confirmed!.snapshot;
     for (const [index, item] of this.#queue.entries()) {
       if (item.error) break;
+      // Keep the shared content visible until the history request is accepted.
+      if (index === 0 && item.history && item.request) continue;
       const command = retarget(item.command, item.basis, current);
       if (!command) {
         item.error = { code: "conflict", message: "The document changed around this pending edit" };
@@ -462,7 +533,16 @@ class Session implements CollaborationSession {
       }
     }
     this.#optimistic = current;
-    this.#draft = this.#queue.some((item) => item.error) ? this.#draft ?? previous : null;
+    const conflicting = this.#queue.find((item) => item.error);
+    if (conflicting?.history && conflicting.review.draftBlock && !this.#draft) {
+      const recovery = structuredClone(current);
+      const block = uniqueTextBlock(recovery, conflicting.command.target.nodeId);
+      if (block) {
+        block.content = structuredClone(conflicting.review.draftBlock.content);
+        this.#draft = recovery;
+      }
+    }
+    this.#draft = conflicting ? this.#draft ?? previous : null;
   }
 
   #connect(): void {
@@ -563,15 +643,18 @@ class Session implements CollaborationSession {
         this.#connection = "connected";
         this.#reconnectAttempts = 0;
         this.#problem = undefined;
-        if (!this.#queue[0]?.request || this.#queue[0].error) this.#project();
+        const firstPending = this.#queue[0];
+        if (!firstPending?.request || firstPending.error || firstPending.history) this.#project();
         if (first && this.#selection) this.#sendPresence();
         break;
       }
       case "ack": {
-        if (this.#queue[0]?.key !== message.key || this.#sentKey !== message.key) return;
+        const item = this.#queue[0];
+        if (item?.key !== message.key || this.#sentKey !== message.key) return;
         this.#clearAck();
         this.#acceptHead({ revision: message.revision, snapshot: message.snapshot });
         this.#queue.shift();
+        this.#rememberHistory(item, message);
         this.#problem = undefined;
         this.#project();
         break;

@@ -75,6 +75,7 @@ type SubmitResult struct {
 	Hash     string
 	Snapshot *document.Envelope
 	Replayed bool
+	TextEdit *AcceptedTextEdit `json:"-"`
 }
 
 type Store struct {

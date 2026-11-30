@@ -2,7 +2,7 @@
 // the command executor; ProseMirror holds the document and provides the editing
 // surface, keymap, and undo/redo. Mounts into a DOM element when provided, or runs
 // headlessly (EditorState only) for tests and automation.
-import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from "prosemirror-state";
+import { EditorState, NodeSelection, Selection, TextSelection, Transaction, type Command as PMCommand } from "prosemirror-state";
 import { Slice, type Node as PMNode } from "prosemirror-model";
 import { EditorView } from "prosemirror-view";
 import { history, undo, redo } from "prosemirror-history";
@@ -23,6 +23,8 @@ export interface GroveEditorOptions {
   onChange?: (env: Envelope, hash: string) => void;
   submitCommand?: (command: Command) => Envelope;
   submitTransaction?: (transaction: Transaction) => Envelope | false;
+  /** Return true when the host handles the history action. */
+  handleHistory?: (direction: "undo" | "redo") => boolean;
   onSelection?: (selection: Selection) => void;
   resolveImage?: ImageAssetResolver;
 }
@@ -74,6 +76,7 @@ export class GroveEditor {
   private onChange?: (env: Envelope, hash: string) => void;
   private submitCommand?: GroveEditorOptions["submitCommand"];
   private submitTransaction?: GroveEditorOptions["submitTransaction"];
+  private readonly handleHistory?: GroveEditorOptions["handleHistory"];
   private onSelection?: GroveEditorOptions["onSelection"];
   private readonly retryImageLoads = new Set<(assetId: string) => void>();
   private pagePreview?: PagePreview;
@@ -83,15 +86,9 @@ export class GroveEditor {
     this.onChange = opts.onChange;
     this.submitCommand = opts.submitCommand;
     this.submitTransaction = opts.submitTransaction;
+    this.handleHistory = opts.handleHistory;
     this.onSelection = opts.onSelection;
-    this.state = EditorState.create({
-      schema: groveSchema,
-      doc: toPM(opts.doc),
-      plugins: [
-        history(),
-        keymap({ ...baseKeymap, "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
-      ],
-    });
+    this.state = this.createState(opts.doc);
     if (opts.element) {
       const resolveImage = opts.resolveImage;
       this.view = new EditorView(opts.element, {
@@ -99,6 +96,16 @@ export class GroveEditor {
         dispatchTransaction: (tr) => this.dispatchNative(tr),
         nodeViews: resolveImage ? {
           image: (node, view) => imageNodeView(node, view.dom.ownerDocument, resolveImage, this.retryImageLoads),
+        } : undefined,
+        // Browser menu and gesture undo can arrive without a keyboard event.
+        handleDOMEvents: this.handleHistory ? {
+          beforeinput: (view, event) => {
+            if (!view.editable) return false;
+            if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return false;
+            const handled = this.handleHistory?.(event.inputType === "historyUndo" ? "undo" : "redo") ?? false;
+            if (handled) event.preventDefault();
+            return handled;
+          },
         } : undefined,
         // Route native clipboard events through Grove's sanitizing paste handler
         // instead of ProseMirror's default clipboard parsing, so the content
@@ -116,6 +123,23 @@ export class GroveEditor {
       this.pagePreview = new PagePreview(this.view);
       this.pagePreview.update(this.env.pageSetup);
     }
+  }
+
+  private readonly undoCommand: PMCommand = (state, dispatch) =>
+    dispatch && this.handleHistory?.("undo") ? true : undo(state, dispatch);
+
+  private readonly redoCommand: PMCommand = (state, dispatch) =>
+    dispatch && this.handleHistory?.("redo") ? true : redo(state, dispatch);
+
+  private createState(env: Envelope): EditorState {
+    return EditorState.create({
+      schema: groveSchema,
+      doc: toPM(env),
+      plugins: [
+        history(),
+        keymap({ ...baseKeymap, "Mod-z": this.undoCommand, "Mod-y": this.redoCommand, "Mod-Shift-z": this.redoCommand }),
+      ],
+    });
   }
 
   private dispatchNative(tr: Transaction, inlinePaste = false): void {
@@ -339,11 +363,11 @@ export class GroveEditor {
   }
 
   undo(): void {
-    undo(this.state, (tr) => this.dispatchNative(tr));
+    this.undoCommand(this.state, (tr) => this.dispatchNative(tr));
   }
 
   redo(): void {
-    redo(this.state, (tr) => this.dispatchNative(tr));
+    this.redoCommand(this.state, (tr) => this.dispatchNative(tr));
   }
 
   destroy(): void {
@@ -351,16 +375,9 @@ export class GroveEditor {
     this.pagePreview?.destroy();
   }
 
-  // reset replaces the document and clears undo history (conflict refetch-and-reset).
+  // reset replaces the document and clears ProseMirror's local history.
   reset(env: Envelope): void {
-    const state = EditorState.create({
-      schema: groveSchema,
-      doc: toPM(env),
-      plugins: [
-        history(),
-        keymap({ ...baseKeymap, "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
-      ],
-    });
+    const state = this.createState(env);
     this.env = env;
     this.state = state;
     this.view?.updateState(this.state);

@@ -331,6 +331,123 @@ test("review keeps a copyable text draft when the shared block has been deleted"
   assert.deepEqual(session.state.confirmed?.snapshot, removed);
 });
 
+test("GROVE-149: undo and redo submit inverse intents from their authoritative acknowledgements", (t) => {
+  const { session, sockets, tick } = setup();
+  t.after(() => session.destroy());
+  const socket = sockets[0];
+  socket.snapshot(1, "AB");
+  const key = session.submit(insert(1, "X"));
+  assert.equal(session.undo?.(), true);
+  assert.equal(socket.sent.length, 1);
+
+  // The server accepted the edit after a peer prepended P, shifting the target.
+  socket.receive({ type: "ack", key, revision: 3, snapshot: doc("PAXB"), textEdit: {
+    target: { nodeId: "p1", from: 2, to: 2 }, before: findBlock(doc("PAB"), "p1"),
+  } });
+  socket.snapshot(4, "QPAXB");
+  assert.equal(session.undo?.(), true);
+  const undo = socket.sent.at(-1)!;
+  assert.deepEqual(undo, { type: "submit", key: "k2", baseRevision: 3, command: replace(2, 3, "") });
+  assert.equal(textOf(session.state.optimistic), "QPAXB");
+
+  socket.close();
+  tick();
+  const resumed = sockets[1];
+  resumed.snapshot(5, "QPAB");
+  assert.deepEqual(resumed.sent.at(-1), undo);
+  resumed.receive({ type: "ack", key: undo.key, revision: 5, replayed: true, snapshot: doc("QPAB"), textEdit: {
+    target: { nodeId: "p1", from: 3, to: 4 }, before: findBlock(doc("QPAXB"), "p1"),
+  } });
+  resumed.snapshot(6, "QPAB!");
+  assert.equal(session.redo?.(), true);
+  const redo = resumed.sent.at(-1)!;
+  assert.equal(redo.key, "k3");
+  assert.equal(redo.baseRevision, 5);
+  assert.deepEqual(redo.command?.target, { nodeId: "p1", from: 3, to: 3 });
+  assert.equal(redo.command?.text, "X");
+  resumed.receive({ type: "ack", key: redo.key, revision: 7, snapshot: doc("QPAXB!"), textEdit: {
+    target: { nodeId: "p1", from: 3, to: 3 }, before: findBlock(doc("QPAB!"), "p1"),
+  } });
+  assert.equal(textOf(session.state.optimistic), "QPAXB!");
+  assert.deepEqual(session.state.pending, []);
+  assert.equal(session.redo?.(), false);
+});
+
+test("GROVE-149: rejected undo preserves the local inverse for review without changing shared text", (t) => {
+  const { session, sockets } = setup();
+  t.after(() => session.destroy());
+  const socket = sockets[0];
+  socket.snapshot(1, "AB");
+  const key = session.submit(insert(1, "X"));
+  socket.receive({ type: "ack", key, revision: 2, snapshot: doc("AXB"), textEdit: {
+    target: { nodeId: "p1", from: 1, to: 1 }, before: findBlock(doc("AB"), "p1"),
+  } });
+  socket.snapshot(3, "AYB");
+  assert.equal(session.undo?.(), true);
+  const attempt = socket.sent.at(-1)!;
+  socket.receive({ type: "error", key: attempt.key, code: "conflict", message: "overlap", revision: 3, snapshot: doc("AYB") });
+  assert.equal(textOf(session.state.optimistic), "AYB");
+  assert.equal(textOf(session.state.draft), "AB");
+  assert.deepEqual(session.state.pending[0].review, {
+    target: { nodeId: "p1", from: 1, to: 2 }, originalText: "AXB", sharedText: "AYB", draftText: "AB", editable: true,
+  });
+
+  const resolution = session.retry(attempt.key!, replace(1, 2, "!"), 3);
+  socket.receive({ type: "ack", key: resolution, revision: 4, snapshot: doc("A!B"), textEdit: {
+    target: { nodeId: "p1", from: 1, to: 2 }, before: findBlock(doc("AYB"), "p1"),
+  } });
+  assert.equal(session.state.draft, null);
+  assert.equal(session.redo?.(), true);
+  assert.deepEqual(socket.sent.at(-1)?.command, replace(1, 2, "Y"));
+});
+
+test("GROVE-149: a mixed-mark inverse goes directly to copyable review", (t) => {
+  const { session, sockets } = setup();
+  t.after(() => session.destroy());
+  const socket = sockets[0];
+  const original = doc("ab");
+  findBlock(original, "p1")!.content = [
+    { type: "text", text: "a", marks: [{ type: "bold" }] },
+    { type: "text", text: "b", marks: [{ type: "italic" }] },
+  ];
+  socket.receive({ type: "snapshot", revision: 1, snapshot: original });
+  const command = replace(1, 2, "X");
+  const key = session.submit(command);
+  const edited = apply(original, command);
+  socket.receive({ type: "ack", key, revision: 2, snapshot: edited, textEdit: {
+    target: command.target, before: findBlock(original, "p1"),
+  } });
+  assert.equal(session.undo?.(), true);
+  assert.equal(socket.sent.length, 1);
+  const pending = session.state.pending[0];
+  assert.equal(pending.status, "conflict");
+  assert.equal(pending.review?.editable, false);
+  assert.equal(pending.review?.draftText, "ab");
+  assert.deepEqual(session.state.draft, original);
+  assert.equal(textOf(session.state.optimistic), "aX");
+  session.discard(pending.key);
+  assert.equal(textOf(session.state.optimistic), "aX");
+  assert.equal(session.redo?.(), false);
+});
+
+test("GROVE-149: native history keeps priority after an acknowledged non-text operation", (t) => {
+  const { session, sockets } = setup();
+  t.after(() => session.destroy());
+  const socket = sockets[0];
+  socket.snapshot(1, "A");
+  const key = session.submit(insert(1, "B"));
+  socket.receive({ type: "ack", key, revision: 2, snapshot: doc("AB"), textEdit: {
+    target: { nodeId: "p1", from: 1, to: 1 }, before: findBlock(doc("A"), "p1"),
+  } });
+  const layout: Command = {
+    type: "document.setPageSetup", target: { nodeId: "", from: 0, to: 0 }, pageSetup: defaultPageSetup(),
+  };
+  const layoutKey = session.submit(layout);
+  socket.receive({ type: "ack", key: layoutKey, revision: 3, snapshot: apply(doc("AB"), layout) });
+  assert.equal(session.undo?.(), false);
+  assert.equal(socket.sent.length, 2);
+});
+
 test("keeps queued insertions for review when their inherited mark changes", () => {
   const { session, sockets } = setup();
   const socket = sockets[0];

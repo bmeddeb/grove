@@ -52,7 +52,17 @@ mounted.destroy();
 session.destroy();
 ```
 
-The mounted adapter sends in-block text editing, simple paragraph splits and merges, and explicit Grove toolbar commands. Native transactions that cannot be represented faithfully as one Grove command are exposed through `unsupportedDraft` and the optional `onUnsupportedEdit` callback. An authoritative replacement resets local ProseMirror undo history and restores a selection when its block is still present. Hosts can use the session without a DOM and consume peer selections separately. Keep a session alive while disconnected to retain its pending queue.
+The mounted adapter sends in-block text editing, simple paragraph splits and merges, and explicit Grove toolbar commands. Native transactions that cannot be represented faithfully as one Grove command are exposed through `unsupportedDraft` and the optional `onUnsupportedEdit` callback. An authoritative replacement restores a selection when its block is still present. Hosts can use the session without a DOM and consume peer selections separately. Keep a session alive while disconnected to retain its pending queue.
+
+Collaborative undo and redo use the session's acknowledged local text edits.
+The server sends the executed target and its previous block in each text
+acknowledgement. The session builds an inverse at that revision and lets the Go
+log rebase it over later disjoint edits. An overlapping change enters conflict
+review. If one text command cannot faithfully restore the original marks, the
+editor keeps the original text available for manual recovery. Redo is the
+inverse of the acknowledged undo, so it follows the undo's actual target.
+After a local non-text command, the editor uses its native history until the
+next acknowledged text edit.
 
 The mounted editor shows connection, save, revision, and peer status. When an
 edit conflicts, it shows the original block text, the current shared text, and
@@ -110,7 +120,7 @@ Messages are JSON objects. Selection offsets and command ranges count Unicode co
 | Browser to Go | `resolve` | `key`, reviewed `baseRevision`, `command` |
 | Browser to Go | `presence` | `selection` as `{ nodeId, from, to }` or null |
 | Go to browser | `snapshot` | `revision`, `snapshot` |
-| Go to browser | `ack` | `key`, `revision`, `snapshot`, `hash`, optional `replayed` |
+| Go to browser | `ack` | `key`, `revision`, `snapshot`, `hash`, optional `replayed` and `textEdit` with `{ target, before }` for accepted text splices |
 | Go to browser | `error` | `code`, `message`, optional `key`, and on conflict the current `revision` and `snapshot` when available |
 | Go to browser | `presence` | `peers` as current connections with `id`, `principalId` and nullable `selection` |
 

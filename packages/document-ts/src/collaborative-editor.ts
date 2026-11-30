@@ -178,6 +178,7 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
         element: opts.element,
         submitCommand: submit,
         submitTransaction,
+        handleHistory: (direction) => opts.session[direction]?.() ?? false,
         resolveImage: opts.resolveImage,
         onSelection: (selection) => {
           if (opts.session.state.connection !== "closed") opts.session.setSelection(selectedRange(selection));

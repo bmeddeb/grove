@@ -17,7 +17,7 @@ function snapshot(text: string): Envelope {
   };
 }
 
-function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc")) {
+function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc"), history?: { undo: () => boolean; redo: () => boolean }) {
   let state: CollaborationState = {
     connection: "connected", confirmed: { revision: 1, snapshot: env },
     optimistic: env, pending: [], peers: [], draft: null,
@@ -30,6 +30,7 @@ function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc")) {
     for (const listener of listeners) listener(state);
   };
   const session: CollaborationSession = {
+    ...history,
     get state() { return state; },
     subscribe(listener) {
       listeners.add(listener);
@@ -51,6 +52,35 @@ function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc")) {
   const mounted = mountCollaborativeEditor({ session, element, resolveImage });
   return { session, mounted, editor: mounted.editor!, commands, selections, update, element };
 }
+
+test("GROVE-149: editor undo and redo still use the collaboration session after a peer update", (t) => {
+  const actions: string[] = [];
+  const { mounted, editor, commands, update, element } = stub(undefined, snapshot("original"), {
+    undo: () => { actions.push("undo"); return true; },
+    redo: () => { actions.push("redo"); return true; },
+  });
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.undo();
+  editor.redo();
+
+  const peer = snapshot("peer edit");
+  update({ confirmed: { revision: 2, snapshot: peer }, optimistic: peer });
+  const mac = typeof navigator !== "undefined" && /Mac|iP(hone|[oa]d)/.test(navigator.platform);
+  const modifier = mac ? { metaKey: true } : { ctrlKey: true };
+  for (const [key, shiftKey] of [["z", false], ["y", false], ["z", true]] as const) {
+    const event = new window.KeyboardEvent("keydown", { ...modifier, key, shiftKey, bubbles: true, cancelable: true });
+    editor.view!.dom.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+  }
+  for (const inputType of ["historyUndo", "historyRedo"]) {
+    const event = new window.InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true });
+    editor.view!.dom.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+  }
+  assert.deepEqual(actions, ["undo", "redo", "undo", "redo", "redo", "undo", "redo"]);
+  assert.equal(editor.state.doc.textContent, "peer edit");
+  assert.deepEqual(commands, []);
+});
 
 function firePaste(editor: GroveEditor, text: string, html = ""): void {
   const event = new window.Event("paste", { bubbles: true, cancelable: true });

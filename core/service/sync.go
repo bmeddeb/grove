@@ -43,6 +43,7 @@ type syncEventFor[Snapshot, Selection any] struct {
 	Snapshot *Snapshot                       `json:"snapshot,omitempty"`
 	Hash     string                          `json:"hash,omitempty"`
 	Replayed bool                            `json:"replayed,omitempty"`
+	TextEdit *store.AcceptedTextEdit         `json:"textEdit,omitempty"`
 	Code     string                          `json:"code,omitempty"`
 	Message  string                          `json:"message,omitempty"`
 	Peers    *[]store.SyncPeerFor[Selection] `json:"peers,omitempty"`
@@ -56,6 +57,7 @@ type syncResult[Snapshot any] struct {
 	Revision int64
 	Hash     string
 	Replayed bool
+	TextEdit *store.AcceptedTextEdit
 }
 
 // syncBackend binds one content model to the shared authenticated socket loop.
@@ -137,7 +139,7 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return syncResult[document.Envelope]{}, err
 			}
-			return syncResult[document.Envelope]{Snapshot: result.Snapshot, Revision: result.Revision, Hash: result.Hash, Replayed: result.Replayed}, nil
+			return syncResult[document.Envelope]{Snapshot: result.Snapshot, Revision: result.Revision, Hash: result.Hash, Replayed: result.Replayed, TextEdit: result.TextEdit}, nil
 		},
 		listPeers:  s.Store.SyncPeers,
 		upsertPeer: s.Store.UpsertSyncPeer,
@@ -315,7 +317,11 @@ func (socket *syncSocket[Snapshot, Command, Selection]) handle(ctx context.Conte
 		if err != nil {
 			return socket.sendError(ctx, req.Key, syncPublicError(wrap(err)))
 		}
-		if err := socket.send(ctx, syncEventFor[Snapshot, Selection]{Type: "ack", Key: req.Key, Revision: result.Revision, Snapshot: result.Snapshot, Hash: result.Hash, Replayed: result.Replayed}); err != nil {
+		ack := syncEventFor[Snapshot, Selection]{
+			Type: "ack", Key: req.Key, Revision: result.Revision, Snapshot: result.Snapshot,
+			Hash: result.Hash, Replayed: result.Replayed, TextEdit: result.TextEdit,
+		}
+		if err := socket.send(ctx, ack); err != nil {
 			return err
 		}
 		socket.revision = max(socket.revision, result.Revision)
