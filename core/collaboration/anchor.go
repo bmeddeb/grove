@@ -2,7 +2,10 @@ package collaboration
 
 import (
 	"slices"
+	"sort"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/bmeddeb/grove/core/document"
 )
@@ -10,11 +13,6 @@ import (
 // normRunes returns the NFC form of a rune slice.
 func normRunes(text []rune) []rune {
 	return []rune(document.NormalizeString(string(text)))
-}
-
-// normLen is the code-point length of the NFC form of text.
-func normLen(text []rune) int {
-	return utf8.RuneCountInString(document.NormalizeString(string(text)))
 }
 
 // Anchor locates an annotation within one text block, using the command
@@ -48,21 +46,25 @@ func ValidateAnchor(anchor Anchor, base *document.Envelope) error {
 // TransformAnchor follows an anchor through accepted content transitions,
 // oldest first, applying the GROVE-41 anchor rules: insertions strictly inside
 // grow the range, an insertion at From shifts it right, an insertion at To is
-// excluded, overlapping replacements clamp to the surviving original text, a
-// split clamps to the retained block, a merge follows the text into the
-// previous sibling, and a removed block orphans the anchor. The second result
-// reports orphaning; an orphaned anchor freezes at its last valid range and
-// ignores the remaining transitions. Unlike Rebase, overlapping edits never
-// conflict — the annotation stays readable. Errors are reserved for
-// inconsistent transitions (a recorded command that does not match its
-// snapshots) or an anchor that is invalid at the base revision, and the
-// original anchor is returned unchanged with them.
+// excluded, a collapsed point at the start of a replacement stays before it,
+// overlapping replacements clamp to the surviving original text, a split clamps
+// to the retained block, a merge follows the text into the previous sibling,
+// and a removed block orphans the anchor. The second result reports orphaning;
+// an orphaned anchor freezes at its last valid range and ignores the remaining
+// transitions. Unlike Rebase, overlapping edits never conflict — the annotation
+// stays readable. Errors are reserved for inconsistent transitions (a recorded
+// command that does not match its snapshots) or an anchor that is invalid at the
+// base revision, and the original anchor is returned unchanged with them.
 //
 // Offsets are mapped against the executor's per-mark-run normalization, not a
 // whole-block NFC: document.Normalize composes text only within equal-mark runs
 // (and across joins that become equal-mark), so a composing sequence spanning
 // different marks is preserved. Mapping whole-block NFC would both false-
 // conflict on those preserved boundaries and misplace offsets (GROVE-159/160).
+// The mapping tracks each original code point's surviving identity rather than
+// prefix lengths, so canonical reordering of combining marks keeps the anchor on
+// its original text (GROVE-165), and it is computed in linear time over NFC
+// segments instead of re-normalizing every prefix (GROVE-162).
 func TransformAnchor(anchor Anchor, transitions []Transition) (Anchor, bool, error) {
 	original := anchor
 	if len(transitions) == 0 {
@@ -114,10 +116,10 @@ func transformAnchorStep(anchor Anchor, oldText []rune, transition Transition) (
 			}
 			return transformAnchorThroughText(anchor, beforeBlock, after, transition)
 		case isMarkCommand(cmd.Type):
-			if after == nil {
+			if after == nil || beforeBlock == nil {
 				return anchor, false, conflict("formatting also changed text offsets")
 			}
-			return transformAnchorThroughMark(anchor, oldText, after)
+			return transformAnchorThroughMark(anchor, beforeBlock, after, transition)
 		case cmd.Type == document.CmdSplitBlock:
 			return transformAnchorThroughSplit(anchor, beforeBlock, after, cmd)
 		case cmd.Type == document.CmdMergeWithPrevious:
@@ -143,9 +145,9 @@ func transformAnchorStep(anchor Anchor, oldText []rune, transition Transition) (
 		if !ambiguous && src != nil && beforeBlock != nil {
 			if parent, idx := blockParent(transition.Before, cmd.Target.NodeID); parent != nil {
 				if dest := mergeDestination(parent, idx); dest != nil && dest.ID() == anchor.NodeID {
-					accepted, offsets := normalizeRuns(concatRuns(blockRuns(dest), blockRuns(src)))
+					accepted, startBounds, endBounds := normalizeRuns(concatRuns(blockRuns(dest), blockRuns(src)))
 					if slices.Equal(accepted, newText) {
-						return remapByOffsets(anchor, offsets)
+						return remapByOffsets(anchor, startBounds, endBounds)
 					}
 				}
 			}
@@ -153,9 +155,9 @@ func transformAnchorStep(anchor Anchor, oldText []rune, transition Transition) (
 	}
 	// Pure normalization of a non-canonical block rewrites its text in place.
 	if beforeBlock != nil {
-		accepted, offsets := normalizeRuns(blockRuns(beforeBlock))
+		accepted, startBounds, endBounds := normalizeRuns(blockRuns(beforeBlock))
 		if slices.Equal(accepted, newText) {
-			return remapByOffsets(anchor, offsets)
+			return remapByOffsets(anchor, startBounds, endBounds)
 		}
 	}
 	return anchor, true, nil
@@ -165,11 +167,19 @@ func runePrefix(text, prefix []rune) bool {
 	return len(text) >= len(prefix) && slices.Equal(text[:len(prefix)], prefix)
 }
 
-// remapByOffsets maps both endpoints through a raw->accepted offset table. A
-// non-collapsed range whose text fully composes away orphans.
-func remapByOffsets(anchor Anchor, offsets []int) (Anchor, bool, error) {
-	from, to := offsets[anchor.From], offsets[anchor.To]
-	if anchor.From < anchor.To && from >= to {
+// remapByOffsets maps an anchor through a raw->accepted boundary table. Range
+// starts take the accepted left edge of their code point and range ends take the
+// accepted right edge of the preceding code point, so canonical reordering keeps
+// the anchor on its original text. A collapsed point takes the left edge and
+// stays collapsed. A non-collapsed range whose text fully composes away orphans.
+func remapByOffsets(anchor Anchor, startBounds, endBounds []int) (Anchor, bool, error) {
+	if anchor.From == anchor.To {
+		p := startBounds[anchor.From]
+		anchor.From, anchor.To = p, p
+		return anchor, false, nil
+	}
+	from, to := startBounds[anchor.From], endBounds[anchor.To]
+	if from >= to {
 		return anchor, true, nil
 	}
 	anchor.From, anchor.To = from, to
@@ -180,8 +190,10 @@ func remapByOffsets(anchor Anchor, offsets []int) (Anchor, bool, error) {
 // granularity, verifies it against the accepted block, and maps the anchor
 // through the resulting per-run normalization. Range starts and collapsed
 // points take the boundary AFTER an insertion at their offset; range ends take
-// the boundary BEFORE it (GROVE-161). When normalization changes no lengths the
-// mapping reduces to the raw splice arithmetic.
+// the boundary BEFORE it (GROVE-161). A collapsed point at the start of a
+// non-empty replacement stays immediately before it (GROVE-163). When
+// normalization changes no lengths the mapping reduces to the raw splice
+// arithmetic.
 func transformAnchorThroughText(anchor Anchor, beforeBlock, after *document.Node, transition Transition) (Anchor, bool, error) {
 	cmd := transition.Command
 	start, end := cmd.Target.From, cmd.Target.To
@@ -199,7 +211,7 @@ func transformAnchorThroughText(anchor Anchor, beforeBlock, after *document.Node
 		splice = append(splice, runSegment{marks: inheritedRunMarks(runs, start, total), text: replacement})
 	}
 	splice = append(splice, sliceRuns(runs, end, total)...)
-	accepted, offsets := normalizeRuns(splice)
+	accepted, startBounds, endBounds := normalizeRuns(splice)
 	if !slices.Equal(accepted, readInline(after).text) {
 		return anchor, false, conflict("committed text change does not match its recorded splice")
 	}
@@ -207,31 +219,48 @@ func transformAnchorThroughText(anchor Anchor, beforeBlock, after *document.Node
 		return anchor, false, nil
 	}
 	replLen := len(replacement)
-	// rawPos translates an original offset to its position in the raw splice.
+	if anchor.From == anchor.To {
+		k := anchor.From
+		var p int
+		switch {
+		case k < start:
+			p = startBounds[k]
+		case k == start && start == end:
+			// Pure insertion at the point: follow after the inserted text.
+			p = startBounds[start+replLen]
+		case k == start:
+			// A replacement begins here: stay immediately before it.
+			p = endBounds[k]
+		case k <= end:
+			// Strictly inside the replacement: clamp to its end.
+			p = startBounds[start+replLen]
+		default:
+			p = startBounds[start+replLen+(k-end)]
+		}
+		anchor.From, anchor.To = p, p
+		return anchor, false, nil
+	}
+	// mapStart translates an original offset to its accepted left edge; mapEnd
+	// to its accepted right edge.
 	mapStart := func(k int) int {
 		switch {
 		case k < start:
-			return offsets[k]
+			return startBounds[k]
 		case k <= end:
-			return offsets[start+replLen]
+			return startBounds[start+replLen]
 		default:
-			return offsets[start+replLen+(k-end)]
+			return startBounds[start+replLen+(k-end)]
 		}
 	}
 	mapEnd := func(k int) int {
 		switch {
 		case k <= start:
-			return offsets[k]
+			return endBounds[k]
 		case k <= end:
-			return offsets[start]
+			return endBounds[start]
 		default:
-			return offsets[start+replLen+(k-end)]
+			return endBounds[start+replLen+(k-end)]
 		}
-	}
-	if anchor.From == anchor.To {
-		p := mapStart(anchor.From)
-		anchor.From, anchor.To = p, p
-		return anchor, false, nil
 	}
 	from, to := mapStart(anchor.From), mapEnd(anchor.To)
 	if from >= to {
@@ -241,49 +270,125 @@ func transformAnchorThroughText(anchor Anchor, beforeBlock, after *document.Node
 	return anchor, false, nil
 }
 
-// transformAnchorThroughMark maps an anchor through a formatting command. A
-// mark edit leaves the code points intact but can merge adjacent equal-mark
-// runs and compose text at the join. The accepted block's runs partition the
-// original text into those groups; recovering each group's raw span by NFC
-// prefix matching yields the offset map without re-implementing mark logic.
-func transformAnchorThroughMark(anchor Anchor, oldText []rune, after *document.Node) (Anchor, bool, error) {
-	if slices.Equal(oldText, readInline(after).text) {
+// transformAnchorThroughMark mirrors the executor's mark edit at mark-run
+// granularity, verifies the normalized result against the accepted block, and
+// maps the anchor through the per-run normalization. A mark edit leaves the code
+// points intact but can merge adjacent equal-mark runs and compose text at the
+// join; rebuilding the edit (rather than scanning progressively longer prefixes
+// of the accepted runs) keeps the mapping linear and faithful (GROVE-162/164).
+func transformAnchorThroughMark(anchor Anchor, beforeBlock, after *document.Node, transition Transition) (Anchor, bool, error) {
+	if slices.Equal(readInline(beforeBlock).text, readInline(after).text) {
 		return anchor, false, nil
 	}
-	offsets, ok := markOffsets(oldText, after)
-	if !ok {
+	edited, err := markEditRuns(blockRuns(beforeBlock), transition.Command)
+	if err != nil {
+		return anchor, false, err
+	}
+	accepted, startBounds, endBounds := normalizeRuns(edited)
+	if !slices.Equal(accepted, readInline(after).text) {
 		return anchor, false, conflict("formatting also changed text offsets")
 	}
-	return remapByOffsets(anchor, offsets)
+	return remapByOffsets(anchor, startBounds, endBounds)
 }
 
-// markOffsets recovers a raw->accepted offset table for a mark edit by walking
-// the accepted block's runs and matching each run's NFC text against the
-// shortest consuming span of the original text. It fails if the accepted text
-// is not a per-run composition of the original (an inconsistent transition).
-func markOffsets(oldText []rune, after *document.Node) ([]int, bool) {
-	offsets := make([]int, len(oldText)+1)
-	rawStart, accStart := 0, 0
-	for _, run := range blockRuns(after) {
-		acc := run.text
-		rawEnd := rawStart
-		for rawEnd <= len(oldText) && !slices.Equal(normRunes(oldText[rawStart:rawEnd]), acc) {
-			rawEnd++
-		}
-		if rawEnd > len(oldText) {
-			return nil, false
-		}
-		for k := rawStart; k <= rawEnd; k++ {
-			offsets[k] = accStart + normLen(oldText[rawStart:k])
-		}
-		accStart += len(acc)
-		rawStart = rawEnd
+// markEditRuns mirrors document.editMarks: split the target range out, transform
+// its marks, and reassemble. Normalization (in normalizeRuns) then merges
+// adjacent equal-mark runs.
+func markEditRuns(runs []runSegment, cmd document.Command) ([]runSegment, error) {
+	total := runsLen(runs)
+	from, to := cmd.Target.From, cmd.Target.To
+	if from < 0 || to > total || from >= to {
+		return nil, conflict("committed mark range is invalid")
 	}
-	if rawStart != len(oldText) {
-		return nil, false
+	mid := sliceRuns(runs, from, to)
+	transform, err := markRunTransform(cmd, mid)
+	if err != nil {
+		return nil, err
 	}
-	offsets[len(oldText)] = accStart
-	return offsets, true
+	for i := range mid {
+		mid[i].marks = transform(mid[i].marks)
+	}
+	var out []runSegment
+	out = append(out, sliceRuns(runs, 0, from)...)
+	out = append(out, mid...)
+	out = append(out, sliceRuns(runs, to, total)...)
+	return out, nil
+}
+
+// markRunTransform mirrors document.markTransform, resolving toggle against the
+// current range content. Failures indicate an inconsistent committed transition.
+func markRunTransform(cmd document.Command, mid []runSegment) (func([]document.Mark) []document.Mark, error) {
+	switch cmd.Type {
+	case document.CmdFormatRange:
+		switch cmd.Mark {
+		case document.MarkBold, document.MarkItalic, document.MarkCode:
+		default:
+			return nil, conflict("committed formatRange mark is invalid")
+		}
+		action := cmd.Action
+		switch action {
+		case document.FormatAdd, document.FormatRemove:
+		case document.FormatToggle:
+			all := true
+			for _, s := range mid {
+				if !hasRunMarkType(s.marks, cmd.Mark) {
+					all = false
+					break
+				}
+			}
+			if all {
+				action = document.FormatRemove
+			} else {
+				action = document.FormatAdd
+			}
+		default:
+			return nil, conflict("committed formatRange action is invalid")
+		}
+		if action == document.FormatAdd {
+			return func(m []document.Mark) []document.Mark { return addRunMarkType(m, cmd.Mark) }, nil
+		}
+		return func(m []document.Mark) []document.Mark { return removeRunMarkType(m, cmd.Mark) }, nil
+
+	case document.CmdSetLink:
+		if !document.ValidLinkHref(cmd.Href) {
+			return nil, conflict("committed setLink href is invalid")
+		}
+		href := cmd.Href
+		return func(m []document.Mark) []document.Mark {
+			m = removeRunMarkType(m, document.MarkLink)
+			return append(m, document.Mark{Type: document.MarkLink, Attrs: map[string]any{"href": href}})
+		}, nil
+
+	case document.CmdRemoveLink:
+		return func(m []document.Mark) []document.Mark { return removeRunMarkType(m, document.MarkLink) }, nil
+	}
+	return nil, conflict("not a mark command")
+}
+
+func hasRunMarkType(marks []document.Mark, t string) bool {
+	for _, m := range marks {
+		if m.Type == t {
+			return true
+		}
+	}
+	return false
+}
+
+func addRunMarkType(marks []document.Mark, t string) []document.Mark {
+	if hasRunMarkType(marks, t) {
+		return marks
+	}
+	return append(marks, document.Mark{Type: t})
+}
+
+func removeRunMarkType(marks []document.Mark, t string) []document.Mark {
+	var out []document.Mark
+	for _, m := range marks {
+		if m.Type != t {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func transformAnchorThroughSplit(anchor Anchor, beforeBlock, after *document.Node, cmd document.Command) (Anchor, bool, error) {
@@ -295,7 +400,7 @@ func transformAnchorThroughSplit(anchor Anchor, beforeBlock, after *document.Nod
 	if split < 0 || split > runsLen(runs) {
 		return anchor, false, conflict("committed split does not match its recorded offset")
 	}
-	retained, offsets := normalizeRuns(sliceRuns(runs, 0, split))
+	retained, startBounds, endBounds := normalizeRuns(sliceRuns(runs, 0, split))
 	if !slices.Equal(retained, readInline(after).text) {
 		return anchor, false, conflict("retained block does not match the split prefix")
 	}
@@ -308,8 +413,13 @@ func transformAnchorThroughSplit(anchor Anchor, beforeBlock, after *document.Nod
 	if to > split {
 		to = split
 	}
-	from, newTo := offsets[anchor.From], offsets[to]
-	if anchor.From < anchor.To && from >= newTo {
+	if anchor.From == anchor.To {
+		p := startBounds[anchor.From]
+		anchor.From, anchor.To = p, p
+		return anchor, false, nil
+	}
+	from, newTo := startBounds[anchor.From], endBounds[to]
+	if from >= newTo {
 		return anchor, true, nil
 	}
 	anchor.From, anchor.To = from, newTo
@@ -333,15 +443,22 @@ func transformAnchorThroughMerge(anchor Anchor, beforeBlock *document.Node, tran
 		return anchor, false, conflict("merge destination missing after acceptance")
 	}
 	destRuns := blockRuns(dest)
-	accepted, offsets := normalizeRuns(concatRuns(destRuns, blockRuns(beforeBlock)))
+	accepted, startBounds, endBounds := normalizeRuns(concatRuns(destRuns, blockRuns(beforeBlock)))
 	if !slices.Equal(accepted, readInline(merged).text) {
 		return anchor, false, conflict("merged block does not match the recorded append")
 	}
 	// The anchor follows the source text into the destination; the join may
-	// compose within equal-mark runs, so map by the normalized prefix length.
+	// compose within equal-mark runs, so map by the normalized boundary table.
 	destLen := runsLen(destRuns)
-	from, to := offsets[destLen+anchor.From], offsets[destLen+anchor.To]
-	if anchor.From < anchor.To && from >= to {
+	fi, ti := destLen+anchor.From, destLen+anchor.To
+	if anchor.From == anchor.To {
+		p := startBounds[fi]
+		anchor.NodeID = dest.ID()
+		anchor.From, anchor.To = p, p
+		return anchor, false, nil
+	}
+	from, to := startBounds[fi], endBounds[ti]
+	if from >= to {
 		return anchor, true, nil
 	}
 	anchor.NodeID = dest.ID()
@@ -418,13 +535,37 @@ func inheritedRunMarks(runs []runSegment, from, total int) []document.Mark {
 	return nil
 }
 
+// canonicalMarks mirrors document.sortMarks (type, then href) so runs whose
+// marks are the same set in a different order — as historical decoded snapshots
+// preserve — compare equal and compose, exactly as the executor does after it
+// sorts (GROVE-164).
+func canonicalMarks(marks []document.Mark) []document.Mark {
+	if len(marks) < 2 {
+		return marks
+	}
+	out := make([]document.Mark, len(marks))
+	copy(out, marks)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Type != out[j].Type {
+			return out[i].Type < out[j].Type
+		}
+		ah, _ := out[i].Attrs["href"].(string)
+		bh, _ := out[j].Attrs["href"].(string)
+		return ah < bh
+	})
+	return out
+}
+
 // normalizeRuns mirrors document.normalizeInline: NFC each run, drop empties,
-// and merge adjacent equal-mark runs with re-NFC of the joined text. It returns
-// the accepted text and a table mapping every raw input boundary (indexing the
-// concatenation of the input run texts) to its accepted code-point offset.
-// Composition happens only within an equal-mark group, so a prefix of a group
-// maps by its own NFC length while different-mark boundaries stay intact.
-func normalizeRuns(runs []runSegment) ([]rune, []int) {
+// and merge adjacent equal-mark runs (compared in canonical sort order) with
+// re-NFC of the joined text. It returns the accepted text plus two boundary
+// tables indexing the concatenation of the input run texts: startBounds[k] is
+// the accepted left edge of code point k (startBounds[n] is the accepted
+// length), and endBounds[k] is the accepted right edge of code point k-1
+// (endBounds[0] is 0). Composition happens only within an equal-mark group, so
+// different-mark boundaries stay intact. The tables are built from per-code-point
+// identity spans, not prefix lengths, in linear time (GROVE-162/165).
+func normalizeRuns(runs []runSegment) ([]rune, []int, []int) {
 	var nonEmpty []runSegment
 	total := 0
 	for _, r := range runs {
@@ -433,24 +574,121 @@ func normalizeRuns(runs []runSegment) ([]rune, []int) {
 			total += len(r.text)
 		}
 	}
-	offsets := make([]int, total+1)
+	canon := make([][]document.Mark, len(nonEmpty))
+	for i, r := range nonEmpty {
+		canon[i] = canonicalMarks(r.marks)
+	}
+	startBounds := make([]int, total+1)
+	endBounds := make([]int, total+1)
 	var out []rune
 	rawPos := 0
 	for i := 0; i < len(nonEmpty); {
 		j := i
 		var groupRaw []rune
-		for j < len(nonEmpty) && sameMarks(nonEmpty[i].marks, nonEmpty[j].marks) {
+		for j < len(nonEmpty) && sameMarks(canon[i], canon[j]) {
 			groupRaw = append(groupRaw, nonEmpty[j].text...)
 			j++
 		}
-		for p := 0; p <= len(groupRaw); p++ {
-			offsets[rawPos+p] = len(out) + normLen(groupRaw[:p])
+		acc, spans := nfcSpan(groupRaw)
+		sb, eb := boundsFromSpans(spans, len(acc))
+		for k := 0; k <= len(groupRaw); k++ {
+			startBounds[rawPos+k] = len(out) + sb[k]
+			endBounds[rawPos+k] = len(out) + eb[k]
 		}
-		out = append(out, normRunes(groupRaw)...)
+		out = append(out, acc...)
 		rawPos += len(groupRaw)
 		i = j
 	}
-	return out, offsets
+	return out, startBounds, endBounds
+}
+
+// boundsFromSpans derives the start/end boundary tables from per-code-point
+// accepted spans. A range start takes its code point's left edge; a range end
+// takes the preceding code point's right edge.
+func boundsFromSpans(spans [][2]int, accLen int) ([]int, []int) {
+	n := len(spans)
+	sb := make([]int, n+1)
+	eb := make([]int, n+1)
+	for k := 0; k <= n; k++ {
+		if k == n {
+			sb[k] = accLen
+		} else {
+			sb[k] = spans[k][0]
+		}
+		if k == 0 {
+			eb[k] = 0
+		} else {
+			eb[k] = spans[k-1][1]
+		}
+	}
+	return sb, eb
+}
+
+// nfcSpan normalizes raw to NFC and returns, for each input code point, the
+// [start,end) span of accepted positions it maps to. It splits raw into NFC
+// segments at canonical boundaries (norm.BoundaryBefore), so each segment
+// normalizes independently; this is linear for plain text, where every starter
+// is its own segment, and avoids re-normalizing every prefix (GROVE-162).
+//
+// Within a segment, a code point whose value survives in the accepted text maps
+// to that occurrence's span, tracking identity through canonical reordering of
+// combining marks (GROVE-165). A code point composed away maps to the segment's
+// leading accepted rune, clamping the anchor onto the surviving composed text.
+func nfcSpan(raw []rune) ([]rune, [][2]int) {
+	spans := make([][2]int, len(raw))
+	// Already-NFC text is unchanged: every code point keeps its identity.
+	if norm.NFC.IsNormalString(string(raw)) {
+		for i := range raw {
+			spans[i] = [2]int{i, i + 1}
+		}
+		return raw, spans
+	}
+	accepted := make([]rune, 0, len(raw))
+	var buf [4]byte
+	segStart := 0
+	flush := func(end int) {
+		seg := raw[segStart:end]
+		if len(seg) == 0 {
+			return
+		}
+		base := len(accepted)
+		if len(seg) == 1 {
+			acc := normRunes(seg)
+			spans[segStart] = [2]int{base, base + len(acc)}
+			accepted = append(accepted, acc...)
+			segStart = end
+			return
+		}
+		acc := normRunes(seg)
+		positions := make(map[rune][]int, len(acc))
+		for j, r := range acc {
+			positions[r] = append(positions[r], base+j)
+		}
+		cursor := make(map[rune]int, len(acc))
+		for i, r := range seg {
+			q := positions[r]
+			c := cursor[r]
+			if c < len(q) {
+				cursor[r] = c + 1
+				j := q[c]
+				spans[segStart+i] = [2]int{j, j + 1}
+			} else {
+				spans[segStart+i] = [2]int{base, base + 1}
+			}
+		}
+		accepted = append(accepted, acc...)
+		segStart = end
+	}
+	for i, r := range raw {
+		if i > 0 {
+			n := utf8.EncodeRune(buf[:], r)
+			if norm.NFC.Properties(buf[:n]).BoundaryBefore() {
+				flush(i)
+			}
+		}
+	}
+	flush(len(raw))
+	return accepted, spans
 }
 
 // blockParent finds the container holding the block with the given ID and the

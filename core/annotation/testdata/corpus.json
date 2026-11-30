@@ -349,6 +349,48 @@
       "anchor": { "nodeId": "p1", "from": 1, "to": 3 },
       "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "XY" } ],
       "expect": { "anchor": { "nodeId": "p1", "from": 1, "to": 5 }, "orphaned": false }
+    },
+    {
+      "name": "collapsed anchor at the start of a replacement stays before it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 1 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 1, "to": 3 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 1, "to": 1 }, "orphaned": false }
+    },
+    {
+      "name": "collapsed anchor at the end of a replacement stays after it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 3, "to": 3 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 1, "to": 3 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 3, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "collapsed anchor before a replacement is unaffected",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 0, "to": 0 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 1, "to": 3 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 0, "to": 0 }, "orphaned": false }
+    },
+    {
+      "name": "differently ordered equal marks compose for a historical anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "e", "marks": [ { "type": "bold" }, { "type": "italic" } ] }, { "type": "text", "text": "\u0301Z", "marks": [ { "type": "italic" }, { "type": "bold" } ] } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 3 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 3, "to": 3 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 1, "to": 2 }, "orphaned": false }
+    },
+    {
+      "name": "genuinely different marks stay separate for a historical anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "e", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": "\u0301Z", "marks": [ { "type": "italic" } ] } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 3 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 3, "to": 3 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "anchor follows its original combining mark through canonical reordering",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "q\u0315Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 2 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "\u0316" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 3 }, "orphaned": false }
     }
   ],
   "suggestionCases": [
