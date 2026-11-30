@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -499,6 +500,186 @@ func testSuggestionIdempotencyBindsRevision(t *testing.T, open func() (*Store, e
 	}
 	if _, err := s.ProposeSuggestion(docID, actor, cmd, 2, "rk", true); !errors.Is(err, ErrIdempotencyMismatch) {
 		t.Fatalf("key reuse across authoring revisions must mismatch: %v", err)
+	}
+}
+
+func TestAgentWriteTransformsAnchors(t *testing.T) {
+	testAgentWriteTransformsAnchors(t, sqliteOpen(t))
+}
+
+func TestAgentWriteTransformsAnchorsPostgres(t *testing.T) {
+	testAgentWriteTransformsAnchors(t, postgresOpen(t))
+}
+
+// A direct agent write follows live thread and suggestion anchors in the same
+// transaction, exactly as the editor path does. A partial delete shifts the
+// anchored range; a later ordinary editor write then succeeds because the stored
+// anchor is valid at head (GROVE-173).
+func testAgentWriteTransformsAnchors(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+	agent, err := s.CreatePrincipal("agent", "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, err := s.ProposeSuggestion(docID, actor, document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 2, To: 4}, Text: "X"}, 1, "sk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Agent deletes "b" [1,2): "abcd" -> "acd". The anchored "cd" [2,4) shifts to [1,3).
+	del := document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 1, To: 2}, Text: ""}
+	if _, err := s.SubmitAgentCommand(docID, agent, 1, "ak", del, "v1"); err != nil {
+		t.Fatalf("agent write: %v", err)
+	}
+	gotThread, err := s.GetThread(docID, thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotThread.Orphaned || gotThread.Anchor == nil || gotThread.Anchor.From != 1 || gotThread.Anchor.To != 3 {
+		t.Fatalf("thread anchor after agent delete: %+v orphaned=%v, want [1,3)", gotThread.Anchor, gotThread.Orphaned)
+	}
+	gotSg, err := s.GetSuggestion(docID, sg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSg.Orphaned || gotSg.Anchor == nil || gotSg.Anchor.From != 1 || gotSg.Anchor.To != 3 {
+		t.Fatalf("suggestion anchor after agent delete: %+v orphaned=%v, want [1,3)", gotSg.Anchor, gotSg.Orphaned)
+	}
+	// A subsequent ordinary editor write at head must succeed and follow the anchor.
+	if _, err := s.SubmitCommand(docID, actor, 2, "ins", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatalf("editor write after agent write must succeed: %v", err)
+	}
+	gotThread, err = s.GetThread(docID, thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotThread.Orphaned || gotThread.Anchor == nil || gotThread.Anchor.From != 2 || gotThread.Anchor.To != 4 {
+		t.Fatalf("thread anchor after editor insert at 0: %+v orphaned=%v, want [2,4)", gotThread.Anchor, gotThread.Orphaned)
+	}
+}
+
+func TestApprovedProposalTransformsAnchors(t *testing.T) {
+	testApprovedProposalTransformsAnchors(t, sqliteOpen(t))
+}
+
+func TestApprovedProposalTransformsAnchorsPostgres(t *testing.T) {
+	testApprovedProposalTransformsAnchors(t, postgresOpen(t))
+}
+
+// Approving an agent proposal is an accepted content write: live anchors follow
+// it in the same transaction, and a later editor write succeeds (GROVE-173).
+func testApprovedProposalTransformsAnchors(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+	agent, err := s.CreatePrincipal("agent", "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	del := document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 1, To: 2}, Text: ""}
+	raw, err := json.Marshal(del)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.CreateProposal(docID, agent, 1, string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DecideAgentProposal(id, actor, true); err != nil {
+		t.Fatalf("approve proposal: %v", err)
+	}
+	got, err := s.GetThread(docID, thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Orphaned || got.Anchor == nil || got.Anchor.From != 1 || got.Anchor.To != 3 {
+		t.Fatalf("thread anchor after approved proposal: %+v orphaned=%v, want [1,3)", got.Anchor, got.Orphaned)
+	}
+	if _, err := s.SubmitCommand(docID, actor, 2, "ins", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatalf("editor write after approved proposal must succeed: %v", err)
+	}
+	got, err = s.GetThread(docID, thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Orphaned || got.Anchor == nil || got.Anchor.From != 2 || got.Anchor.To != 4 {
+		t.Fatalf("thread anchor after editor insert at 0: %+v orphaned=%v, want [2,4)", got.Anchor, got.Orphaned)
+	}
+}
+
+func TestRestoreTransformsAnchors(t *testing.T) {
+	testRestoreTransformsAnchors(t, sqliteOpen(t))
+}
+
+func TestRestoreTransformsAnchorsPostgres(t *testing.T) {
+	testRestoreTransformsAnchors(t, postgresOpen(t))
+}
+
+// A restore follows live anchors in the same transaction. Restoring content that
+// removes the annotated text orphans the anchor at its frozen range; restoring
+// identical content keeps it live. A later editor write succeeds either way
+// (GROVE-173).
+func testRestoreTransformsAnchors(t *testing.T, open func() (*Store, error)) {
+	// Orphan: rev1 "a", rev2 "abcd" with a thread on "cd" [2,4); restore rev1.
+	s, _, actor, docID := annotationFixture(t, open, "a")
+	if _, err := s.SubmitCommand(docID, actor, 1, "grow", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 1, To: 1}, Text: "bcd"}); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := s.CreateThread(docID, actor, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RestoreDocumentVersion(docID, actor, RestoreDocumentRequest{Revision: 1, BaseRevision: 2, IdempotencyKey: "restore"}); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	got, err := s.GetThread(docID, thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Orphaned || got.Anchor == nil || got.Anchor.From != 2 || got.Anchor.To != 4 {
+		t.Fatalf("restore removing text must orphan at frozen [2,4): %+v orphaned=%v", got.Anchor, got.Orphaned)
+	}
+	if _, err := s.SubmitCommand(docID, actor, 3, "ins", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatalf("editor write after orphaning restore must succeed: %v", err)
+	}
+	got, err = s.GetThread(docID, thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Orphaned || got.Anchor == nil || got.Anchor.From != 2 || got.Anchor.To != 4 {
+		t.Fatalf("orphan must stay frozen after later edit: %+v orphaned=%v", got.Anchor, got.Orphaned)
+	}
+
+	// Keep: restoring identical head content leaves a live anchor untouched.
+	s2, _, actor2, doc2 := annotationFixture(t, open, "abcd")
+	thread2, err := s2.CreateThread(doc2, actor2, &annotation.Anchor{NodeID: "p", From: 2, To: 4}, "note", "tk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.RestoreDocumentVersion(doc2, actor2, RestoreDocumentRequest{Revision: 1, BaseRevision: 1, IdempotencyKey: "restore"}); err != nil {
+		t.Fatalf("no-op restore: %v", err)
+	}
+	got2, err := s2.GetThread(doc2, thread2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Orphaned || got2.Anchor == nil || got2.Anchor.From != 2 || got2.Anchor.To != 4 {
+		t.Fatalf("identical restore must keep live [2,4): %+v orphaned=%v", got2.Anchor, got2.Orphaned)
+	}
+	if _, err := s2.SubmitCommand(doc2, actor2, 2, "ins", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatalf("editor write after keeping restore must succeed: %v", err)
+	}
+	got2, err = s2.GetThread(doc2, thread2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Orphaned || got2.Anchor == nil || got2.Anchor.From != 3 || got2.Anchor.To != 5 {
+		t.Fatalf("kept anchor after editor insert at 0: %+v orphaned=%v, want [3,5)", got2.Anchor, got2.Orphaned)
 	}
 }
 

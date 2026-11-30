@@ -79,7 +79,7 @@ func (s *Store) SubmitAgentCommandWithPolicy(docID, principal string, baseRev in
 		head: head, principal: principal, baseRevision: baseRev, toolset: toolset,
 		input: agentActionInput{Command: cmd}, startedAt: startedAt,
 	}
-	baseID, result, applyErr := applyAgentCommand(tx, head, baseRev, cmd)
+	baseID, before, result, applyErr := applyAgentCommand(tx, head, baseRev, cmd)
 	var written *SubmitResult
 	if applyErr == nil {
 		written, audit.operationID, err = s.writeCommand(tx, commandWrite{
@@ -107,6 +107,11 @@ func (s *Store) SubmitAgentCommandWithPolicy(docID, principal string, baseRev in
 	} else {
 		audit.runStatus, audit.actionStatus = "completed", "accepted"
 		audit.result = agentActionResult{Revision: written.Revision, Hash: written.Hash}
+		// Follow live annotation anchors through the accepted agent write in the
+		// same transaction, exactly as the editor path does (GROVE-173).
+		if err := s.transformOpenAnnotations(tx, head, before, result, cmd); err != nil {
+			return nil, err
+		}
 	}
 	runID, err := s.writeAgentAudit(tx, audit)
 	if err != nil {
@@ -223,22 +228,22 @@ func replayLegacyAgentSubmission(tx *storeTx, docID, actor, key, requestHash str
 	return &AgentSubmitResult{SubmitResult: result, RunID: runID}, nil
 }
 
-func applyAgentCommand(tx *storeTx, head commandHead, baseRev int64, cmd document.Command) (string, *document.Envelope, error) {
+func applyAgentCommand(tx *storeTx, head commandHead, baseRev int64, cmd document.Command) (string, *document.Envelope, *document.Envelope, error) {
 	if baseRev != head.revision {
-		return "", nil, ErrConflict
+		return "", nil, nil, ErrConflict
 	}
 	baseID, snapshot, err := loadRevision(tx, head.documentID, head.revision)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	result, err := document.Apply(snapshot, cmd)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	if err := document.Validate(result); err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return baseID, result, nil
+	return baseID, snapshot, result, nil
 }
 
 // DecideAgentProposal serializes competing decisions on the pending proposal.
@@ -284,7 +289,7 @@ func (s *Store) DecideAgentProposal(id, reviewer string, approve bool) (*SubmitR
 	status := "rejected"
 	var result *SubmitResult
 	if approve {
-		baseID, snapshot, err := applyAgentCommand(tx, head, proposal.BaseRevision, cmd)
+		baseID, before, snapshot, err := applyAgentCommand(tx, head, proposal.BaseRevision, cmd)
 		if err != nil {
 			return nil, err
 		}
@@ -296,6 +301,11 @@ func (s *Store) DecideAgentProposal(id, reviewer string, approve bool) (*SubmitR
 		}
 		status, audit.runStatus, audit.actionStatus = "applied", "completed", "accepted"
 		audit.result = agentActionResult{Revision: result.Revision, Hash: result.Hash}
+		// An approved proposal is an accepted content write: follow live anchors
+		// in the same transaction (GROVE-173).
+		if err := s.transformOpenAnnotations(tx, head, before, snapshot, cmd); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := s.writeAgentAudit(tx, audit); err != nil {
 		return nil, err

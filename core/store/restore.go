@@ -98,6 +98,12 @@ func (s *Store) RestoreDocumentVersion(docID, actor string, req RestoreDocumentR
 	if err != nil {
 		return nil, err
 	}
+	// A restore replaces the head content. Follow live anchors through it in the
+	// same transaction: a block or text the restore removes orphans the anchor at
+	// its last valid range; unchanged or extended text keeps it (GROVE-173).
+	if err := s.transformOpenAnnotations(tx, head, current, selected, document.Command{Type: restoreVersionOperation}); err != nil {
+		return nil, err
+	}
 	if err := recordCollaboration(tx, docID, actor, key, fingerprint, "accepted", revision, nil, nil); err != nil {
 		return nil, err
 	}
