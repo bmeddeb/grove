@@ -391,6 +391,27 @@
       "anchor": { "nodeId": "p1", "from": 1, "to": 2 },
       "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "\u0316" } ],
       "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "range covering two marks survives canonical reordering after unmarking",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "q\u0315" }, { "type": "text", "text": "\u0316", "marks": [ { "type": "bold" } ] } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 3 },
+      "commands": [ { "type": "document.formatRange", "target": { "nodeId": "p1", "from": 2, "to": 3 }, "mark": "bold", "action": "remove" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 1, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "standalone combining mark keeps its occurrence when a precomposed rune decomposes to the same mark",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u00e9\u0301Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 2 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 1, "to": 1 }, "text": "\u0323" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "anchored precomposed rune spans the accepted code points its components decompose into",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u00e9\u0323Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 0, "to": 1 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 3, "to": 3 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 0, "to": 2 }, "orphaned": false }
     }
   ],
   "suggestionCases": [

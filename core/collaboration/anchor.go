@@ -167,23 +167,45 @@ func runePrefix(text, prefix []rune) bool {
 	return len(text) >= len(prefix) && slices.Equal(text[:len(prefix)], prefix)
 }
 
-// remapByOffsets maps an anchor through a raw->accepted boundary table. Range
-// starts take the accepted left edge of their code point and range ends take the
-// accepted right edge of the preceding code point, so canonical reordering keeps
-// the anchor on its original text. A collapsed point takes the left edge and
-// stays collapsed. A non-collapsed range whose text fully composes away orphans.
+// remapByOffsets maps an anchor through a raw->accepted boundary table. A
+// collapsed point takes the accepted left edge of its code point and stays
+// collapsed. A non-collapsed range becomes the smallest contiguous accepted span
+// covering every surviving original code point, so marks that reorder past an
+// original endpoint keep the range live rather than inverting it (GROVE-167).
 func remapByOffsets(anchor Anchor, startBounds, endBounds []int) (Anchor, bool, error) {
 	if anchor.From == anchor.To {
 		p := startBounds[anchor.From]
 		anchor.From, anchor.To = p, p
 		return anchor, false, nil
 	}
-	from, to := startBounds[anchor.From], endBounds[anchor.To]
-	if from >= to {
+	from, to, orphaned := coverRange(anchor.From, anchor.To, startBounds, endBounds)
+	if orphaned {
 		return anchor, true, nil
 	}
 	anchor.From, anchor.To = from, to
 	return anchor, false, nil
+}
+
+// coverRange returns the smallest contiguous accepted range covering the
+// original code points [from,to): the minimum accepted left edge and maximum
+// accepted right edge across them. Taking every code point, not just the
+// endpoints, keeps a range live when canonical reordering swaps its endpoints
+// (GROVE-167). It reports orphaning when no code point survives (an empty span).
+func coverRange(from, to int, startBounds, endBounds []int) (int, int, bool) {
+	lo, hi := -1, -1
+	for k := from; k < to; k++ {
+		s, e := startBounds[k], endBounds[k+1]
+		if lo < 0 || s < lo {
+			lo = s
+		}
+		if e > hi {
+			hi = e
+		}
+	}
+	if lo < 0 || lo >= hi {
+		return 0, 0, true
+	}
+	return lo, hi, false
 }
 
 // transformAnchorThroughText rebuilds the executor's splice at mark-run
@@ -240,33 +262,33 @@ func transformAnchorThroughText(anchor Anchor, beforeBlock, after *document.Node
 		anchor.From, anchor.To = p, p
 		return anchor, false, nil
 	}
-	// mapStart translates an original offset to its accepted left edge; mapEnd
-	// to its accepted right edge.
-	mapStart := func(k int) int {
-		switch {
-		case k < start:
-			return startBounds[k]
-		case k <= end:
-			return startBounds[start+replLen]
-		default:
-			return startBounds[start+replLen+(k-end)]
+	// A non-collapsed range becomes the smallest contiguous accepted span
+	// covering its surviving original code points. Offsets strictly inside the
+	// replaced range [start,end) are deleted and skipped; the rest map through
+	// the splice. Taking every survivor (not just the endpoints) keeps the range
+	// live when normalization reorders marks past an endpoint (GROVE-167), and
+	// reproduces the head/tail/interior clamp and full-delete orphan rules.
+	lo, hi := -1, -1
+	for k := anchor.From; k < anchor.To; k++ {
+		if k >= start && k < end {
+			continue
+		}
+		p := k
+		if k >= end {
+			p = start + replLen + (k - end)
+		}
+		s, e := startBounds[p], endBounds[p+1]
+		if lo < 0 || s < lo {
+			lo = s
+		}
+		if e > hi {
+			hi = e
 		}
 	}
-	mapEnd := func(k int) int {
-		switch {
-		case k <= start:
-			return endBounds[k]
-		case k <= end:
-			return endBounds[start]
-		default:
-			return endBounds[start+replLen+(k-end)]
-		}
-	}
-	from, to := mapStart(anchor.From), mapEnd(anchor.To)
-	if from >= to {
+	if lo < 0 || lo >= hi {
 		return anchor, true, nil
 	}
-	anchor.From, anchor.To = from, to
+	anchor.From, anchor.To = lo, hi
 	return anchor, false, nil
 }
 
@@ -418,8 +440,8 @@ func transformAnchorThroughSplit(anchor Anchor, beforeBlock, after *document.Nod
 		anchor.From, anchor.To = p, p
 		return anchor, false, nil
 	}
-	from, newTo := startBounds[anchor.From], endBounds[to]
-	if from >= newTo {
+	from, newTo, orphaned := coverRange(anchor.From, to, startBounds, endBounds)
+	if orphaned {
 		return anchor, true, nil
 	}
 	anchor.From, anchor.To = from, newTo
@@ -457,8 +479,8 @@ func transformAnchorThroughMerge(anchor Anchor, beforeBlock *document.Node, tran
 		anchor.From, anchor.To = p, p
 		return anchor, false, nil
 	}
-	from, to := startBounds[fi], endBounds[ti]
-	if from >= to {
+	from, to, orphaned := coverRange(fi, ti, startBounds, endBounds)
+	if orphaned {
 		return anchor, true, nil
 	}
 	anchor.NodeID = dest.ID()
@@ -630,10 +652,9 @@ func boundsFromSpans(spans [][2]int, accLen int) ([]int, []int) {
 // normalizes independently; this is linear for plain text, where every starter
 // is its own segment, and avoids re-normalizing every prefix (GROVE-162).
 //
-// Within a segment, a code point whose value survives in the accepted text maps
-// to that occurrence's span, tracking identity through canonical reordering of
-// combining marks (GROVE-165). A code point composed away maps to the segment's
-// leading accepted rune, clamping the anchor onto the surviving composed text.
+// Within a segment, each input code point maps to the accepted span its
+// canonical-decomposition atoms land in, tracking identity through decomposition,
+// reordering, and recomposition (GROVE-165/168) rather than matching by value.
 func nfcSpan(raw []rune) ([]rune, [][2]int) {
 	spans := make([][2]int, len(raw))
 	// Already-NFC text is unchanged: every code point keeps its identity.
@@ -660,20 +681,39 @@ func nfcSpan(raw []rune) ([]rune, [][2]int) {
 			return
 		}
 		acc := normRunes(seg)
-		positions := make(map[rune][]int, len(acc))
-		for j, r := range acc {
-			positions[r] = append(positions[r], base+j)
+		// Track provenance through canonical decomposition: expand each input
+		// rune to NFD atoms tagged with its source index, canonically order the
+		// atoms, and zip them with the accepted text's NFD atoms. The two atom
+		// sequences are identical (NFD(NFC(seg)) == NFD(seg), both in canonical
+		// order), so each input rune's span is the accepted range its atoms land
+		// in. A precomposed rune's decomposed components and a standalone mark of
+		// the same value thus keep distinct identities (GROVE-168), reordering is
+		// handled by the canonical order (GROVE-165), and a precomposed rune whose
+		// components spread across several accepted runes spans them all.
+		rawAtoms := decomposeAtoms(seg)
+		orderAtoms(rawAtoms)
+		accAtoms := decomposeAtoms(acc)
+		minAcc := make([]int, len(seg))
+		maxAcc := make([]int, len(seg))
+		for i := range minAcc {
+			minAcc[i], maxAcc[i] = len(acc), -1
 		}
-		cursor := make(map[rune]int, len(acc))
-		for i, r := range seg {
-			q := positions[r]
-			c := cursor[r]
-			if c < len(q) {
-				cursor[r] = c + 1
-				j := q[c]
-				spans[segStart+i] = [2]int{j, j + 1}
-			} else {
+		if len(rawAtoms) == len(accAtoms) {
+			for t, a := range rawAtoms {
+				aj := accAtoms[t].src
+				if aj < minAcc[a.src] {
+					minAcc[a.src] = aj
+				}
+				if aj > maxAcc[a.src] {
+					maxAcc[a.src] = aj
+				}
+			}
+		}
+		for i := range seg {
+			if maxAcc[i] < 0 {
 				spans[segStart+i] = [2]int{base, base + 1}
+			} else {
+				spans[segStart+i] = [2]int{base + minAcc[i], base + maxAcc[i] + 1}
 			}
 		}
 		accepted = append(accepted, acc...)
@@ -689,6 +729,50 @@ func nfcSpan(raw []rune) ([]rune, [][2]int) {
 	}
 	flush(len(raw))
 	return accepted, spans
+}
+
+// atom is one canonical-decomposition (NFD) rune tagged with the index of the
+// source rune it came from and its canonical combining class.
+type atom struct {
+	r   rune
+	src int
+	ccc int
+}
+
+// decomposeAtoms expands rs to NFD atoms, tagging each with its source index.
+func decomposeAtoms(rs []rune) []atom {
+	var atoms []atom
+	for i, r := range rs {
+		for _, a := range []rune(norm.NFD.String(string(r))) {
+			atoms = append(atoms, atom{r: a, src: i, ccc: runeCCC(a)})
+		}
+	}
+	return atoms
+}
+
+// orderAtoms puts atoms into canonical order: combining marks (ccc > 0) are
+// stably sorted by class within each starter-delimited run, leaving starters
+// (ccc == 0) in place. This mirrors the canonical ordering step of NFC/NFD.
+func orderAtoms(atoms []atom) {
+	i := 0
+	for i < len(atoms) {
+		if atoms[i].ccc == 0 {
+			i++
+			continue
+		}
+		j := i
+		for j < len(atoms) && atoms[j].ccc > 0 {
+			j++
+		}
+		sort.SliceStable(atoms[i:j], func(a, b int) bool { return atoms[i+a].ccc < atoms[i+b].ccc })
+		i = j
+	}
+}
+
+func runeCCC(r rune) int {
+	var buf [4]byte
+	n := utf8.EncodeRune(buf[:], r)
+	return int(norm.NFC.Properties(buf[:n]).CCC())
 }
 
 // blockParent finds the container holding the block with the given ID and the
