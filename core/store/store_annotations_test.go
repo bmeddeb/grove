@@ -330,6 +330,70 @@ func testAnnotationEagerAnchorTransform(t *testing.T, open func() (*Store, error
 		}
 	})
 
+	t.Run("unmarking compatibility non-starters publishes the moved anchor", func(t *testing.T) {
+		s, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		tenant, err := s.CreateTenant("compatibility join")
+		if err != nil {
+			t.Fatal(err)
+		}
+		actor, err := s.CreatePrincipal("human", "author")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		const halfwidthMark = "\uff9e"
+		leading := strings.Repeat(halfwidthMark, 30)
+		paragraph := document.NewParagraph("p")
+		paragraph.Content = []*document.Node{
+			document.NewText(leading, document.Mark{Type: document.MarkBold}),
+			document.NewText(halfwidthMark + "Z"),
+		}
+		env := document.NewEnvelope()
+		env.Content.Content = []*document.Node{paragraph}
+		doc, err := s.CreateDocument(tenant, actor, "document", "Test", nil, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		anchor := annotation.Anchor{NodeID: "p", From: 31, To: 32}
+		thread, err := s.CreateThread(doc.ID, actor, &anchor, "trailing Z", "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := s.AnnotationEventCursor(doc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := document.Command{
+			Type: document.CmdFormatRange, Target: document.Target{NodeID: "p", From: 0, To: 30},
+			Mark: document.MarkBold, Action: document.FormatRemove,
+		}
+		result, err := s.SubmitCommand(doc.ID, actor, 1, "unmark", cmd)
+		if err != nil || result.Revision != 2 {
+			t.Fatalf("accept unmarking: %+v, %v", result, err)
+		}
+		if text := string(result.Snapshot.Content.Content[0].TextRunes()); text != leading+"\u034f"+halfwidthMark+"Z" {
+			t.Fatalf("accepted text = %q, want joiner before final mark", text)
+		}
+		want := annotation.Anchor{NodeID: "p", From: 32, To: 33}
+		got, err := s.GetThread(doc.ID, thread.ID)
+		if err != nil || got.Anchor == nil || *got.Anchor != want || got.Orphaned {
+			t.Fatalf("committed thread = %+v, %v, want live anchor %+v", got, err, want)
+		}
+		rows, err := s.ListAnnotationEvents(doc.ID, before, 10)
+		if err != nil || len(rows) != 1 || rows[0].Action != "anchored" || rows[0].Revision != 2 {
+			t.Fatalf("anchor events = %+v, %v", rows, err)
+		}
+		event, err := s.ResolveAnnotationEvent(doc.ID, rows[0])
+		if err != nil || event == nil || event.Thread == nil || event.Thread.ID != thread.ID ||
+			event.Thread.Anchor == nil || *event.Thread.Anchor != want || event.Thread.Orphaned {
+			t.Fatalf("anchor event = %+v, %v, want live anchor %+v", event, err, want)
+		}
+	})
+
 	// The collaborative accept path transforms anchors in the same transaction.
 	t.Run("collaborative accept transforms anchors", func(t *testing.T) {
 		s, _, actor, docID := annotationFixture(t, open, "abcd")

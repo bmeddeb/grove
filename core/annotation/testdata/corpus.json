@@ -428,6 +428,13 @@
       "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 3 }, "orphaned": false }
     },
     {
+      "name": "removing bold joins halfwidth marks and moves the trailing anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e\uff9e", "marks": [ { "type": "bold" } ] }, { "type": "text", "text": "\uff9eZ" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 31, "to": 32 },
+      "commands": [ { "type": "document.formatRange", "target": { "nodeId": "p1", "from": 0, "to": 30 }, "mark": "bold", "action": "remove" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 32, "to": 33 }, "orphaned": false }
+    },
+    {
       "name": "anchor follows its mark past a normalization-generated grapheme joiner",
       "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "q\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315Z" } ] } ] } },
       "anchor": { "nodeId": "p1", "from": 30, "to": 31 },

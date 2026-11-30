@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/bmeddeb/grove/core/canonical"
 	"github.com/bmeddeb/grove/core/collaboration"
 	"github.com/bmeddeb/grove/core/document"
 	"golang.org/x/text/unicode/norm"
@@ -82,7 +83,7 @@ func main() {
 		if r >= 0xD800 && r <= 0xDFFF {
 			continue
 		}
-		lead, trail := nfkdCounts(rune(r))
+		lead, trail := canonical.StreamSafeNonStarters(rune(r))
 		if lead == 0 && trail == 0 {
 			continue
 		}
@@ -347,26 +348,6 @@ func buildDocumentCases() []docCase {
 		tc.Expect.Orphaned = orphaned
 	}
 	return cases
-}
-
-// nfkdCounts derives stream-safe leading/trailing non-starter counts from the
-// COMPATIBILITY expansion, matching x/text's table generator. A non-starter is
-// any rune with ccc>0 or BoundaryBefore=false; lead counts a decomposition made
-// entirely of non-starters, trail counts the trailing non-starter run. The
-// generation loop cross-checks every count against probeLead/probeTrail.
-func nfkdCounts(r rune) (lead, trail int) {
-	dec := []rune(norm.NFKD.String(string(r)))
-	ns := func(x rune) bool { c, bb := props(x); return c > 0 || !bb }
-	for lead < len(dec) && ns(dec[lead]) {
-		lead++
-	}
-	if lead < len(dec) {
-		lead = 0
-	}
-	for trail < len(dec) && ns(dec[len(dec)-1-trail]) {
-		trail++
-	}
-	return lead, trail
 }
 
 // probeLead measures nLeadingNonStarters behaviorally: NFC("q" + n marks + r)

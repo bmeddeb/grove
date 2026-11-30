@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/bmeddeb/grove/core/canonical"
 	"github.com/bmeddeb/grove/core/document"
 )
 
@@ -668,8 +669,8 @@ func normalizeRuns(runs []runSegment) ([]rune, []int, []int) {
 // composed through every fold step so anchor offsets stay faithful.
 //
 // The fold is incremental: NFC segments normalize independently and the
-// stream-safe joiner count resets at every segmentation boundary (a starter,
-// norm.Properties.BoundaryBefore), so joining the next run can only change the
+// stream-safe joiner count resets at runes with zero leading non-starters,
+// so joining the next run can only change the
 // last open segment of the accumulated prefix. Everything before tailStart is
 // finalized — its accepted text and spans are carried over untouched, never
 // cloned, re-normalized, or remapped (GROVE-177). Only the open tail is joined
@@ -728,8 +729,8 @@ func normalizeGroup(group []runSegment) ([]rune, [][2]int) {
 }
 
 // lastSegmentStart returns the accepted index where the last NFC segment of rs
-// begins: the greatest position p > 0 that is a segmentation starter
-// (norm.Properties.BoundaryBefore), or 0 when rs is a single segment. Text
+// begins: the greatest position p > 0 with zero leading non-starters,
+// or 0 when rs is a single segment. Text
 // before this index is finalized and cannot interact with appended runs.
 func lastSegmentStart(rs []rune) int {
 	for p := len(rs) - 1; p > 0; p-- {
@@ -820,7 +821,7 @@ func boundsFromSpans(spans [][2]int, accLen int) ([]int, []int) {
 
 // nfcSpan normalizes raw to NFC and returns, for each input code point, the
 // [start,end) span of accepted positions it maps to. It splits raw into NFC
-// segments at canonical boundaries (norm.BoundaryBefore), so each segment
+// segments at stream-safe starter boundaries, so each segment
 // normalizes independently; this is linear for plain text, where every starter
 // is its own segment, and avoids re-normalizing every prefix (GROVE-162).
 //
@@ -837,7 +838,6 @@ func nfcSpan(raw []rune) ([]rune, [][2]int) {
 		return raw, spans
 	}
 	accepted := make([]rune, 0, len(raw))
-	var buf [4]byte
 	segStart := 0
 	flush := func(end int) {
 		seg := raw[segStart:end]
@@ -862,7 +862,7 @@ func nfcSpan(raw []rune) ([]rune, [][2]int) {
 		// precomposed rune's components and a standalone mark of the same value keep
 		// distinct identities (GROVE-168), and a precomposed rune whose components
 		// spread across several accepted runes spans them all.
-		rawAtoms := insertCGJFences(decomposeAtoms(seg))
+		rawAtoms := decomposeWithFences(seg)
 		orderAtoms(rawAtoms)
 		accAtoms := decomposeAtoms(acc)
 		orderAtoms(accAtoms)
@@ -916,11 +916,8 @@ func nfcSpan(raw []rune) ([]rune, [][2]int) {
 		segStart = end
 	}
 	for i, r := range raw {
-		if i > 0 {
-			n := utf8.EncodeRune(buf[:], r)
-			if norm.NFC.Properties(buf[:n]).BoundaryBefore() {
-				flush(i)
-			}
+		if i > 0 && streamSafeStarter(r) {
+			flush(i)
 		}
 	}
 	flush(len(raw))
@@ -944,60 +941,44 @@ const cgj rune = 0x034F
 // CGJ once a segment would exceed this many consecutive non-starters.
 const streamSafeMaxNonStarters = 30
 
-// insertCGJFences mirrors the executor's stream-safe segmentation on the source
-// atoms: it inserts a generated CGJ fence (src = -1) after every 30 consecutive
-// non-starters, resetting the count at any segmentation starter. Canonical ordering
-// then cannot move a mark across a fence, exactly as the accepted text keeps marks
-// on their own side of a generated joiner; without this, a lower-class mark inserted
-// after a long same-class run reorders across the joiner on the source side only,
-// the atom sequences diverge, and the fallback misattaches the anchor (GROVE-171).
-// Counting decomposed atoms reproduces norm.streamSafe's per-rune leading/trailing
-// non-starter counts, including the trailing marks of precomposed starters, and is
-// linear in the atom count.
-//
-// The reset test is the executor's segmentation boundary (norm.Properties.
-// BoundaryBefore), NOT ccc == 0: Hangul Jamo V (U+1161–U+11A7) and T (U+11A8–U+11FF)
-// have canonical combining class 0 yet combine backward, so norm.streamSafe counts
-// them as non-starters (nLead > 0) and a long Jamo run overflows into a generated
-// joiner just like a combining-mark run. Resetting on ccc == 0 alone missed those
-// fences and diverged from the accepted text (GROVE-180).
-func insertCGJFences(atoms []atom) []atom {
-	out := make([]atom, 0, len(atoms))
+// decomposeWithFences inserts a generated joiner before the source rune whose
+// compatibility-derived count would overflow. Appending the entire canonical
+// decomposition after that fence keeps its atoms on the same side as the
+// executor, including when a single rune contributes several non-starters.
+func decomposeWithFences(rs []rune) []atom {
+	out := make([]atom, 0, len(rs))
 	count := 0
-	for _, a := range atoms {
-		if streamSafeStarter(a.r) {
-			count = 0
-			out = append(out, a)
-			continue
-		}
-		count++
+	for i, r := range rs {
+		lead, trail := canonical.StreamSafeNonStarters(r)
+		count += lead
 		if count > streamSafeMaxNonStarters {
 			out = append(out, atom{r: cgj, src: -1, ccc: 0})
-			count = 1
+			count = trail
+		} else if lead == 0 {
+			count = trail
 		}
-		out = append(out, a)
+		out = appendCanonicalAtoms(out, i, r)
 	}
 	return out
 }
 
-// streamSafeStarter reports whether r begins a new stream-safe segment, matching
-// the executor's segmentation (norm.Properties.BoundaryBefore: ccc == 0 and not
-// combining backward). It is the reset condition for fence counting; canonical
-// ordering still uses ccc, so a ccc-0 non-starter such as a Hangul Jamo V/T stays
-// in place while counting toward the joiner overflow (GROVE-180).
 func streamSafeStarter(r rune) bool {
-	var buf [4]byte
-	n := utf8.EncodeRune(buf[:], r)
-	return norm.NFC.Properties(buf[:n]).BoundaryBefore()
+	lead, _ := canonical.StreamSafeNonStarters(r)
+	return lead == 0
 }
 
 // decomposeAtoms expands rs to NFD atoms, tagging each with its source index.
 func decomposeAtoms(rs []rune) []atom {
 	var atoms []atom
 	for i, r := range rs {
-		for _, a := range []rune(norm.NFD.String(string(r))) {
-			atoms = append(atoms, atom{r: a, src: i, ccc: runeCCC(a)})
-		}
+		atoms = appendCanonicalAtoms(atoms, i, r)
+	}
+	return atoms
+}
+
+func appendCanonicalAtoms(atoms []atom, source int, r rune) []atom {
+	for _, a := range norm.NFD.String(string(r)) {
+		atoms = append(atoms, atom{r: a, src: source, ccc: runeCCC(a)})
 	}
 	return atoms
 }

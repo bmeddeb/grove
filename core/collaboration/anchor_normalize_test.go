@@ -48,6 +48,23 @@ func freshGroup(texts []string) []runSegment {
 	return g
 }
 
+func TestNFCSpanFencesBeforeDecomposition(t *testing.T) {
+	prefix := "q" + strings.Repeat("\u0315", 29)
+	got, spans := nfcSpan([]rune(prefix + "\u0344Z"))
+	want := prefix + "\u034f\u0308\u0301Z"
+	if string(got) != want {
+		t.Fatalf("normalized text = %q, want %q", string(got), want)
+	}
+	for i := 0; i < 30; i++ {
+		if spans[i] != [2]int{i, i + 1} {
+			t.Fatalf("source rune %d moved across the joiner: %v", i, spans[i])
+		}
+	}
+	if spans[30] != [2]int{31, 33} || spans[31] != [2]int{33, 34} {
+		t.Fatalf("split mark and trailing letter mapped to %v", spans[30:])
+	}
+}
+
 // TestNormalizeGroupIncrementalMatchesFold checks the incremental fold against
 // the whole-prefix oracle on fixed tricky cases and randomized run splits over
 // an alphabet that exercises decomposition, canonical reordering, precomposed
@@ -63,6 +80,8 @@ func TestNormalizeGroupIncrementalMatchesFold(t *testing.T) {
 		{"q", strings.Repeat("\u1161", 31), "\u0315", "Z", "\u0316"},
 		{"q", strings.Repeat("\u0315", 35)},
 		{"q", strings.Repeat("\u0315", 20), strings.Repeat("\u0315", 20)},
+		{strings.Repeat("\uff9e", 30), "\uff9eZ"},
+		{strings.Repeat("\u3133", 29), "\u3133", "\u3133Z"},
 		{"\u00e9", "\u0301", "x"},
 		{"\u1e69", "\u0327", "y"},
 		{"\u1100", "\u1161", "\u11a8", "\u1100", "\u1161"},
