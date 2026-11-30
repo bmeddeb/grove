@@ -67,6 +67,31 @@ export const groveCSS = `
 .grove-conflict-actions button:hover:not(:disabled) { background: #f2f3f5; cursor: pointer; }
 .grove-conflict-actions .grove-conflict-apply:not(:disabled) { background: #245cc2; border-color: #245cc2; color: #fff; }
 @media (max-width: 38rem) { .grove-conflict-comparison { grid-template-columns: minmax(0, 1fr); } }
+.grove-comments, .grove-suggestions { color: #1a1d21; font: 0.9375rem/1.45 system-ui, sans-serif; margin-block-end: 0.75rem; }
+.grove-comments h2, .grove-suggestions h2 { margin: 0 0 0.4rem; font-size: 1.15rem; }
+.grove-comment-compose label, .grove-comment-thread label, .grove-suggestion-compose label { display: block; margin-block-start: 0.5rem; }
+.grove-comments textarea, .grove-suggestions textarea { box-sizing: border-box; display: block; width: 100%; border: 1px solid #d4d7dc; border-radius: 4px; margin-block-start: 0.25rem; padding: 0.5rem; font: inherit; resize: vertical; }
+.grove-comment-hint, .grove-suggestion-hint { color: #4f5863; font-size: 0.82rem; margin: 0.25rem 0; }
+.grove-comment-controls { margin-block: 0.4rem; }
+.grove-comment-feedback, .grove-suggestion-feedback { color: #83400f; margin: 0.4rem 0; }
+.grove-comment-feedback:empty, .grove-suggestion-feedback:empty { display: none; }
+.grove-comment-actions, .grove-suggestion-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-start: 0.4rem; }
+.grove-comments button, .grove-suggestions button { border: 1px solid #d4d7dc; border-radius: 4px; padding: 0.25rem 0.6rem; background: #fff; color: inherit; font: inherit; }
+.grove-comments button:hover:not(:disabled), .grove-suggestions button:hover:not(:disabled) { background: #f2f3f5; cursor: pointer; }
+.grove-comments button:disabled, .grove-suggestions button:disabled { opacity: 0.55; }
+.grove-comment-thread, .grove-suggestion-card { border: 1px solid #d4d7dc; border-radius: 4px; padding: 0.65rem; margin-block-start: 0.5rem; }
+.grove-comment-resolved { background: #f7f8fa; }
+.grove-comment-thread-header, .grove-suggestion-header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.grove-comment-address, .grove-suggestion-address { color: #4f5863; font-size: 0.82rem; overflow-wrap: anywhere; }
+.grove-comment-orphan { color: #83400f; font-size: 0.8rem; }
+.grove-comment-resolved-badge, .grove-suggestion-status { font-size: 0.78rem; border: 1px solid #d4d7dc; border-radius: 999px; padding: 0 0.5rem; color: #4f5863; }
+.grove-comment-messages { list-style: none; padding: 0; margin: 0.5rem 0 0; }
+.grove-comment-message { border-block-start: 1px solid #eceef1; padding-block: 0.4rem; }
+.grove-comment-meta, .grove-suggestion-meta { color: #4f5863; font-size: 0.78rem; margin: 0; }
+.grove-comment-body { margin: 0.2rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.grove-comment-deleted { color: #8a929c; font-style: italic; }
+.grove-comment-empty, .grove-suggestion-empty { color: #4f5863; }
+.grove-suggestion-command { font: 0.82rem/1.4 ui-monospace, monospace; background: #f7f8fa; border: 1px solid #eceef1; border-radius: 4px; padding: 0.4rem; margin: 0.4rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 `;
 
 export function injectGroveStyles(doc: Document = document): void {
