@@ -3,8 +3,10 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bmeddeb/grove/core/annotation"
@@ -791,6 +793,112 @@ func testProposeSuggestionReplaysLegacyFingerprint(t *testing.T, open func() (*S
 	replay, err = s.ProposeSuggestion(docID, actor, cmd, 1, "sk", true)
 	if err != nil || replay.ID != sg.ID {
 		t.Fatalf("legacy retry at the original revision must still replay: %+v, %v", replay, err)
+	}
+}
+
+func TestReplayWithholdsDeletedBodies(t *testing.T) {
+	testReplayWithholdsDeletedBodies(t, sqliteOpen(t))
+}
+
+func TestReplayWithholdsDeletedBodiesPostgres(t *testing.T) {
+	testReplayWithholdsDeletedBodies(t, postgresOpen(t))
+}
+
+// A keyed replay returns the original bodies and versions, but a message deleted
+// after the snapshot was stored must still withhold its body and show the
+// tombstone — for both the saved create snapshot and a reconstructed reply
+// snapshot (GROVE-176).
+func testReplayWithholdsDeletedBodies(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "text")
+	created, err := s.CreateThread(docID, actor, nil, "root body", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID := created.Messages[0].ID
+	replied, err := s.Reply(docID, created.ID, actor, "reply body", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replyID := replied.Messages[len(replied.Messages)-1].ID
+	if _, err := s.DeleteMessage(docID, created.ID, rootID, actor, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	// Create replay: the saved root snapshot must show the current tombstone.
+	gotCreate, err := s.CreateThread(docID, actor, nil, "root body", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotCreate.Messages) != 1 || !gotCreate.Messages[0].Deleted || gotCreate.Messages[0].Body != "" {
+		t.Fatalf("create replay must withhold deleted root: %+v", gotCreate.Messages)
+	}
+	// Reply replay: root tombstoned, reply still original.
+	gotReply, err := s.Reply(docID, created.ID, actor, "reply body", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotReply.Messages) != 2 || !gotReply.Messages[0].Deleted || gotReply.Messages[0].Body != "" ||
+		gotReply.Messages[1].Deleted || gotReply.Messages[1].Body != "reply body" {
+		t.Fatalf("reply replay must tombstone root and keep reply: %+v", gotReply.Messages)
+	}
+	// Delete the reply too; its own replay must now withhold its body.
+	if _, err := s.DeleteMessage(docID, created.ID, replyID, actor, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	gotReply, err = s.Reply(docID, created.ID, actor, "reply body", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotReply.Messages) != 2 || !gotReply.Messages[1].Deleted || gotReply.Messages[1].Body != "" {
+		t.Fatalf("reply replay must withhold deleted reply: %+v", gotReply.Messages)
+	}
+}
+
+func TestReplyReplayStorageIsBounded(t *testing.T) {
+	testReplyReplayStorageIsBounded(t, sqliteOpen(t))
+}
+
+func TestReplyReplayStorageIsBoundedPostgres(t *testing.T) {
+	testReplyReplayStorageIsBounded(t, postgresOpen(t))
+}
+
+// Each keyed reply stores only its own original message, so durable replay data
+// grows linearly with the thread rather than quadratically, while replay still
+// reconstructs the historical snapshot (GROVE-181).
+func testReplyReplayStorageIsBounded(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "text")
+	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("a", 1024)
+	const n = 80
+	for i := 0; i < n; i++ {
+		if _, err := s.Reply(docID, thread.ID, actor, body, fmt.Sprintf("r%d", i), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The last reply sits atop an 81-message thread but stores only its own message.
+	var lastLen int
+	if err := s.db.QueryRow("SELECT LENGTH(response_json) FROM comment_message WHERE thread_id=? AND idempotency_key='r79'", thread.ID).Scan(&lastLen); err != nil {
+		t.Fatal(err)
+	}
+	if lastLen > 2048 {
+		t.Fatalf("last reply stored %d bytes; want bounded per-message data (<2048)", lastLen)
+	}
+	var total int
+	if err := s.db.QueryRow("SELECT COALESCE(SUM(LENGTH(response_json)),0) FROM comment_message WHERE thread_id=?", thread.ID).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	if total > 200000 {
+		t.Fatalf("total reply replay data = %d bytes; want linear growth (<200000)", total)
+	}
+	first, err := s.Reply(docID, thread.ID, actor, body, "r0", true)
+	if err != nil || len(first.Messages) != 2 {
+		t.Fatalf("r0 replay = %d messages, %v; want 2", len(first.Messages), err)
+	}
+	last, err := s.Reply(docID, thread.ID, actor, body, "r79", true)
+	if err != nil || len(last.Messages) != n+1 {
+		t.Fatalf("r79 replay = %d messages, %v; want %d", len(last.Messages), err, n+1)
 	}
 }
 

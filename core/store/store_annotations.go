@@ -170,6 +170,105 @@ func decodeThreadResponse(stored string) (*annotation.Thread, error) {
 	return &t, nil
 }
 
+// applyCurrentTombstones re-applies the live deleted state to a stored thread
+// snapshot. A replay returns the original bodies and versions, but a message
+// deleted after the snapshot was stored must still withhold its body and show
+// the tombstone, exactly as the live thread does (GROVE-176). Identity, order,
+// and versions are preserved.
+func (s *Store) applyCurrentTombstones(tx *storeTx, threadID string, t *annotation.Thread) error {
+	rows, err := tx.Query("SELECT id, deleted FROM comment_message WHERE thread_id=?", threadID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	deleted := map[string]bool{}
+	for rows.Next() {
+		var id string
+		var d int
+		if err := rows.Scan(&id, &d); err != nil {
+			return err
+		}
+		deleted[id] = d != 0
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range t.Messages {
+		if deleted[t.Messages[i].ID] {
+			t.Messages[i].Deleted = true
+			t.Messages[i].Body = ""
+		}
+	}
+	return nil
+}
+
+// reconstructReplySnapshot rebuilds the thread snapshot a keyed reply first
+// returned without storing the whole thread per reply (GROVE-181). It walks the
+// live messages in order up to and including the replayed reply: each message's
+// stored original (response_json) supplies its historical body and version, the
+// live row supplies ordering and the current tombstone, and a message with no
+// stored original (an unkeyed reply) contributes its live body. The thread
+// wrapper comes from the original create snapshot when present, else the live
+// thread. Deleted messages withhold their body (GROVE-176).
+func (s *Store) reconstructReplySnapshot(tx *storeTx, docID, threadID, messageID string) (*annotation.Thread, error) {
+	var base *annotation.Thread
+	var createResponse sql.NullString
+	if err := tx.QueryRow("SELECT response_json FROM comment_thread WHERE id=? AND document_id=?", threadID, docID).Scan(&createResponse); err != nil {
+		return nil, err
+	}
+	if createResponse.Valid {
+		t, err := decodeThreadResponse(createResponse.String)
+		if err != nil {
+			return nil, err
+		}
+		base = t
+	} else {
+		t, err := scanThread(tx.QueryRow("SELECT "+threadColumns+" FROM comment_thread WHERE id=? AND document_id=?", threadID, docID))
+		if err != nil {
+			return nil, err
+		}
+		base = t
+	}
+	rows, err := tx.Query("SELECT "+messageColumns+", response_json FROM comment_message WHERE thread_id=? ORDER BY created_at, id", threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var msgs []annotation.Message
+	for rows.Next() {
+		var m annotation.Message
+		var editedAt sql.NullTime
+		var deleted int
+		var response sql.NullString
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.TenantID, &m.AuthorID, &m.CreatedAt, &editedAt, &m.Body, &deleted, &m.Version, &response); err != nil {
+			return nil, err
+		}
+		m.Deleted = deleted != 0
+		if editedAt.Valid {
+			m.EditedAt = editedAt.Time
+		}
+		if response.Valid {
+			var original annotation.Message
+			if err := json.Unmarshal([]byte(response.String), &original); err != nil {
+				return nil, err
+			}
+			m.Body, m.Version, m.EditedAt = original.Body, original.Version, original.EditedAt
+		}
+		if m.Deleted {
+			m.Body = "" // tombstone wins over the stored original body
+		}
+		msgs = append(msgs, m)
+		if m.ID == messageID {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	base.Messages = msgs
+	return base, nil
+}
+
 type rowScanner interface{ Scan(dest ...any) error }
 
 const threadColumns = `id,document_id,tenant_id,anchor,orphaned,resolved,created_by,created_at,resolved_by,resolved_at,version`
@@ -314,7 +413,14 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 		return nil, err
 	} else if replayed {
 		if response.Valid {
-			return decodeThreadResponse(response.String)
+			t, err := decodeThreadResponse(response.String)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.applyCurrentTombstones(tx, id, t); err != nil {
+				return nil, err
+			}
+			return t, nil
 		}
 		return s.threadWithMessages(tx, docID, id)
 	}
@@ -345,6 +451,12 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 	}
 	if key != "" {
 		if err := storeAnnotationResponse(tx, "comment_thread", threadID, created); err != nil {
+			return nil, err
+		}
+		// Store the root message's own original too, so a later keyed reply can
+		// reconstruct its historical snapshot without copying the whole thread
+		// into every reply row (GROVE-181).
+		if err := storeAnnotationResponse(tx, "comment_message", messageID, created.Messages[0]); err != nil {
 			return nil, err
 		}
 	}
@@ -388,9 +500,8 @@ func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool)
 		return nil, err
 	} else if replayed {
 		if response.Valid {
-			return decodeThreadResponse(response.String)
+			return s.reconstructReplySnapshot(tx, docID, threadID, id)
 		}
-		_ = id
 		return s.threadWithMessages(tx, docID, threadID)
 	}
 	now := time.Now()
@@ -405,7 +516,14 @@ func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool)
 		return nil, err
 	}
 	if key != "" {
-		if err := storeAnnotationResponse(tx, "comment_message", messageID, replied); err != nil {
+		// Bound the durable replay data to this reply's own original message, not
+		// the whole preceding thread; the snapshot is reconstructed on replay from
+		// each message's stored original (GROVE-181).
+		newMsg, err := s.loadMessageTx(tx, docID, threadID, messageID)
+		if err != nil {
+			return nil, err
+		}
+		if err := storeAnnotationResponse(tx, "comment_message", messageID, newMsg); err != nil {
 			return nil, err
 		}
 	}
