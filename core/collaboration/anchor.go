@@ -666,27 +666,79 @@ func normalizeRuns(runs []runSegment) ([]rune, []int, []int) {
 // conflict (GROVE-170). The returned spans map each input code point (the
 // concatenation of the group's raw run texts) to its accepted [start,end) span,
 // composed through every fold step so anchor offsets stay faithful.
+//
+// The fold is incremental: NFC segments normalize independently and the
+// stream-safe joiner count resets at every segmentation boundary (a starter,
+// norm.Properties.BoundaryBefore), so joining the next run can only change the
+// last open segment of the accumulated prefix. Everything before tailStart is
+// finalized — its accepted text and spans are carried over untouched, never
+// cloned, re-normalized, or remapped (GROVE-177). Only the open tail is joined
+// with the new run and re-NFC-ed, and only the spans landing in that tail are
+// remapped, so a mark removal over many short runs stays linear in the text
+// rather than quadratic in the number of runs. The result is byte-identical to
+// the whole-prefix pairwise fold because the finalized prefix maps identically
+// through every join.
 func normalizeGroup(group []runSegment) ([]rune, [][2]int) {
 	var acc []rune
 	var spans [][2]int
+	// tailStart: accepted index where the last open NFC segment begins.
+	// tailInput: input-code-point index where that segment's source begins;
+	// spans[:tailInput] are finalized. Both advance monotonically.
+	tailStart, tailInput := 0, 0
 	for gi, r := range group {
 		rn, rs := nfcSpan(r.text)
 		if gi == 0 {
-			acc, spans = rn, rs
+			// Own the accumulator buffer: nfcSpan may return r.text itself for
+			// already-NFC runs, and run texts alias the caller's backing arrays
+			// (sliceRuns sub-slices). The in-place tail append below must only
+			// ever touch private memory, never a shared input run (GROVE-177).
+			acc, spans = slices.Clone(rn), rs
+			tailStart = lastSegmentStart(acc)
+			for tailInput < len(spans) && spans[tailInput][1] <= tailStart {
+				tailInput++
+			}
 			continue
 		}
-		joined := append(slices.Clone(acc), rn...)
-		newAcc, js := nfcSpan(joined)
-		old := len(acc)
-		for k := range spans {
-			spans[k] = remapSpan(spans[k], js, 0, len(newAcc))
+		oldTailLen := len(acc) - tailStart
+		// Re-normalize only the open tail joined with the new run; clone just the
+		// tail, not the finalized prefix.
+		tailRaw := append(slices.Clone(acc[tailStart:]), rn...)
+		newTail, jt := nfcSpan(tailRaw)
+		// Remap the spans landing in the open tail: the old tail's accepted
+		// positions (shifted to tail-relative) and then the new run's positions.
+		for k := tailInput; k < len(spans); k++ {
+			shifted := [2]int{spans[k][0] - tailStart, spans[k][1] - tailStart}
+			spans[k] = shiftSpan(remapSpan(shifted, jt, 0, len(newTail)), tailStart)
 		}
-		for k := range rs {
-			spans = append(spans, remapSpan(rs[k], js, old, len(newAcc)))
+		for _, sp := range rs {
+			shifted := [2]int{sp[0] + oldTailLen, sp[1] + oldTailLen}
+			spans = append(spans, shiftSpan(remapSpan(shifted, jt, 0, len(newTail)), tailStart))
 		}
-		acc = newAcc
+		acc = append(acc[:tailStart], newTail...)
+		tailStart += lastSegmentStart(newTail)
+		for tailInput < len(spans) && spans[tailInput][1] <= tailStart {
+			tailInput++
+		}
 	}
 	return acc, spans
+}
+
+// lastSegmentStart returns the accepted index where the last NFC segment of rs
+// begins: the greatest position p > 0 that is a segmentation starter
+// (norm.Properties.BoundaryBefore), or 0 when rs is a single segment. Text
+// before this index is finalized and cannot interact with appended runs.
+func lastSegmentStart(rs []rune) int {
+	for p := len(rs) - 1; p > 0; p-- {
+		if streamSafeStarter(rs[p]) {
+			return p
+		}
+	}
+	return 0
+}
+
+// shiftSpan translates an accepted [start,end) span by delta.
+func shiftSpan(span [2]int, delta int) [2]int {
+	return [2]int{span[0] + delta, span[1] + delta}
 }
 
 // remapSpan composes one input code point's [start,end) span (relative to a
