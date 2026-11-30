@@ -1,6 +1,6 @@
 # Grove import/export fidelity notes
 
-Scope: HTML, plain text, Markdown, and a native OOXML (DOCX) subset.
+Scope: HTML, plain text, Markdown, PDF, and a native OOXML (DOCX) subset.
 
 ## Approach and library selection (GROVE-38)
 
@@ -14,19 +14,23 @@ Scope: HTML, plain text, Markdown, and a native OOXML (DOCX) subset.
   subtrees. Other unsupported HTML wrappers can contribute their text. Link
   labels remain as text when their addresses fail the URL allowlist.
   [Content safety rules](DOCUMENT_SCHEMA.md#content-safety)
+- PDF export (GROVE-230) uses the MIT-licensed gopdf writer and embeds Go
+  TrueType fonts from `golang.org/x/image/font/gofont`. Grove lays out the
+  document envelope directly and loads raster bytes through the document's
+  authorized asset references. [PDF dependency notices](../PDF_NOTICES.txt)
 
 ## Supported feature matrix
 
-| Feature            | HTML import | HTML export | Text export | Markdown export | DOCX import | DOCX export |
-|--------------------|:-----------:|:-----------:|:-----------:|:---------------:|:-----------:|:-----------:|
-| Paragraph          | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
-| Heading 1–6        | ✔ | ✔ | ✔ (plain) | ✔ (`#`) | ✔ | ✔ |
-| Bold / italic / code | ✔ | ✔ | ✘ (plain) | ✔ | ✔ | ✔ |
-| Link (safe schemes)| ✔ | ✔ | ✘ | ✔ | ✘ | ✘ |
-| Bullet / ordered list | ✔ | ✔ | ✔ (prefixed) | ✔ (nested) | ✔ | ✔ |
-| Rectangular tables | ✔ | ✔ | Cell content | ✔ (pipe) | ✘ | Cell content |
-| Images             | ✘ | Alt text | Alt text | Alt text | ✘ | Alt text |
-| Page layout / headers/footers | Grove page wrapper | Flowing page preview | Header/footer text | Header/footer text | Final section | Running header/footer |
+| Feature            | HTML import | HTML export | Text export | Markdown export | DOCX import | DOCX export | PDF export |
+|--------------------|:-----------:|:-----------:|:-----------:|:---------------:|:-----------:|:-----------:|:----------:|
+| Paragraph          | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| Heading 1–6        | ✔ | ✔ | ✔ (plain) | ✔ (`#`) | ✔ | ✔ | ✔ |
+| Bold / italic / code | ✔ | ✔ | ✘ (plain) | ✔ | ✔ | ✔ | ✔ |
+| Link (safe schemes)| ✔ | ✔ | ✘ | ✔ | ✘ | ✘ | ✔ |
+| Bullet / ordered list | ✔ | ✔ | ✔ (prefixed) | ✔ (nested) | ✔ | ✔ | ✔ (nested) |
+| Rectangular tables | ✔ | ✔ | Cell content | ✔ (pipe) | ✘ | Cell content | Paginated rows |
+| Images             | ✘ | Alt text | Alt text | Alt text | ✘ | Alt text | Embedded raster or alt text |
+| Page layout / headers/footers | Grove page wrapper | Flowing page preview | Header/footer text | Header/footer text | Final section | Running header/footer | Saved dimensions, margins, and running text |
 
 ## Round-trip guarantees
 
@@ -48,8 +52,13 @@ Scope: HTML, plain text, Markdown, and a native OOXML (DOCX) subset.
   including header cells. Tables with spans, captions, or uneven rows
   contribute their readable content. Text and DOCX exports emit cell content
   in row order.
-- Document image exports emit the authored description as text. Binary image
-  conversion and comments/suggestions (GROVE-41) are future work.
+- HTML, text, Markdown, and DOCX export image descriptions as text. PDF embeds
+  PNG and JPEG assets and a still frame from GIF or WebP. It uses alt text when
+  an image is missing, invalid, or exceeds the 16-megapixel decode limit.
+- PDF uses a proportional font for prose and a monospace font for code.
+  Unsupported glyphs appear as question marks. The renderer has no complex-script
+  shaping. Running text is truncated to fit the available page space.
+  Comments and suggestions are outside the PDF projection.
 - DOCX uses one page setup and plain-text running header/footer. Import uses
   the final section's supported dimensions, margins, and default running
   text, including defaults inherited from earlier sections. Alternating and
@@ -70,8 +79,9 @@ import HTML. A successful import creates revision 1 with source `import`. The
 response is the created document with its `ID` and `HeadRevision`.
 
 Use `GET /v1/documents/{id}/export` with document read permission. Set
-`format=html`, `format=text`, `format=markdown`, or `format=docx`. HTML, text, and
-Markdown return `{ format, content }`, while DOCX returns `{ format, dataBase64 }`.
+`format=html`, `format=text`, `format=markdown`, `format=docx`, or `format=pdf`.
+HTML, text, and Markdown return `{ format, content }`. DOCX and PDF return
+`{ format, dataBase64 }`.
 Omit the query parameter to export HTML.
 
 Explicit unknown formats return `400 invalid_format`. Invalid payload fields

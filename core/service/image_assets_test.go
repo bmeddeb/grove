@@ -106,6 +106,13 @@ func TestDocumentImageAssetAuthorizationAndRetention(t *testing.T) {
 		}
 	}
 	assertImageBytes()
+	status, result = doBearer(t, ts, "GET", docPath+"/export?format=pdf", token, nil)
+	pdfBase64, _ := result["dataBase64"].(string)
+	pdf, err := base64.StdEncoding.Strict().DecodeString(pdfBase64)
+	if status != http.StatusOK || result["format"] != "pdf" || err != nil ||
+		!bytes.HasPrefix(pdf, []byte("%PDF-")) || !bytes.Contains(pdf, []byte("/Subtype /Image")) {
+		t.Fatalf("PDF export did not embed the pinned document image: status %d, format %v, decode %v", status, result["format"], err)
+	}
 	status, result = doBearer(t, ts, "POST", docPath+"/commands", token, map[string]any{
 		"baseRevision": 2, "idempotencyKey": "image-remove",
 		"command": document.Command{Type: document.CmdRemoveImage, Target: document.Target{NodeID: "image-1"}},

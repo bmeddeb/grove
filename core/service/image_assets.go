@@ -18,32 +18,36 @@ func (s *Service) serveDocumentImage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	asset, err := s.Store.DocumentImageAsset(doc.TenantID, docID, r.PathValue("assetId"))
+	data, mediaType, err := s.loadDocumentImage(doc.TenantID, docID, r.PathValue("assetId"))
 	if err != nil {
-		writeErr(w, wrap(err))
+		writeErr(w, err)
 		return
 	}
-	unavailable := &Error{Code: "not_found", Message: "image asset unavailable"}
-	if s.Objects == nil {
-		writeErr(w, unavailable)
-		return
-	}
-	data, err := s.Objects.Get(asset.StorageKey)
-	if errors.Is(err, os.ErrNotExist) {
-		writeErr(w, unavailable)
-		return
-	}
-	if err != nil {
-		writeErr(w, &Error{Code: "internal", Message: "image asset could not be read"})
-		return
-	}
-	// The upload metadata alone cannot identify renderable image bytes.
-	if http.DetectContentType(data) != asset.MediaType {
-		writeErr(w, unavailable)
-		return
-	}
-	w.Header().Set("Content-Type", asset.MediaType)
+	w.Header().Set("Content-Type", mediaType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	_, _ = w.Write(data)
+}
+
+func (s *Service) loadDocumentImage(tenantID, docID, assetID string) ([]byte, string, error) {
+	asset, err := s.Store.DocumentImageAsset(tenantID, docID, assetID)
+	if err != nil {
+		return nil, "", wrap(err)
+	}
+	unavailable := &Error{Code: "not_found", Message: "image asset unavailable"}
+	if s.Objects == nil {
+		return nil, "", unavailable
+	}
+	data, err := s.Objects.Get(asset.StorageKey)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", unavailable
+	}
+	if err != nil {
+		return nil, "", &Error{Code: "internal", Message: "image asset could not be read"}
+	}
+	// The upload metadata alone cannot identify renderable image bytes.
+	if http.DetectContentType(data) != asset.MediaType {
+		return nil, "", unavailable
+	}
+	return data, asset.MediaType, nil
 }

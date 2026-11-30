@@ -457,11 +457,12 @@ const openapiSpec = `{
       "security": [{ "BearerAuth": [] }],
       "parameters": [
         { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
-        { "name": "format", "in": "query", "schema": { "type": "string", "enum": ["html", "text", "markdown", "docx"], "default": "html" } }
+        { "name": "format", "in": "query", "schema": { "type": "string", "enum": ["html", "text", "markdown", "docx", "pdf"], "default": "html" } }
       ],
       "responses": {
         "200": { "description": "Document content in the requested format", "content": { "application/json": { "schema": { "oneOf": [
-          { "$ref": "#/components/schemas/TextExport" }, { "$ref": "#/components/schemas/DOCXExport" }
+          { "$ref": "#/components/schemas/TextExport" }, { "$ref": "#/components/schemas/DOCXExport" },
+          { "$ref": "#/components/schemas/PDFExport" }
         ] } } } },
         "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
         "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" }
@@ -586,6 +587,10 @@ const openapiSpec = `{
       "DOCXExport": {
         "type": "object", "additionalProperties": false, "required": ["format", "dataBase64"],
         "properties": { "format": { "type": "string", "enum": ["docx"] }, "dataBase64": { "type": "string", "format": "byte" } }
+      },
+      "PDFExport": {
+        "type": "object", "additionalProperties": false, "required": ["format", "dataBase64"],
+        "properties": { "format": { "type": "string", "enum": ["pdf"] }, "dataBase64": { "type": "string", "format": "byte" } }
       },
       "DocumentCommandRequestV1": {
         "type": "object", "required": ["baseRevision", "command"],

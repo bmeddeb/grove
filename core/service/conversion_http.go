@@ -21,7 +21,7 @@ func (s *Service) exportDocument(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	_, env, _, err := s.Get(docID, identity.Principal)
+	doc, env, _, err := s.Get(docID, identity.Principal)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -53,8 +53,28 @@ func (s *Service) exportDocument(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, map[string]string{"format": "docx", "dataBase64": base64.StdEncoding.EncodeToString(data)})
+	case "pdf":
+		data, err := importexport.ExportPDF(env, func(assetID string) ([]byte, error) {
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			if doc == nil {
+				return nil, nil
+			}
+			data, _, err := s.loadDocumentImage(doc.TenantID, docID, assetID)
+			var apiErr *Error
+			if errors.As(err, &apiErr) && apiErr.Code == "not_found" {
+				return nil, nil
+			}
+			return data, err
+		})
+		if err != nil {
+			writeErr(w, wrap(err))
+			return
+		}
+		writeJSON(w, map[string]string{"format": "pdf", "dataBase64": base64.StdEncoding.EncodeToString(data)})
 	default:
-		writeErr(w, invalidFormat("export format must be html, text, markdown, or docx"))
+		writeErr(w, invalidFormat("export format must be html, text, markdown, docx, or pdf"))
 	}
 }
 

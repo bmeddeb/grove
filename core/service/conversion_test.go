@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,24 @@ import (
 
 	"github.com/bmeddeb/grove/core/importexport"
 )
+
+func TestPDFExportDocumentReadPermission(t *testing.T) {
+	f := setupAgent(t)
+	path := "/v1/documents/" + f.document + "/export?format=pdf"
+	status, out := callJSON(t, f.handler, http.MethodGet, path, "", nil)
+	expectErrorCode(t, status, out, http.StatusUnauthorized, "unauthenticated")
+	status, out = callJSON(t, f.handler, http.MethodGet, path, f.outsideToken, nil)
+	expectErrorCode(t, status, out, http.StatusForbidden, "permission_denied")
+
+	viewer := syncToken(t, f.service.Tokens, f.viewer)
+	status, out = callJSON(t, f.handler, http.MethodGet, path, viewer, nil)
+	encoded, _ := out["dataBase64"].(string)
+	pdf, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if status != http.StatusOK || out["format"] != "pdf" || len(out) != 2 || err != nil ||
+		!bytes.HasPrefix(pdf, []byte("%PDF-")) || !bytes.HasSuffix(bytes.TrimSpace(pdf), []byte("%%EOF")) {
+		t.Fatalf("invalid PDF response: status %d, format %v, decode %v", status, out["format"], err)
+	}
+}
 
 type bodyProbe struct {
 	read bool
@@ -204,7 +223,7 @@ func TestMarkdownExportOpenAPI(t *testing.T) {
 			formatEnum = param["schema"].(map[string]any)["enum"].([]any)
 		}
 	}
-	for _, want := range []string{"html", "text", "markdown", "docx"} {
+	for _, want := range []string{"html", "text", "markdown", "docx", "pdf"} {
 		if !containsString(formatEnum, want) {
 			t.Fatalf("export format enum missing %q: %v", want, formatEnum)
 		}
@@ -215,5 +234,11 @@ func TestMarkdownExportOpenAPI(t *testing.T) {
 		if !containsString(textEnum, want) {
 			t.Fatalf("TextExport format enum missing %q: %v", want, textEnum)
 		}
+	}
+	schemas := out["components"].(map[string]any)["schemas"].(map[string]any)
+	binaryExport := schemas["PDFExport"].(map[string]any)["properties"].(map[string]any)
+	if !containsString(binaryExport["format"].(map[string]any)["enum"].([]any), "pdf") ||
+		binaryExport["dataBase64"].(map[string]any)["format"] != "byte" {
+		t.Fatalf("PDF has no base64 response contract: %v", binaryExport)
 	}
 }
