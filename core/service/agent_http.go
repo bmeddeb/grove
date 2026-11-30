@@ -59,6 +59,9 @@ func (s *Service) applyAgentCommand(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if !res.Replayed {
+		s.broadcastAnchored(req.DocumentID)
+	}
 	writeJSON(w, map[string]any{"revision": res.Revision, "hash": res.Hash, "snapshot": res.Snapshot, "replayed": res.Replayed, "runId": res.RunID})
 }
 

@@ -50,6 +50,9 @@ func (s *Store) migrateSQLite() error {
 	if err := upgradeAnnotationResponses(tx); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(sqliteAnnotationEventSchema); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

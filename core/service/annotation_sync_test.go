@@ -151,24 +151,3 @@ func TestAnnotationBroadcastsToSyncSocket(t *testing.T) {
 		t.Fatalf("socket anchored anchor = %+v; want [3,6)", sockAnchored.Thread.Anchor)
 	}
 }
-
-// A socket that is not listening pays no annotation reads on the content path:
-// broadcastAnchored is a no-op with no subscribers.
-func TestBroadcastAnchoredNoSubscribersIsNoop(t *testing.T) {
-	ts, st, docID, owner, tokens := setupAnnotationSync(t)
-	_ = ts
-	token := syncToken(t, tokens, owner)
-	_ = token
-	// No socket connected; a content acceptance must still succeed and not block.
-	svc := New(st)
-	svc.Tokens = tokens
-	res, err := svc.Submit(docID, owner, 1, "k", document.Command{
-		Type: document.CmdInsertText, Target: document.Target{NodeID: "p1", From: 0, To: 0}, Text: "X",
-	})
-	if err != nil || res.Revision != 2 {
-		t.Fatalf("submit with no listeners: %+v %v", res, err)
-	}
-	if svc.annotations.listening(docID) {
-		t.Fatal("expected no annotation subscribers")
-	}
-}

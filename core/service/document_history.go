@@ -122,6 +122,9 @@ func (s *Service) serveDocumentRestore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, wrap(err))
 		return
 	}
+	if !result.Replayed {
+		s.broadcastAnchored(docID)
+	}
 	writeJSON(w, map[string]any{"revision": result.Revision, "snapshot": result.Snapshot, "hash": result.Hash, "replayed": result.Replayed})
 }
 

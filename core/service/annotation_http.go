@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/bmeddeb/grove/core/annotation"
+	"github.com/bmeddeb/grove/core/auth"
 	"github.com/bmeddeb/grove/core/document"
 )
 
@@ -53,9 +54,33 @@ func decodeAnnotationBody(w http.ResponseWriter, r *http.Request, input any) boo
 	return true
 }
 
+// annotationMutationIdentity resolves the caller for annotation mutation routes
+// and applies the same document write credential rules as the command endpoint
+// (GROVE-189): agent and service principals must present a document-scoped
+// credential, and a document-scoped credential requires an enabled agent
+// principal. documentIdentity already rejects wrong-document scopes; human
+// bearers keep using their document roles.
+func (s *Service) annotationMutationIdentity(r *http.Request, docID string) (auth.Identity, error) {
+	identity, err := s.documentIdentity(r, docID)
+	if err != nil {
+		return auth.Identity{}, err
+	}
+	kind, err := s.Store.PrincipalKind(identity.Principal)
+	if err != nil {
+		return auth.Identity{}, wrap(err)
+	}
+	if isAgent(kind) && identity.AgentDocument == "" {
+		return auth.Identity{}, &Error{Code: "permission_denied", Message: "agent writes require a document-scoped credential"}
+	}
+	if identity.AgentDocument != "" && !isAgent(kind) {
+		return auth.Identity{}, &Error{Code: "permission_denied", Message: "an agent credential requires an enabled agent principal"}
+	}
+	return identity, nil
+}
+
 func (s *Service) serveCreateComment(w http.ResponseWriter, r *http.Request) {
 	docID := r.PathValue("id")
-	identity, err := s.documentIdentity(r, docID)
+	identity, err := s.annotationMutationIdentity(r, docID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -73,6 +98,7 @@ func (s *Service) serveCreateComment(w http.ResponseWriter, r *http.Request) {
 		writeAnnotationErr(w, err, "thread", t)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, t)
 }
@@ -89,12 +115,15 @@ func (s *Service) serveListComments(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if threads == nil {
+		threads = []annotation.Thread{}
+	}
 	writeJSON(w, map[string]any{"threads": threads})
 }
 
 func (s *Service) serveReplyComment(w http.ResponseWriter, r *http.Request) {
 	docID := r.PathValue("id")
-	identity, err := s.documentIdentity(r, docID)
+	identity, err := s.annotationMutationIdentity(r, docID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -111,13 +140,14 @@ func (s *Service) serveReplyComment(w http.ResponseWriter, r *http.Request) {
 		writeAnnotationErr(w, err, "thread", t)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, t)
 }
 
 func (s *Service) serveEditComment(w http.ResponseWriter, r *http.Request) {
 	docID := r.PathValue("id")
-	identity, err := s.documentIdentity(r, docID)
+	identity, err := s.annotationMutationIdentity(r, docID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -139,7 +169,7 @@ func (s *Service) serveEditComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) serveDeleteComment(w http.ResponseWriter, r *http.Request) {
 	docID := r.PathValue("id")
-	identity, err := s.documentIdentity(r, docID)
+	identity, err := s.annotationMutationIdentity(r, docID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -168,7 +198,7 @@ func (s *Service) serveReopenComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) serveThreadTransition(w http.ResponseWriter, r *http.Request, resolve bool) {
 	docID := r.PathValue("id")
-	identity, err := s.documentIdentity(r, docID)
+	identity, err := s.annotationMutationIdentity(r, docID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -194,7 +224,7 @@ func (s *Service) serveThreadTransition(w http.ResponseWriter, r *http.Request, 
 
 func (s *Service) serveProposeSuggestion(w http.ResponseWriter, r *http.Request) {
 	docID := r.PathValue("id")
-	identity, err := s.documentIdentity(r, docID)
+	identity, err := s.annotationMutationIdentity(r, docID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -212,6 +242,7 @@ func (s *Service) serveProposeSuggestion(w http.ResponseWriter, r *http.Request)
 		writeAnnotationErr(w, err, "suggestion", sg)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, sg)
 }
@@ -228,12 +259,15 @@ func (s *Service) serveListSuggestions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if suggestions == nil {
+		suggestions = []annotation.Suggestion{}
+	}
 	writeJSON(w, map[string]any{"suggestions": suggestions})
 }
 
 func (s *Service) serveAcceptSuggestion(w http.ResponseWriter, r *http.Request) {
 	docID := r.PathValue("id")
-	identity, err := s.documentIdentity(r, docID)
+	identity, err := s.annotationMutationIdentity(r, docID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -277,7 +311,7 @@ func (s *Service) serveWithdrawSuggestion(w http.ResponseWriter, r *http.Request
 
 func (s *Service) serveSuggestionDecision(w http.ResponseWriter, r *http.Request, decision string) {
 	docID := r.PathValue("id")
-	identity, err := s.documentIdentity(r, docID)
+	identity, err := s.annotationMutationIdentity(r, docID)
 	if err != nil {
 		writeErr(w, err)
 		return

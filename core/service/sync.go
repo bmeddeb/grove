@@ -26,6 +26,7 @@ const (
 	syncPresenceRefresh = 5 * time.Second
 	syncPingInterval    = 15 * time.Second
 	syncWriteTimeout    = 5 * time.Second
+	syncAnnotationBatch = 64
 )
 
 type syncRequestFor[Command, Selection any] struct {
@@ -70,11 +71,13 @@ type syncBackend[Snapshot, Command, Selection any] struct {
 	validSelection   func(*Selection) bool
 	humanWritersOnly bool
 	strictMessages   bool
-	// subscribeAnnotations, when set, attaches the socket to the document's
-	// annotation broadcast stream. Only the document backend sets it; the
-	// workbook backend leaves it nil and sees no annotation events.
-	subscribeAnnotations   func(docID string) chan annotationEvent
-	unsubscribeAnnotations func(docID string, ch chan annotationEvent)
+	// annotationEvents and annotationCursor, when set, poll the durable
+	// annotation outbox after each refresh revalidates read access, so events
+	// committed on any replica reach this socket (GROVE-187/188). Only the
+	// document backend sets them; the workbook backend leaves them nil and sees
+	// no annotation events.
+	annotationEvents func(docID string, afterSeq int64, limit int) ([]store.AnnotationEventRow, error)
+	annotationCursor func(docID string) (int64, error)
 }
 
 func decodeSyncMessage(raw []byte, target any, strict bool) error {
@@ -144,7 +147,9 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return syncResult[document.Envelope]{}, err
 			}
-			s.broadcastAnchored(id)
+			if !result.Replayed {
+				s.broadcastAnchored(id)
+			}
 			return syncResult[document.Envelope]{Snapshot: result.Snapshot, Revision: result.Revision, Hash: result.Hash, Replayed: result.Replayed, TextEdit: result.TextEdit}, nil
 		},
 		listPeers:  s.Store.SyncPeers,
@@ -152,8 +157,8 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 		validSelection: func(target *document.Target) bool {
 			return target.NodeID != "" && target.From >= 0 && target.To >= target.From
 		},
-		subscribeAnnotations:   s.annotations.subscribe,
-		unsubscribeAnnotations: s.annotations.unsubscribe,
+		annotationEvents: s.Store.ListAnnotationEvents,
+		annotationCursor: s.Store.AnnotationEventCursor,
 	})
 }
 
@@ -187,9 +192,13 @@ func serveCollaboration[Snapshot, Command, Selection any](s *Service, w http.Res
 		}
 		return
 	}
-	if socket.backend.subscribeAnnotations != nil {
-		socket.annotations = socket.backend.subscribeAnnotations(socket.docID)
-		defer socket.backend.unsubscribeAnnotations(socket.docID, socket.annotations)
+	if socket.backend.annotationCursor != nil {
+		seq, err := socket.backend.annotationCursor(socket.docID)
+		if err != nil {
+			writeErr(w, syncPublicError(wrap(err)))
+			return
+		}
+		socket.annotationSeq = seq
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -218,7 +227,9 @@ type syncSocket[Snapshot, Command, Selection any] struct {
 	peer       store.SyncPeerFor[Selection]
 	revision   int64
 	peers      []store.SyncPeerFor[Selection]
-	annotations chan annotationEvent
+	// annotationSeq is the durable outbox cursor; a connecting socket starts at
+	// the current head so it only receives events committed after it joined.
+	annotationSeq int64
 }
 
 func (socket *syncSocket[Snapshot, Command, Selection]) authorize(write bool) *Error {
@@ -303,6 +314,34 @@ func (socket *syncSocket[Snapshot, Command, Selection]) refresh(ctx context.Cont
 			return err
 		}
 		socket.peers = peers
+	}
+
+	// Annotation frames are delivered only after authorize(false) above has
+	// revalidated the credential, principal, and document read access, so a
+	// revoked reader never receives queued annotation data (GROVE-187). The
+	// outbox is durable and shared, so events committed on any replica arrive
+	// here (GROVE-188). Payloads are opaque queued frames written verbatim;
+	// they never carry a revision or advance the confirmed content revision.
+	if socket.backend.annotationEvents != nil {
+		for {
+			events, err := socket.backend.annotationEvents(socket.docID, socket.annotationSeq, syncAnnotationBatch)
+			if err != nil {
+				_ = socket.sendError(ctx, "", syncPublicError(wrap(err)))
+				return err
+			}
+			for _, event := range events {
+				writeCtx, cancel := context.WithTimeout(ctx, syncWriteTimeout)
+				err := socket.conn.Write(writeCtx, websocket.MessageText, event.Payload)
+				cancel()
+				if err != nil {
+					return err
+				}
+				socket.annotationSeq = event.Seq
+			}
+			if len(events) < syncAnnotationBatch {
+				break
+			}
+		}
 	}
 	return nil
 }
@@ -424,19 +463,6 @@ func (socket *syncSocket[Snapshot, Command, Selection]) run() {
 			}
 		case <-poll.C:
 			if err := socket.refresh(ctx); err != nil {
-				return
-			}
-		case ev, ok := <-socket.annotations:
-			if !ok {
-				socket.annotations = nil
-				continue
-			}
-			// Annotation events never carry a revision or snapshot and never
-			// advance the confirmed content revision.
-			writeCtx, cancel := context.WithTimeout(ctx, syncWriteTimeout)
-			err := wsjson.Write(writeCtx, socket.conn, ev)
-			cancel()
-			if err != nil {
 				return
 			}
 		case <-renew.C:

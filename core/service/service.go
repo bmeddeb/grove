@@ -61,9 +61,6 @@ type Service struct {
 	// Without patterns, browsers must connect from the same origin.
 	SyncOrigins      []string
 	SyncPollInterval time.Duration
-	// annotations fans comment/suggestion lifecycle events to live document sync
-	// sockets. The zero value is ready to use; it is an in-memory live hook.
-	annotations annotationBroadcaster
 }
 
 func New(s *store.Store) *Service {
@@ -182,7 +179,9 @@ func (s *Service) Submit(docID, principal string, baseRevision int64, idempotenc
 		if err != nil {
 			return nil, err
 		}
-		s.broadcastAnchored(docID)
+		if !res.Replayed {
+			s.broadcastAnchored(docID)
+		}
 		return res.SubmitResult, nil
 	}
 	if _, err := s.authorize(docID, principal, true); err != nil {
@@ -192,7 +191,9 @@ func (s *Service) Submit(docID, principal string, baseRevision int64, idempotenc
 	if err != nil {
 		return nil, wrap(err)
 	}
-	s.broadcastAnchored(docID)
+	if !res.Replayed {
+		s.broadcastAnchored(docID)
+	}
 	return res, nil
 }
 
