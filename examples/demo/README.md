@@ -17,11 +17,11 @@ The host trusts local persona selection and only listens on IPv4 loopback. Maya 
 
 ## Try the workflow
 
-1. Open **Field notes** as Maya Chen. Use **Open second session** to open the same document as Jon Bell in a separate tab.
+1. Open **Field notes** as Maya Chen. Use **Open as Jon** in the sidebar to open the same document as Jon Bell in a separate tab. Presence avatars in the top bar show who is connected.
 2. In either tab, add a comment. Both tabs should display it and show the other connected editor.
 3. Click **Propose edit**. Grove Agent inspects the sample paragraph and proposes “weekly feedback loop” in place of “short feedback loop.” Click again before editing to replay the same proposal.
 4. Click **Accept** in the suggestions panel. Both tabs should show the new wording at the same confirmed revision. Reload one tab, then use **Version history** to compare with an older revision.
-5. Open **Workbook**. Select B3, change the travel quantity from 3 to 4 in the formula bar, and press Enter. D3 should recalculate to 1400 and D5 to 3000. Reload to verify the saved value.
+5. Open **Launch budget**. Select B3, change the travel quantity from 3 to 4 in the formula bar, and press Enter. D3 should recalculate to 1400 and D5 to 3000. Reload to verify the saved value.
 
 Stop and restart the Go host to reset the sample workspace. The default SQLite database lives in a temporary directory for the lifetime of the host. Browser reloads retain saved edits during that run.
 
