@@ -1,5 +1,6 @@
 import { apply, canonicalJSON, GroveError, SCHEMA_NAME, validSchemaVersion, type Command, type Envelope, type GNode, type Target } from "./document.js";
 import { inverseTextEdit, uniqueTextBlock, type AcceptedTextEdit } from "./collaboration-history.js";
+import type { AnnotationEvent, CommentThread, CommentMessage, Suggestion } from "./annotation-client.js";
 
 export interface CollaborationRevision {
   revision: number;
@@ -60,12 +61,17 @@ export interface CollaborationOptions {
   ackTimeoutMs?: number;
   schedule?: (callback: () => void, delayMs: number) => () => void;
   createKey?: () => string;
+  /** Called for each annotation broadcast; never advances the content revision. */
+  onAnnotation?: (event: AnnotationEvent) => void;
 }
 
 export interface CollaborationSession {
   /** Snapshots in state are immutable inputs to the host's rendering. */
   readonly state: CollaborationState;
   subscribe(listener: (state: CollaborationState) => void): () => void;
+  /** Subscribe to annotation broadcasts (comments/suggestions). These events
+   * never advance the confirmed content revision. */
+  subscribeAnnotations(listener: (event: AnnotationEvent) => void): () => void;
   submit(command: Command): string;
   undo?(): boolean;
   redo?(): boolean;
@@ -110,9 +116,11 @@ type Incoming =
   | ({ type: "snapshot" } & CollaborationRevision)
   | ({ type: "ack"; key: string; textEdit?: AcceptedTextEdit } & CollaborationRevision)
   | ({ type: "error"; key?: string; head?: CollaborationRevision } & CollaborationProblem)
-  | { type: "presence"; peers: CollaborationPeer[] };
+  | { type: "presence"; peers: CollaborationPeer[] }
+  | AnnotationEvent;
 
 const protocol = "grove.sync.v1";
+const knownMessageTypes = new Set(["snapshot", "ack", "error", "presence", "annotation"]);
 const socketOpen = 1;
 const historyLimit = 128;
 const retryable = new Set(["internal", "unavailable", "busy", "rate_limited"]);
@@ -178,7 +186,7 @@ function readAcceptedTextEdit(value: unknown): AcceptedTextEdit | undefined {
   return { target, before: before as unknown as GNode };
 }
 
-function parseMessage(data: unknown): Incoming | undefined {
+function parseMessage(data: unknown): Incoming | "ignore" | undefined {
   if (typeof data !== "string") return undefined;
   let value: unknown;
   try {
@@ -206,7 +214,21 @@ function parseMessage(data: unknown): Incoming | undefined {
     }
     case "presence":
       if (Array.isArray(value.peers) && value.peers.every(isPeer)) return { type: "presence", peers: value.peers };
+      return undefined;
+    case "annotation": {
+      // Annotation broadcasts carry no revision or snapshot. kind/action stay
+      // open strings so newer additive actions remain forward-compatible.
+      if (typeof value.kind !== "string" || typeof value.action !== "string") return undefined;
+      const event: AnnotationEvent = { type: "annotation", kind: value.kind, action: value.action };
+      if (isRecord(value.thread)) event.thread = value.thread as unknown as CommentThread;
+      if (isRecord(value.message)) event.message = value.message as unknown as CommentMessage;
+      if (isRecord(value.suggestion)) event.suggestion = value.suggestion as unknown as Suggestion;
+      return event;
+    }
   }
+  // Unknown message types are ignored for forward compatibility; only malformed
+  // known messages (or unparseable frames) are flagged invalid (GROVE-153).
+  if (typeof value.type === "string" && !knownMessageTypes.has(value.type)) return "ignore";
   return undefined;
 }
 
@@ -297,6 +319,7 @@ class Session implements CollaborationSession {
   readonly #schedule: NonNullable<CollaborationOptions["schedule"]>;
   readonly #createKey: () => string;
   readonly #listeners = new Set<(state: CollaborationState) => void>();
+  readonly #annotationListeners = new Set<(event: AnnotationEvent) => void>();
   readonly #queue: Pending[] = [];
   readonly #undo: HistoryEntry[] = [];
   readonly #redo: HistoryEntry[] = [];
@@ -344,6 +367,11 @@ class Session implements CollaborationSession {
     this.#listeners.add(listener);
     listener(this.state);
     return () => this.#listeners.delete(listener);
+  }
+
+  subscribeAnnotations(listener: (event: AnnotationEvent) => void): () => void {
+    this.#annotationListeners.add(listener);
+    return () => this.#annotationListeners.delete(listener);
   }
 
   submit(command: Command): string {
@@ -418,6 +446,7 @@ class Session implements CollaborationSession {
     this.#connection = "closed";
     this.#notify();
     this.#listeners.clear();
+    this.#annotationListeners.clear();
   }
 
   #notify(): void {
@@ -562,8 +591,9 @@ class Session implements CollaborationSession {
     this.#socket = socket;
     socket.addEventListener("message", (event) => {
       if (socket !== this.#socket) return;
-      const message = parseMessage((event as MessageEvent<unknown>).data);
-      if (message) this.#receive(message);
+      const parsed = parseMessage((event as MessageEvent<unknown>).data);
+      if (parsed === "ignore") return;
+      if (parsed) this.#receive(parsed);
       else {
         this.#problem = { code: "invalid_message", message: "The collaboration server sent an invalid message" };
         this.#notify();
@@ -662,6 +692,13 @@ class Session implements CollaborationSession {
       case "presence":
         this.#peers = message.peers;
         break;
+      case "annotation":
+        // Annotation broadcasts never advance the confirmed content revision and
+        // never touch the submission queue; deliver them to annotation subscribers
+        // only (GROVE-153).
+        for (const listener of [...this.#annotationListeners]) listener(message);
+        this.#options.onAnnotation?.(message);
+        return;
       case "error": {
         const problem = { code: message.code, message: message.message };
         if (message.head) this.#acceptHead(message.head);

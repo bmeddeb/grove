@@ -75,6 +75,7 @@ test("GROVE-146 history compares saved revisions and follows confirmed peers wit
       listener(state);
       return () => listeners.delete(listener);
     },
+    subscribeAnnotations() { return () => {}; },
     submit: unexpected, retry: unexpected, discard: unexpected,
     setSelection() {}, reconnect() {}, destroy() {},
   };

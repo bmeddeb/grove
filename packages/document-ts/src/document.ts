@@ -4,6 +4,7 @@
 // snapshots and SHA-256 hashes.
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { normalizeString } from "./unicode.js";
 
 export const SCHEMA_NAME = "grove.document";
 export const SCHEMA_VERSION = 1;
@@ -95,7 +96,10 @@ const isIdentifiedNode = (n: GNode) => isBlock(n) || n.type === "table" || n.typ
 const validAssetID = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-export const normalizeString = (s: string) => s.normalize("NFC");
+// Grove text normalization is stream-safe NFC, byte-identical to the Go core's
+// norm.NFC.String (it inserts combining grapheme joiners after every 30
+// consecutive non-starters, which JS String.normalize("NFC") does not).
+export { normalizeString };
 
 // Existing v1 snapshots retain their links. Go's original strings.ToLower
 // also matched the dotted capital I in the stored mailto scheme.

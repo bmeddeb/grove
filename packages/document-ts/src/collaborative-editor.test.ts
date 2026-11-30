@@ -37,6 +37,7 @@ function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc"), hist
       listener(state);
       return () => listeners.delete(listener);
     },
+    subscribeAnnotations() { return () => {}; },
     submit(cmd) {
       commands.push(cmd);
       update({ optimistic: apply(state.optimistic!, cmd) });
