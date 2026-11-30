@@ -5,8 +5,8 @@ import { TextSelection } from "prosemirror-state";
 import { mountCollaborativeEditor } from "./collaborative-editor.js";
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import { groveSchema } from "./schema.js";
-import { apply, defaultPageSetup, IMAGE_SCHEMA_VERSION, PAGE_SETUP_SCHEMA_VERSION, type Command, type Envelope, type Target } from "./document.js";
-import type { ImageAssetResolver } from "./editor.js";
+import { apply, canonicalJSON, defaultPageSetup, IMAGE_SCHEMA_VERSION, PAGE_SETUP_SCHEMA_VERSION, type Command, type Envelope, type Target } from "./document.js";
+import type { GroveEditor, ImageAssetResolver } from "./editor.js";
 
 function snapshot(text: string): Envelope {
   return {
@@ -17,8 +17,7 @@ function snapshot(text: string): Envelope {
   };
 }
 
-function stub(resolveImage?: ImageAssetResolver) {
-  const env = snapshot("a🌱bc");
+function stub(resolveImage?: ImageAssetResolver, env = snapshot("a🌱bc")) {
   let state: CollaborationState = {
     connection: "connected", confirmed: { revision: 1, snapshot: env },
     optimistic: env, pending: [], peers: [], draft: null,
@@ -53,6 +52,15 @@ function stub(resolveImage?: ImageAssetResolver) {
   return { session, mounted, editor: mounted.editor!, commands, selections, update, element };
 }
 
+function firePaste(editor: GroveEditor, text: string, html = ""): void {
+  const event = new window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: { getData: (type: string) => type === "text/plain" ? text : type === "text/html" ? html : "" },
+  });
+  editor.view!.dom.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, true);
+}
+
 test("submits native edits at exact Unicode code-point offsets and publishes presence", (t) => {
   const { mounted, editor, commands, selections, update, element } = stub();
   t.after(() => { mounted.destroy(); element.remove(); });
@@ -66,6 +74,80 @@ test("submits native edits at exact Unicode code-point offsets and publishes pre
   update({ optimistic: snapshot("a🌱!bc?") });
   assert.equal(editor.state.doc.textContent, "a🌱!bc?");
   assert.equal(commands.length, 1);
+});
+
+test("GROVE-148: native plain-text paste submits an inline insertion at a Unicode offset", (t) => {
+  const { mounted, editor, commands, element } = stub();
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 4)));
+
+  firePaste(editor, "MID");
+
+  assert.deepEqual(commands, [{ type: "document.insertText", target: { nodeId: "p", from: 2, to: 2 }, text: "MID" }]);
+  assert.equal(canonicalJSON(editor.getEnvelope()), canonicalJSON(snapshot("a🌱MIDbc")));
+  assert.equal(editor.state.selection.from, 7);
+  assert.equal(mounted.unsupportedDraft, null);
+});
+
+test("GROVE-148: native paste replaces the selected range with Grove's inherited marks", (t) => {
+  const marked = snapshot("a🌱bc");
+  marked.content.content![0].content = [
+    { type: "text", text: "a🌱", marks: [{ type: "bold" }] },
+    { type: "text", text: "b", marks: [{ type: "italic" }] },
+    { type: "text", text: "c" },
+  ];
+  const { mounted, editor, commands, element } = stub(undefined, marked);
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 4, 5)));
+
+  firePaste(editor, "MID");
+
+  assert.deepEqual(commands, [{ type: "document.replaceText", target: { nodeId: "p", from: 2, to: 3 }, text: "MID" }]);
+  assert.equal(canonicalJSON(editor.getEnvelope().content.content![0].content), canonicalJSON([
+    { type: "text", text: "a🌱MID", marks: [{ type: "bold" }] }, { type: "text", text: "c" },
+  ]));
+  assert.equal(element.querySelector("strong")?.textContent, "a🌱MID");
+  assert.equal(element.querySelector("em"), null);
+  assert.equal(mounted.unsupportedDraft, null);
+});
+
+test("GROVE-148: composing at a paste boundary keeps the caret on the canonical text", (t) => {
+  const { mounted, editor, commands, element } = stub(undefined, snapshot("ex"));
+  t.after(() => { mounted.destroy(); element.remove(); });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2)));
+
+  firePaste(editor, "\u0301");
+  assert.equal(editor.state.doc.textContent, "éx");
+  assert.equal(editor.state.selection.from, 2);
+  editor.view!.dispatch(editor.state.tr.insertText("!"));
+  assert.deepEqual(commands.map((command) => command.target), [
+    { nodeId: "p", from: 1, to: 1 }, { nodeId: "p", from: 1, to: 1 },
+  ]);
+  assert.equal(editor.state.doc.textContent, "é!x");
+  assert.equal(mounted.unsupportedDraft, null);
+});
+
+test("GROVE-148: structural native paste keeps a draft alongside the confirmed peer edit", (t) => {
+  const { mounted, editor, commands, element, session, update } = stub();
+  t.after(() => { mounted.destroy(); element.remove(); });
+  const peer = snapshot("a🌱bc peer");
+  update({ confirmed: { revision: 2, snapshot: peer }, optimistic: peer });
+  editor.view!.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 4)));
+
+  firePaste(editor, "first\nsecond");
+
+  assert.deepEqual(commands, []);
+  assert.equal(editor.state.doc.textContent, "a🌱bc peer");
+  assert.equal(session.state.confirmed?.revision, 2);
+  assert.deepEqual(mounted.unsupportedDraft?.content.content?.map((node) => node.content?.[0].text),
+    ["a🌱", "first", "second", "bc peer"]);
+
+  firePaste(editor, "rich", "<p><strong>rich</strong></p>");
+
+  assert.deepEqual(commands, []);
+  assert.equal(editor.state.doc.textContent, "a🌱bc peer");
+  assert.ok(mounted.unsupportedDraft?.content.content?.some((node) =>
+    node.content?.[0].text === "rich" && node.content[0].marks?.[0].type === "bold"));
 });
 
 test("submits a native split with a distinct stable block ID", (t) => {

@@ -3,7 +3,7 @@
 // surface, keymap, and undo/redo. Mounts into a DOM element when provided, or runs
 // headlessly (EditorState only) for tests and automation.
 import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from "prosemirror-state";
-import { Slice } from "prosemirror-model";
+import { Slice, type Node as PMNode } from "prosemirror-model";
 import { EditorView } from "prosemirror-view";
 import { history, undo, redo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
@@ -11,7 +11,7 @@ import { baseKeymap } from "prosemirror-commands";
 import { groveSchema } from "./schema.js";
 import { toPM, fromPM, pmSchemaVersion } from "./convert.js";
 import { sanitizeHTML, plainTextNodes } from "./paste.js";
-import { apply, canonicalJSON, contentHash, GroveError, IMAGE_SCHEMA_VERSION, normalize, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, type Command, type Envelope, type PageSetup } from "./document.js";
+import { apply, canonicalJSON, contentHash, GroveError, IMAGE_SCHEMA_VERSION, normalize, normalizeString, SCHEMA_NAME, SCHEMA_VERSION, TABLE_SCHEMA_VERSION, validate, type Command, type Envelope, type PageSetup } from "./document.js";
 import { imageNodeView, type ImageAssetResolver } from "./image.js";
 import { PagePreview } from "./page-preview.js";
 
@@ -46,6 +46,25 @@ function ensureUniqueBlockIds(tr: Transaction): void {
     else seen.add(id);
   });
   for (const fix of fixes) tr.setNodeMarkup(fix.pos, undefined, fix.attrs);
+}
+
+function normalizePastedBlock(tr: Transaction): void {
+  const { $from } = tr.selection;
+  const runs: PMNode[] = [];
+  let changed = false;
+  let caret = 0;
+  $from.parent.forEach((node, offset) => {
+    const original = node.text!;
+    const text = normalizeString(original);
+    if (text !== original) changed = true;
+    runs.push(text === original ? node : groveSchema.text(text, node.marks));
+    if (offset < $from.parentOffset) caret += normalizeString(original.slice(0, $from.parentOffset - offset)).length;
+  });
+  if (changed) {
+    const start = $from.start();
+    tr.replaceWith(start, $from.end(), runs);
+    tr.setSelection(TextSelection.create(tr.doc, start + caret));
+  }
 }
 
 export class GroveEditor {
@@ -99,7 +118,7 @@ export class GroveEditor {
     }
   }
 
-  private dispatchNative(tr: Transaction): void {
+  private dispatchNative(tr: Transaction, inlinePaste = false): void {
     // With a submitTransaction hook the host owns intent conversion (and split
     // IDs); otherwise fix duplicated block IDs from native commands here.
     if (!this.submitTransaction) ensureUniqueBlockIds(tr);
@@ -112,6 +131,9 @@ export class GroveEditor {
       this.view?.updateState(this.state);
       return;
     }
+    // A combining character can compose with existing text after the core
+    // accepts the paste. Keep the rendered cursor aligned with core offsets.
+    if (inlinePaste && result) normalizePastedBlock(tr);
     this.dispatch(tr, result);
   }
 
@@ -297,6 +319,17 @@ export class GroveEditor {
 
   // paste sanitizes clipboard HTML/plain text into Grove nodes and inserts them.
   paste(html: string | null, text: string | null): void {
+    const selection = this.state.selection;
+    if (this.submitTransaction && !html && text && !/[\r\n]/.test(text)
+      && selection instanceof TextSelection && selection.$from.sameParent(selection.$to) && selection.$from.parent.isTextblock) {
+      const { parent, parentOffset } = selection.$from;
+      // Grove inherits from the preceding character or from the first character
+      // at offset zero. ProseMirror can choose different marks for a replacement.
+      const marks = parent.childAfter(Math.max(0, parentOffset - 1)).node?.marks;
+      const inline = groveSchema.text(normalizeString(text), marks);
+      this.dispatchNative(this.state.tr.replaceSelectionWith(inline, false).scrollIntoView(), true);
+      return;
+    }
     const nodes = html ? sanitizeHTML(html) : plainTextNodes(text ?? "");
     if (nodes.length) this.insertNodes(nodes);
   }
