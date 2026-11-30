@@ -408,5 +408,125 @@
    },
    "orphaned": false
   }
+ },
+ {
+  "name": "U+1FDD then 29 marks fences before the final mark",
+  "baseText": "Z",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 0,
+     "to": 0
+    },
+    "text": "῝̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 0,
+   "to": 1
+  },
+  "expect": {
+   "hash": "c31bcfe96788f0a2fc36b7da88d856d800a73b32040932383acaeb14bfc8fae8",
+   "runeLen": 32,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 31,
+    "to": 32
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "31 U+FF9E fence before the final halfwidth mark",
+  "baseText": "Z",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 0,
+     "to": 0
+    },
+    "text": "ﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞ"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 0,
+   "to": 1
+  },
+  "expect": {
+   "hash": "01c2014e1bd53907abb0729c8e6ce52977c8a6ee9f5d76982ff422cba3e3b62c",
+   "runeLen": 33,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 32,
+    "to": 33
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "31 U+3133 fence before the final compatibility Jamo",
+  "baseText": "Z",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 0,
+     "to": 0
+    },
+    "text": "ㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳㄳ"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 0,
+   "to": 1
+  },
+  "expect": {
+   "hash": "3db467477f796c0df79b54e5214837baa456d60fdc483f569006fab13bdced88",
+   "runeLen": 33,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 32,
+    "to": 33
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "30 U+FF9E stay unfenced",
+  "baseText": "Z",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 0,
+     "to": 0
+    },
+    "text": "ﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞﾞ"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 0,
+   "to": 1
+  },
+  "expect": {
+   "hash": "7443c4b2f00e775dec2433c3bb2950721f4f6aabfd07f499930c649e273781e0",
+   "runeLen": 31,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 30,
+    "to": 31
+   },
+   "orphaned": false
+  }
  }
 ]

@@ -317,3 +317,39 @@ test("a conflict keeps its head revision even when the attached entity is malfor
     },
   );
 });
+
+// GROVE-200 (reopen): an acceptance snapshot must be a fully valid envelope, not
+// just schema+doc. A missing/unsupported schemaVersion or malformed content is
+// rejected before the write looks complete; a valid Go acceptance still resolves.
+const acceptBody = (snapshot: unknown) => ({
+  suggestion: suggestion({ status: "accepted" }), revision: 7, hash: "h", snapshot,
+});
+const okJson = (value: unknown) => rawFetch(200, JSON.stringify(value), "application/json");
+
+test("an acceptance snapshot missing schemaVersion rejects as invalid_response", async () => {
+  const snapshot = { schema: "grove.document", content: { type: "doc", content: [] } };
+  await assert.rejects(() => client(okJson(acceptBody(snapshot))).acceptSuggestion("s1", 1),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+});
+
+test("an acceptance snapshot with an unsupported schemaVersion rejects", async () => {
+  const snapshot = { schema: "grove.document", schemaVersion: 999, content: { type: "doc", content: [] } };
+  await assert.rejects(() => client(okJson(acceptBody(snapshot))).acceptSuggestion("s1", 1),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+});
+
+test("an acceptance snapshot with malformed content rejects", async () => {
+  const notDoc = { schema: "grove.document", schemaVersion: 1, content: { type: "paragraph" } };
+  const badBlock = { schema: "grove.document", schemaVersion: 1, content: { type: "doc", content: [{ type: "paragraph", content: [] }] } };
+  await assert.rejects(() => client(okJson(acceptBody(notDoc))).acceptSuggestion("s1", 1),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+  await assert.rejects(() => client(okJson(acceptBody(badBlock))).acceptSuggestion("s1", 1),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+});
+
+test("a valid Go acceptance snapshot resolves and loads in the document API", async () => {
+  const snapshot: Envelope = { schema: "grove.document", schemaVersion: 1, content: { type: "doc", content: [{ type: "paragraph", attrs: { id: "p1" }, content: [{ type: "text", text: "ok" }] }] } };
+  const result = await client(okJson(acceptBody(snapshot))).acceptSuggestion("s1", 1);
+  assert.equal(result.revision, 7);
+  assert.deepEqual(result.snapshot, snapshot);
+});

@@ -72,3 +72,43 @@ test("a decomposable non-starter fences as one source rune (GROVE-197)", () => {
     "q" + mark.repeat(29) + cgj + "\u0F71\u0F72",
   );
 });
+
+// GROVE-197 (reopen): compatibility-expansion joiners that NFC leaves unchanged
+// must still fence, and segmentation must follow nLeadingNonStarters==0 rather
+// than BoundaryBefore. These are the reduced cases from the differential audit.
+test("halfwidth U+FF9E is a non-starter and fences after 30 (GROVE-197)", () => {
+  const cgj = String.fromCodePoint(CGJ);
+  const hw = "\uFF9E";
+  assert.equal(ccc(0xFF9E), 0);
+  assert.equal(isStarter(0xFF9E), false);
+  assert.equal(normalizeString(hw.repeat(31)), hw.repeat(30) + cgj + hw);
+  assert.equal(normalizeString(hw.repeat(30)), hw.repeat(30));
+});
+
+test("compatibility Jamo U+3133 fences after 30 (GROVE-197)", () => {
+  const cgj = String.fromCodePoint(CGJ);
+  const j = "\u3133";
+  assert.equal(isStarter(0x3133), false);
+  assert.equal(normalizeString(j.repeat(31)), j.repeat(30) + cgj + j);
+  assert.equal(normalizeString(j.repeat(30)), j.repeat(30));
+});
+
+test("U+1FDD is a starter with trailing non-starters and fences a following mark run", () => {
+  assert.equal(isStarter(0x1FDD), true);
+  const out = normalizeString("\u1FDD" + "\u0315".repeat(29));
+  const runes = Array.from(out, (ch) => ch.codePointAt(0)!);
+  assert.equal(runes.filter((r) => r === CGJ).length, 1);
+  assert.equal(runes.length, 31);
+});
+
+test("nfcSpan shifts a trailing anchor past the inserted joiner fence (GROVE-197)", () => {
+  const span = (text: string) => {
+    const raw = Array.from(text, (ch) => ch.codePointAt(0)!);
+    const { accepted, spans } = nfcSpan(raw);
+    return { len: accepted.length, last: spans[raw.length - 1] };
+  };
+  assert.deepEqual(span("\u1FDD" + "\u0315".repeat(29) + "Z"), { len: 32, last: [31, 32] });
+  assert.deepEqual(span("\uFF9E".repeat(31) + "Z"), { len: 33, last: [32, 33] });
+  assert.deepEqual(span("\u3133".repeat(31) + "Z"), { len: 33, last: [32, 33] });
+  assert.deepEqual(span("\uFF9E".repeat(30) + "Z"), { len: 31, last: [30, 31] });
+});

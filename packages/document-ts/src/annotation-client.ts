@@ -5,7 +5,7 @@
 // baseVersion and fail with "conflict" carrying the current entity so the client
 // can refetch and retry. Annotations are separate durable entities — they never
 // advance the content revision or change the content hash.
-import { GroveError, SCHEMA_NAME, type Command, type Envelope } from "./document.js";
+import { GroveError, validate, type Command, type Envelope } from "./document.js";
 import type { Anchor } from "./annotation-core.js";
 
 // CommentMessage mirrors annotation.Message. Deletion is a tombstone: the body
@@ -178,9 +178,16 @@ function readSuggestion(value: unknown): Suggestion | undefined {
 
 function readAcceptResult(value: unknown): AcceptSuggestionResult | undefined {
   if (!isRecord(value) || !readSuggestion(value.suggestion) || !isVersion(value.revision)
-    || !isString(value.hash) || !isRecord(value.snapshot)
-    || value.snapshot.schema !== SCHEMA_NAME || !isRecord(value.snapshot.content)
-    || value.snapshot.content.type !== "doc") return undefined;
+    || !isString(value.hash) || !isRecord(value.snapshot)) return undefined;
+  // Reuse the document envelope validator so a returned snapshot is guaranteed
+  // to load in the document API: schemaVersion, doc root, and every block rule
+  // are checked exactly as apply/validate would (GROVE-200). A shallow schema
+  // check let a snapshot missing schemaVersion resolve, then throw invalid_schema.
+  try {
+    validate(value.snapshot as unknown as Envelope);
+  } catch {
+    return undefined;
+  }
   return value as unknown as AcceptSuggestionResult;
 }
 

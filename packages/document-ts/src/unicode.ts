@@ -4,7 +4,7 @@
 // stream-safe, so Grove text normalization and anchor offset mapping use this
 // implementation to stay byte-identical with the authoritative Go snapshots.
 // Property tables are generated from the exact x/text version (unicode-data.ts).
-import { cccData, nonStarterData, decompData, compData } from "./unicode-data.js";
+import { cccData, nonStarterData, decompData, compData, streamData } from "./unicode-data.js";
 
 const cccMap = new Map<number, number>();
 for (let i = 0; i < cccData.length; i += 2) cccMap.set(cccData[i], cccData[i + 1]);
@@ -13,16 +13,27 @@ const decomp = new Map<number, number[]>();
 for (const row of decompData) decomp.set(row[0], row.slice(1));
 const comp = new Map<number, number>();
 for (const [a, b, r] of compData) comp.set(a * 0x110000 + b, r);
+// streamData carries [rune, nLeadingNonStarters, nTrailingNonStarters] from the
+// compatibility expansion (GROVE-197). x/text counts joiners from NFKD, so runes
+// NFC leaves unchanged (U+FF9E, U+3133) and starters whose compat expansion ends
+// in marks (U+1FDD, U+00A8) still fence after 30 consecutive non-starters.
+const streamMap = new Map<number, [number, number]>();
+for (const [r, lead, trail] of streamData) streamMap.set(r, [lead, trail]);
 
 export const CGJ = 0x034f;
 const maxNonStarters = 30;
 
 export const ccc = (r: number): number => cccMap.get(r) ?? 0;
 
-// isStarter matches norm.Properties.BoundaryBefore: ccc == 0 and not combining
-// backward. Hangul Jamo V/T have ccc 0 yet combine backward, so they are
-// non-starters for segmentation and joiner counting (GROVE-180).
-export const isStarter = (r: number): boolean => ccc(r) === 0 && !nonStarter.has(r);
+const streamLead = (r: number): number => streamMap.get(r)?.[0] ?? 0;
+const streamTrail = (r: number): number => streamMap.get(r)?.[1] ?? 0;
+
+// isStarter matches the segmentation predicate norm.decomposeSegment uses:
+// streamSafe.next returns ssStarter exactly when nLeadingNonStarters == 0. This
+// is NOT BoundaryBefore — a compatibility non-starter such as U+FF9E has
+// BoundaryBefore=true yet lead=1, so it does not start a new segment (GROVE-197).
+// Hangul Jamo V/T likewise have lead=1 and stay inside the current segment.
+export const isStarter = (r: number): boolean => streamLead(r) === 0;
 
 const isHangulSyllable = (r: number) => r >= 0xac00 && r <= 0xd7a3;
 const isJamoL = (r: number) => r >= 0x1100 && r <= 0x1112;
@@ -69,24 +80,21 @@ function decomposeAtoms(rs: readonly number[], srcBase = 0): Atom[] {
   return out;
 }
 
-// insertCGJFences mirrors norm.streamSafe at SOURCE-rune granularity: the
-// counter adds a source rune's whole leading non-starter run (nLeadingNonStarters)
-// and, when that would exceed 30, fences BEFORE the rune's entire decomposition —
-// exactly as decomposeSegment inserts CGJ before consuming the overflowing source
-// rune (GROVE-197). A starter resets the count to its decomposition's trailing
-// non-starters (nTrailingNonStarters), e.g. a Hangul syllable contributes V/T.
-// Counting decomposed atoms individually would split a decomposable mark such as
-// U+0344 across the fence and diverge from the authoritative Go text and hash.
+// insertCGJFences mirrors norm.streamSafe at SOURCE-rune granularity using the
+// authoritative compatibility-expansion counts (GROVE-197): the counter adds a
+// source rune's nLeadingNonStarters and, when that would exceed 30, fences BEFORE
+// the rune's entire canonical decomposition — exactly as decomposeSegment inserts
+// CGJ before consuming the overflowing source rune. A lead==0 rune resets the
+// count to its nTrailingNonStarters (e.g. U+1FDD contributes 2, a Hangul syllable
+// contributes its V/T). The emitted atoms stay canonical (nfdRune); only the
+// fence counting uses the compatibility table, so output matches the Go text and
+// hash while joiners land in the same places.
 function insertCGJFences(rs: readonly number[], srcBase = 0): Atom[] {
   const out: Atom[] = [];
   let ss = 0;
   for (let i = 0; i < rs.length; i++) {
-    const dec = nfdRune(rs[i]);
-    let lead = 0;
-    while (lead < dec.length && !isStarter(dec[lead])) lead++;
-    if (lead < dec.length) lead = 0; // decomposition starts with a starter
-    let trail = 0;
-    for (let j = dec.length - 1; j >= 0 && !isStarter(dec[j]); j--) trail++;
+    const lead = streamLead(rs[i]);
+    const trail = streamTrail(rs[i]);
     ss += lead;
     if (ss > maxNonStarters) {
       out.push({ r: CGJ, src: -1, ccc: 0 });
@@ -94,7 +102,7 @@ function insertCGJFences(rs: readonly number[], srcBase = 0): Atom[] {
     } else if (lead === 0) {
       ss = trail;
     }
-    for (const a of dec) out.push({ r: a, src: srcBase + i, ccc: ccc(a) });
+    for (const a of nfdRune(rs[i])) out.push({ r: a, src: srcBase + i, ccc: ccc(a) });
   }
   return out;
 }
@@ -205,12 +213,14 @@ function normalizeSegment(rs: readonly number[]): number[] {
 }
 
 // needsWork reports whether any code point can change under stream-safe NFC:
-// combining marks, ccc-0 non-starters (Jamo V/T), and canonical decomposables.
+// combining marks, ccc-0 non-starters (Jamo V/T), canonical decomposables, and
+// compatibility-expansion joiners that NFC leaves unchanged but still fence
+// (U+FF9E, U+3133) — the last class is invisible to the canonical tables.
 function needsWork(s: string): boolean {
   for (const ch of s) {
     const r = ch.codePointAt(0)!;
     if (r < 0x300) continue;
-    if (cccMap.has(r) || nonStarter.has(r) || decomp.has(r)) return true;
+    if (cccMap.has(r) || nonStarter.has(r) || decomp.has(r) || streamMap.has(r)) return true;
   }
   return false;
 }
