@@ -934,6 +934,12 @@ export class GroveGrid {
     // Capture the sheet the menu was opened against; an action must not submit if
     // that context went stale before it was chosen (GROVE-125).
     const menuSheetId = this.sheetId;
+    const editor = this.table?.querySelector<HTMLInputElement>("input.grove-grid-editor");
+    const selection = editor && {
+      start: editor.selectionStart ?? 0,
+      end: editor.selectionEnd ?? 0,
+      direction: editor.selectionDirection ?? "none",
+    };
     const menu = doc.createElement("div");
     menu.className = "grove-grid-menu";
     menu.setAttribute("role", "menu");
@@ -970,8 +976,12 @@ export class GroveGrid {
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
-        this.hideContextMenu();
+        // The draft may have been canceled or replaced while the menu was open.
+        const liveEditor = editor?.isConnected && this.table?.contains(editor) ? editor : undefined;
+        this.hideContextMenu(liveEditor);
+        if (liveEditor && selection) liveEditor.setSelectionRange(selection.start, selection.end, selection.direction);
       }
     };
     doc.addEventListener("mousedown", onDown, true);
@@ -1018,13 +1028,13 @@ export class GroveGrid {
     });
   }
 
-  private hideContextMenu(): void {
+  private hideContextMenu(focusTarget = this.hasFormulaBarDraft() ? this.formulaBar : this.root): void {
     const had = !!this.menu;
     this.menu?.remove();
     this.menu = undefined;
     this.menuCleanup?.();
     this.menuCleanup = undefined;
-    if (had) (this.hasFormulaBarDraft() ? this.formulaBar : this.root)?.focus();
+    if (had) focusTarget?.focus();
   }
 
   private showActionError(message: string): void {

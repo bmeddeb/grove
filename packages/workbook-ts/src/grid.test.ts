@@ -875,6 +875,60 @@ test("GROVE-142: secondary menus leave the formula-bar draft on its opening cell
   assert.equal(grid.cellAt(0, 1)?.value, "neighbor");
 });
 
+test("GROVE-144: Escape restores the inline editor and its selection", (t) => {
+  const { grid, cmds, el } = domGrid([
+    { row: 0, col: 0, value: "original" },
+    { row: 0, col: 1, value: "neighbor" },
+  ]);
+  t.after(() => { grid.destroy(); el.remove(); });
+  grid.beginEdit();
+  const input = el.querySelector<HTMLInputElement>(".grove-grid-editor")!;
+  input.value = "before selected after";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.setSelectionRange(7, 15, "backward");
+
+  const neighbor = el.querySelector('td[data-row="0"][data-col="1"]')!;
+  const secondaryClick = { button: 2, bubbles: true, cancelable: true };
+  neighbor.dispatchEvent(new MouseEvent("mousedown", secondaryClick));
+  neighbor.dispatchEvent(new MouseEvent("contextmenu", secondaryClick));
+  assert.equal(document.activeElement, el.querySelector('[role="menuitem"]'));
+  document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+
+  assert.equal(el.querySelector('[role="menu"]'), null);
+  assert.equal(document.activeElement, input);
+  assert.equal(input.value, "before selected after");
+  assert.deepEqual(grid.active, { row: 0, col: 0 });
+  assert.deepEqual([input.selectionStart, input.selectionEnd, input.selectionDirection], [7, 15, "backward"]);
+  assert.deepEqual(cmds, []);
+
+  // jsdom doesn't insert text for key events. Model the native selection replacement.
+  input.setRangeText("X", input.selectionStart!, input.selectionEnd!, "end");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.deepEqual(cmds, [{ type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: "before X after" }]);
+  assert.equal(grid.cellAt(0, 1)?.value, "neighbor");
+});
+
+test("GROVE-144: Escape returns keyboard control to the grid after the editor is removed", (t) => {
+  const { grid, cmds, el } = domGrid();
+  t.after(() => { grid.destroy(); el.remove(); });
+  grid.beginEdit("unsaved");
+  const input = el.querySelector<HTMLInputElement>(".grove-grid-editor")!;
+  const neighbor = el.querySelector('td[data-row="0"][data-col="1"]')!;
+  neighbor.dispatchEvent(new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }));
+  grid.setActive(0, 1);
+  assert.equal(input.isConnected, false);
+
+  const menuItem = el.querySelector('[role="menuitem"]');
+  assert.ok(menuItem);
+  menuItem.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal(el.querySelector('[role="menu"]'), null);
+  assert.equal(document.activeElement, el.querySelector(".grove-grid"));
+  document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  assert.deepEqual(grid.active, { row: 0, col: 2 });
+  assert.deepEqual(cmds, []);
+});
+
 // GROVE-128: a structural edit shifts an open draft with its content and explicitly
 // conflicts a draft whose band is deleted.
 test("GROVE-128: a structural edit shifts an open draft and conflicts a deleted one", () => {
