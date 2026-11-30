@@ -34,6 +34,8 @@ printf 'Item,Count\nNotebook,2\n' |
 
 ## SDK documentation
 
+Start with the [SDK integration guide](docs/SDK_GUIDE.md) for preview artifact installation, host identity, editor sessions, and agent examples.
+
 | SDK | Start here | Public API |
 | --- | --- | --- |
 | `@grove/document-ts` | [Document editor and React embedding](docs/architecture/DOCUMENT_FEATURES.md) · [Connect a collaborative editor](docs/architecture/COLLABORATION.md#connect-an-editor) | [Document SDK exports](packages/document-ts/src/index.ts) |
