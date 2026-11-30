@@ -412,6 +412,41 @@
       "anchor": { "nodeId": "p1", "from": 0, "to": 1 },
       "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 3, "to": 3 }, "text": "x" } ],
       "expect": { "anchor": { "nodeId": "p1", "from": 0, "to": 2 }, "orphaned": false }
+    },
+    {
+      "name": "anchor atoms match in canonical order on both sides of NFC",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u00e1\u0315Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 0, "to": 1 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "\u0316" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 0, "to": 1 }, "orphaned": false }
+    },
+    {
+      "name": "reordered mark keeps identity with canonical order on both sides",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u00e1\u0315Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 2 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "\u0316" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "anchor follows its mark past a normalization-generated grapheme joiner",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "q\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 30, "to": 31 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 1, "to": 1 }, "text": "\u0315" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 32, "to": 33 }, "orphaned": false }
+    },
+    {
+      "name": "anchor before a generated grapheme joiner keeps its character",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "q\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 29, "to": 30 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 1, "to": 1 }, "text": "\u0315" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 30, "to": 31 }, "orphaned": false }
+    },
+    {
+      "name": "input grapheme joiner keeps source ownership",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "q\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u034f\u0315Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 32, "to": 33 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 34, "to": 34 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 32, "to": 33 }, "orphaned": false }
     }
   ],
   "suggestionCases": [

@@ -681,32 +681,50 @@ func nfcSpan(raw []rune) ([]rune, [][2]int) {
 			return
 		}
 		acc := normRunes(seg)
-		// Track provenance through canonical decomposition: expand each input
-		// rune to NFD atoms tagged with its source index, canonically order the
-		// atoms, and zip them with the accepted text's NFD atoms. The two atom
-		// sequences are identical (NFD(NFC(seg)) == NFD(seg), both in canonical
-		// order), so each input rune's span is the accepted range its atoms land
-		// in. A precomposed rune's decomposed components and a standalone mark of
-		// the same value thus keep distinct identities (GROVE-168), reordering is
-		// handled by the canonical order (GROVE-165), and a precomposed rune whose
-		// components spread across several accepted runes spans them all.
+		// Track provenance through canonical decomposition: expand each side to
+		// NFD atoms tagged with its source index and put BOTH sides into canonical
+		// order (GROVE-169). A precomposed accepted rune can contribute an atom that
+		// belongs after a following mark, so ordering only the input would misalign
+		// the positional zip. Canonically equivalent atoms then match in value and
+		// order; each input rune's span is the accepted range its atoms land in. A
+		// precomposed rune's components and a standalone mark of the same value keep
+		// distinct identities (GROVE-168), and a precomposed rune whose components
+		// spread across several accepted runes spans them all.
 		rawAtoms := decomposeAtoms(seg)
 		orderAtoms(rawAtoms)
 		accAtoms := decomposeAtoms(acc)
+		orderAtoms(accAtoms)
 		minAcc := make([]int, len(seg))
 		maxAcc := make([]int, len(seg))
 		for i := range minAcc {
 			minAcc[i], maxAcc[i] = len(acc), -1
 		}
-		if len(rawAtoms) == len(accAtoms) {
-			for t, a := range rawAtoms {
-				aj := accAtoms[t].src
-				if aj < minAcc[a.src] {
-					minAcc[a.src] = aj
+		// Align the two canonically ordered atom sequences by value, verifying each
+		// match before assigning provenance. Stream-safe NFC inserts combining
+		// grapheme joiners (U+034F) after every 30 non-starters; those generated
+		// joiners have no source counterpart, so skip them on the accepted side
+		// rather than collapsing the segment. A joiner already present in the input
+		// matches by value and keeps its ownership (GROVE-170).
+		ri, ai := 0, 0
+		for ri < len(rawAtoms) && ai < len(accAtoms) {
+			switch {
+			case rawAtoms[ri].r == accAtoms[ai].r:
+				aj := accAtoms[ai].src
+				src := rawAtoms[ri].src
+				if aj < minAcc[src] {
+					minAcc[src] = aj
 				}
-				if aj > maxAcc[a.src] {
-					maxAcc[a.src] = aj
+				if aj > maxAcc[src] {
+					maxAcc[src] = aj
 				}
+				ri++
+				ai++
+			case accAtoms[ai].r == cgj:
+				ai++
+			default:
+				// Canonically equivalent sequences must align; if they ever do not,
+				// leave the remaining source runes to the conservative fallback.
+				ri = len(rawAtoms)
 			}
 		}
 		for i := range seg {
@@ -739,6 +757,11 @@ type atom struct {
 	ccc int
 }
 
+// cgj is the combining grapheme joiner (U+034F) that stream-safe NFC inserts
+// after every 30 non-starters to bound lookahead. It has canonical combining
+// class 0 and no source counterpart when normalization generates it.
+const cgj rune = 0x034F
+
 // decomposeAtoms expands rs to NFD atoms, tagging each with its source index.
 func decomposeAtoms(rs []rune) []atom {
 	var atoms []atom
@@ -752,7 +775,10 @@ func decomposeAtoms(rs []rune) []atom {
 
 // orderAtoms puts atoms into canonical order: combining marks (ccc > 0) are
 // stably sorted by class within each starter-delimited run, leaving starters
-// (ccc == 0) in place. This mirrors the canonical ordering step of NFC/NFD.
+// (ccc == 0) in place. This mirrors the canonical ordering step of NFC/NFD. A
+// run that is already non-decreasing (the common case of a long sequence of
+// same-class marks) is left untouched, keeping the work linear as combining
+// runs grow (GROVE-170).
 func orderAtoms(atoms []atom) {
 	i := 0
 	for i < len(atoms) {
@@ -761,10 +787,16 @@ func orderAtoms(atoms []atom) {
 			continue
 		}
 		j := i
+		ordered := true
 		for j < len(atoms) && atoms[j].ccc > 0 {
+			if j > i && atoms[j].ccc < atoms[j-1].ccc {
+				ordered = false
+			}
 			j++
 		}
-		sort.SliceStable(atoms[i:j], func(a, b int) bool { return atoms[i+a].ccc < atoms[i+b].ccc })
+		if !ordered {
+			sort.SliceStable(atoms[i:j], func(a, b int) bool { return atoms[i+a].ccc < atoms[i+b].ccc })
+		}
 		i = j
 	}
 }
