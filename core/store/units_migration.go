@@ -47,22 +47,31 @@ func (s *Store) migrateSQLite() error {
 	if _, err := tx.Exec(sqliteAnnotationSchema); err != nil {
 		return err
 	}
-	if err := upgradeAnnotationResponses(tx); err != nil {
+	if err := upgradeAnnotationStorage(tx); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// upgradeAnnotationResponses adds the response_json column (GROVE-175) to
-// annotation tables created before migration 0006. CREATE TABLE IF NOT EXISTS
-// leaves an existing table untouched, so the column is added idempotently here.
-func upgradeAnnotationResponses(tx *storeTx) error {
-	for _, table := range []string{"comment_thread", "comment_message", "suggestion"} {
-		rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+// upgradeAnnotationStorage adds columns from migrations 0006 and 0007 to
+// existing SQLite tables, which CREATE TABLE IF NOT EXISTS leaves untouched.
+func upgradeAnnotationStorage(tx *storeTx) error {
+	type column struct {
+		name, definition string
+	}
+	for _, table := range []struct {
+		name    string
+		columns []column
+	}{
+		{"comment_thread", []column{{"response_json", "TEXT"}, {"message_sequence", "INTEGER NOT NULL DEFAULT 0"}}},
+		{"comment_message", []column{{"response_json", "TEXT"}, {"created_sequence", "INTEGER NOT NULL DEFAULT 0"}}},
+		{"suggestion", []column{{"response_json", "TEXT"}}},
+	} {
+		rows, err := tx.Query("PRAGMA table_info(" + table.name + ")")
 		if err != nil {
 			return err
 		}
-		present := false
+		present := make(map[string]bool)
 		for rows.Next() {
 			var cid int
 			var name, typ string
@@ -72,22 +81,23 @@ func upgradeAnnotationResponses(tx *storeTx) error {
 				rows.Close()
 				return err
 			}
-			if name == "response_json" {
-				present = true
-			}
+			present[name] = true
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
 			return err
 		}
 		rows.Close()
-		if !present {
-			if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN response_json TEXT"); err != nil {
-				return err
+		for _, column := range table.columns {
+			if !present[column.name] {
+				if _, err := tx.Exec("ALTER TABLE " + table.name + " ADD COLUMN " + column.name + " " + column.definition); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	return nil
+	_, err := tx.Exec(`CREATE INDEX IF NOT EXISTS comment_message_thread_sequence ON comment_message (thread_id, created_sequence)`)
+	return err
 }
 
 const sqliteUnitSchema = `

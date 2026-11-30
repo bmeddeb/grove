@@ -17,15 +17,15 @@ import (
 
 // sqliteAnnotationSchema upgrades an existing SQLite catalog with the durable
 // comment and suggestion entities (GROVE-41 S3). It mirrors
-// migrations/0005_comments_suggestions.sql plus the response_json column added
-// by 0006_annotation_responses.sql; flags are stored as 0/1 integers so both
-// drivers bind them identically.
+// PostgreSQL migrations 0005 through 0007. Flags are stored as 0/1 integers
+// so both drivers bind them identically.
 const sqliteAnnotationSchema = `
 CREATE TABLE IF NOT EXISTS comment_thread (
   id TEXT PRIMARY KEY, document_id TEXT, tenant_id TEXT, anchor TEXT,
   orphaned INT NOT NULL DEFAULT 0, resolved INT NOT NULL DEFAULT 0,
   created_by TEXT, created_at TIMESTAMP, resolved_by TEXT, resolved_at TIMESTAMP,
   version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT, response_json TEXT,
+  message_sequence INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS comment_thread_idempotency ON comment_thread (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -35,11 +35,17 @@ CREATE TABLE IF NOT EXISTS comment_message (
   author_id TEXT, created_at TIMESTAMP, edited_at TIMESTAMP, body TEXT NOT NULL,
   deleted INT NOT NULL DEFAULT 0, version INT NOT NULL DEFAULT 1,
   idempotency_key TEXT, request_hash TEXT, response_json TEXT,
+  created_sequence INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id),
   FOREIGN KEY (thread_id) REFERENCES comment_thread (id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS comment_message_idempotency ON comment_message (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS comment_message_thread ON comment_message (thread_id, created_at, id);
+CREATE TABLE IF NOT EXISTS comment_message_history (
+  message_id TEXT NOT NULL REFERENCES comment_message(id), superseded_at INTEGER NOT NULL,
+  body TEXT NOT NULL, edited_at TIMESTAMP, version INTEGER NOT NULL,
+  PRIMARY KEY (message_id, superseded_at)
+);
 CREATE TABLE IF NOT EXISTS suggestion (
   id TEXT PRIMARY KEY, document_id TEXT, tenant_id TEXT, command TEXT NOT NULL,
   base_revision INT NOT NULL, anchor TEXT, orphaned INT NOT NULL DEFAULT 0,
@@ -170,18 +176,14 @@ func decodeThreadResponse(stored string) (*annotation.Thread, error) {
 	return &t, nil
 }
 
-// replySnapshot is the bounded durable record a keyed reply stores so an exact
-// retry replays the state the reply first returned (GROVE-184). Thread is the
-// thread wrapper at reply time (metadata, anchor, resolution, version) with no
-// messages; Reply is the new message's original; Prior carries the predecessors
-// whose reply-time state cannot be recovered from their own stored original —
-// messages already edited or deleted (version != 1) and unkeyed messages (no
-// stored original). Unedited keyed predecessors are reconstructed from their
-// own row, so the common case stays O(1) per reply (GROVE-181).
+// replySnapshot stores the reply-time thread metadata and the message sequence
+// that identifies which messages and versions it returned. Prior is read only
+// for legacy snapshots recorded before message sequences were introduced.
 type replySnapshot struct {
-	Thread annotation.Thread    `json:"thread"`
-	Reply  annotation.Message   `json:"reply"`
-	Prior  []annotation.Message `json:"prior,omitempty"`
+	Thread   annotation.Thread    `json:"thread"`
+	Reply    annotation.Message   `json:"reply"`
+	Prior    []annotation.Message `json:"prior,omitempty"`
+	Sequence int64                `json:"sequence,omitempty"`
 }
 
 // storedResponseKind distinguishes the response_json formats a comment_message
@@ -309,6 +311,9 @@ func (s *Store) reconstructReplySnapshot(tx *storeTx, docID, threadID, messageID
 		if err := json.Unmarshal([]byte(response.String), &rs); err != nil {
 			return nil, err
 		}
+		if rs.Sequence > 0 {
+			return s.replaySequencedReply(tx, threadID, rs)
+		}
 		return s.assembleReplySnapshot(tx, threadID, messageID, rs.Thread, rs.Reply, rs.Prior)
 	default:
 		var m annotation.Message
@@ -323,6 +328,40 @@ func (s *Store) reconstructReplySnapshot(tx *storeTx, docID, threadID, messageID
 	}
 }
 
+// replaySequencedReply selects the messages present at reply time. The first
+// change after that reply carries the message version visible to it. The
+// current deletion flag still controls whether the response may show a body.
+func (s *Store) replaySequencedReply(tx *storeTx, threadID string, rs replySnapshot) (*annotation.Thread, error) {
+	rows, err := tx.Query(`SELECT m.id, m.thread_id, m.tenant_id, m.author_id, m.created_at,
+		m.edited_at,
+		CASE WHEN m.deleted<>0 THEN '' WHEN h.superseded_at IS NULL THEN m.body ELSE h.body END,
+		m.deleted, COALESCE(h.version, m.version), h.superseded_at IS NOT NULL, h.edited_at
+		FROM comment_message m
+		LEFT JOIN comment_message_history h ON h.message_id=m.id AND h.superseded_at=(
+			SELECT MIN(p.superseded_at) FROM comment_message_history p
+			WHERE p.message_id=m.id AND p.superseded_at>?
+		)
+		WHERE m.thread_id=? AND m.created_sequence<=?
+		ORDER BY m.created_at, m.id`, rs.Sequence, threadID, rs.Sequence)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hasHistory bool
+		var editedAt sql.NullTime
+		m, err := scanMessage(rows, &hasHistory, &editedAt)
+		if err != nil {
+			return nil, err
+		}
+		if hasHistory {
+			m.EditedAt = editedAt.Time
+		}
+		rs.Thread.Messages = append(rs.Thread.Messages, *m)
+	}
+	return &rs.Thread, rows.Err()
+}
+
 // createWrapper returns the thread wrapper from the original create snapshot
 // when present, else the live thread row. Used for legacy compact reply records
 // that did not store a reply-time wrapper.
@@ -334,7 +373,7 @@ func (s *Store) createWrapper(tx *storeTx, docID, threadID string) (*annotation.
 	if createResponse.Valid {
 		return decodeThreadResponse(createResponse.String)
 	}
-	return scanThread(tx.QueryRow("SELECT " + threadColumns + " FROM comment_thread WHERE id=? AND document_id=?", threadID, docID))
+	return scanThread(tx.QueryRow("SELECT "+threadColumns+" FROM comment_thread WHERE id=? AND document_id=?", threadID, docID))
 }
 
 // assembleReplySnapshot walks the live messages in order up to and including the
@@ -395,38 +434,25 @@ func (s *Store) assembleReplySnapshot(tx *storeTx, threadID, messageID string, b
 	return &base, nil
 }
 
-// captureReplyPredecessors records the reply-time state of predecessors that
-// cannot be reconstructed from their own stored original: messages already
-// edited or deleted (version != 1) and unkeyed messages (no response_json).
-// Unedited keyed predecessors are left to their own row, keeping the durable
-// record bounded (GROVE-181/184).
-func (s *Store) captureReplyPredecessors(tx *storeTx, threadID, replyID string) ([]annotation.Message, error) {
-	rows, err := tx.Query("SELECT "+messageColumns+", response_json FROM comment_message WHERE thread_id=? AND id<>? ORDER BY created_at, id", threadID, replyID)
+// advanceMessageSequence is called under the document write lock for each
+// reply, edit, or tombstone. The root and pre-migration messages start at zero.
+func advanceMessageSequence(tx *storeTx, threadID string) (int64, error) {
+	var sequence int64
+	err := tx.QueryRow(`UPDATE comment_thread SET message_sequence=message_sequence+1
+		WHERE id=? RETURNING message_sequence`, threadID).Scan(&sequence)
+	return sequence, err
+}
+
+// saveMessageHistory records the version about to be superseded once for all
+// earlier replays. A tombstone need only retain the previous version metadata.
+func saveMessageHistory(tx *storeTx, threadID, messageID, body string) error {
+	sequence, err := advanceMessageSequence(tx, threadID)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer rows.Close()
-	var prior []annotation.Message
-	for rows.Next() {
-		var m annotation.Message
-		var editedAt sql.NullTime
-		var deleted int
-		var response sql.NullString
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.TenantID, &m.AuthorID, &m.CreatedAt, &editedAt, &m.Body, &deleted, &m.Version, &response); err != nil {
-			return nil, err
-		}
-		m.Deleted = deleted != 0
-		if editedAt.Valid {
-			m.EditedAt = editedAt.Time
-		}
-		if m.Deleted {
-			m.Body = ""
-		}
-		if m.Version != 1 || !response.Valid {
-			prior = append(prior, m)
-		}
-	}
-	return prior, rows.Err()
+	_, err = tx.Exec(`INSERT INTO comment_message_history (message_id,superseded_at,body,edited_at,version)
+		SELECT id,?,?,edited_at,version FROM comment_message WHERE id=?`, sequence, body, messageID)
+	return err
 }
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -454,11 +480,12 @@ func scanThread(sc rowScanner) (*annotation.Thread, error) {
 
 const messageColumns = `id,thread_id,tenant_id,author_id,created_at,edited_at,body,deleted,version`
 
-func scanMessage(sc rowScanner) (*annotation.Message, error) {
+func scanMessage(sc rowScanner, extraColumns ...any) (*annotation.Message, error) {
 	m := &annotation.Message{}
 	var editedAt sql.NullTime
 	var deleted int
-	err := sc.Scan(&m.ID, &m.ThreadID, &m.TenantID, &m.AuthorID, &m.CreatedAt, &editedAt, &m.Body, &deleted, &m.Version)
+	columns := []any{&m.ID, &m.ThreadID, &m.TenantID, &m.AuthorID, &m.CreatedAt, &editedAt, &m.Body, &deleted, &m.Version}
+	err := sc.Scan(append(columns, extraColumns...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -664,11 +691,15 @@ func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool)
 		}
 		return s.threadWithMessages(tx, docID, threadID)
 	}
+	sequence, err := advanceMessageSequence(tx, threadID)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	messageID := s.nextID()
-	if _, err := tx.Exec(`INSERT INTO comment_message (id,thread_id,document_id,tenant_id,author_id,created_at,body,deleted,version,idempotency_key,request_hash)
-		VALUES (?,?,?,?,?,?,?,0,1,?,?)`,
-		messageID, threadID, docID, locked.tenantID, actor, now, normalized, nullableKey(key), fp); err != nil {
+	if _, err := tx.Exec(`INSERT INTO comment_message (id,thread_id,document_id,tenant_id,author_id,created_at,body,deleted,version,idempotency_key,request_hash,created_sequence)
+		VALUES (?,?,?,?,?,?,?,0,1,?,?,?)`,
+		messageID, threadID, docID, locked.tenantID, actor, now, normalized, nullableKey(key), fp, sequence); err != nil {
 		return nil, err
 	}
 	replied, err := s.threadWithMessages(tx, docID, threadID)
@@ -676,22 +707,13 @@ func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool)
 		return nil, err
 	}
 	if key != "" {
-		// Record the reply-time wrapper, this reply's original message, and any
-		// predecessor whose reply-time state cannot be recovered from its own row.
-		// Unedited keyed predecessors are reconstructed from their stored original,
-		// so the durable record stays bounded (GROVE-181) while an exact retry
-		// replays the reply-time metadata, anchor, and message versions (GROVE-184).
 		newMsg, err := s.loadMessageTx(tx, docID, threadID, messageID)
-		if err != nil {
-			return nil, err
-		}
-		prior, err := s.captureReplyPredecessors(tx, threadID, messageID)
 		if err != nil {
 			return nil, err
 		}
 		wrapper := *replied
 		wrapper.Messages = nil
-		rs := replySnapshot{Thread: wrapper, Reply: *newMsg, Prior: prior}
+		rs := replySnapshot{Thread: wrapper, Reply: *newMsg, Sequence: sequence}
 		if err := storeAnnotationResponse(tx, "comment_message", messageID, rs); err != nil {
 			return nil, err
 		}
@@ -720,6 +742,9 @@ func (s *Store) EditMessage(docID, threadID, messageID, actor, body string, base
 	normalized, err := annotation.ValidateEdit(m, actor, canComment, baseVersion, body)
 	if err != nil {
 		return s.conflictThread(tx, docID, threadID, err)
+	}
+	if err := saveMessageHistory(tx, threadID, messageID, m.Body); err != nil {
+		return nil, err
 	}
 	res, err := tx.Exec(`UPDATE comment_message SET body=?, edited_at=?, version=version+1 WHERE id=? AND version=?`,
 		normalized, time.Now(), messageID, baseVersion)
@@ -751,6 +776,9 @@ func (s *Store) DeleteMessage(docID, threadID, messageID, actor string, baseVers
 	}
 	if err := annotation.ValidateDelete(m, actor, canComment, baseVersion); err != nil {
 		return s.conflictThread(tx, docID, threadID, err)
+	}
+	if err := saveMessageHistory(tx, threadID, messageID, ""); err != nil {
+		return nil, err
 	}
 	res, err := tx.Exec(`UPDATE comment_message SET body='', deleted=1, version=version+1 WHERE id=? AND version=?`, messageID, baseVersion)
 	if err != nil {

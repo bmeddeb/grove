@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bmeddeb/grove/core/annotation"
 	"github.com/bmeddeb/grove/core/document"
@@ -963,6 +965,123 @@ func testReplyReplayStorageIsBounded(t *testing.T, open func() (*Store, error)) 
 	}
 }
 
+func TestReplyReplayMembershipIgnoresClockSkew(t *testing.T) {
+	testReplyReplayMembershipIgnoresClockSkew(t, sqliteOpen(t))
+}
+
+func TestReplyReplayMembershipIgnoresClockSkewPostgres(t *testing.T) {
+	testReplyReplayMembershipIgnoresClockSkew(t, postgresOpen(t))
+}
+
+func testReplyReplayMembershipIgnoresClockSkew(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "text")
+	thread, err := s.CreateThread(docID, actor, nil, "root", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, err := s.Reply(docID, thread.ID, actor, "prior", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an earlier committed reply from a replica whose clock is ahead.
+	if _, err := s.db.Exec("UPDATE comment_message SET created_at=? WHERE id=?", time.Now().Add(time.Hour), prior.Messages[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Reply(docID, thread.ID, actor, "target", "target-key", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Messages) != 3 || first.Messages[1].Body != "target" || first.Messages[2].Body != "prior" {
+		t.Fatalf("first response must include the earlier commit after the target in timestamp order: %+v", first.Messages)
+	}
+	if _, err := s.Reply(docID, thread.ID, actor, "later", "later-key", true); err != nil {
+		t.Fatal(err)
+	}
+	// A later commit from a slow replica sorts ahead of the target.
+	if _, err := s.db.Exec("UPDATE comment_message SET created_at=? WHERE thread_id=? AND idempotency_key=?",
+		time.Now().Add(-time.Hour), thread.ID, "later-key"); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.Reply(docID, thread.ID, actor, "target", "target-key", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.EqualFunc(replayed.Messages, first.Messages, func(a, b annotation.Message) bool {
+		return a.ID == b.ID && a.CreatedAt.Equal(b.CreatedAt) && a.Body == b.Body
+	}) {
+		t.Fatalf("retry changed reply-time membership or order: got %+v, want %+v", replayed.Messages, first.Messages)
+	}
+}
+
+func TestReplyReplayMixedStorageIsBounded(t *testing.T) {
+	testReplyReplayMixedStorageIsBounded(t, sqliteOpen(t))
+}
+
+func TestReplyReplayMixedStorageIsBoundedPostgres(t *testing.T) {
+	testReplyReplayMixedStorageIsBounded(t, postgresOpen(t))
+}
+
+func testReplyReplayMixedStorageIsBounded(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "text")
+	thread, err := s.CreateThread(docID, actor, nil, "root", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID := thread.Messages[0].ID
+	body := strings.Repeat("x", 1024)
+	var halfway int
+	for i := 1; i <= 80; i++ {
+		if i%10 == 0 {
+			if _, err := s.EditMessage(docID, thread.ID, rootID, actor, fmt.Sprintf("edit %d", i), int64(i/10), true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		key := ""
+		if i%2 == 0 {
+			key = fmt.Sprintf("r%d", i)
+		}
+		if _, err := s.Reply(docID, thread.ID, actor, body, key, true); err != nil {
+			t.Fatal(err)
+		}
+		if i != 40 && i != 80 {
+			continue
+		}
+		var size int
+		if err := s.db.QueryRow(`SELECT
+			(SELECT COALESCE(SUM(LENGTH(response_json)),0) FROM comment_message WHERE thread_id=?)
+			+ (SELECT COALESCE(SUM(LENGTH(h.body)),0) FROM comment_message_history h
+			   JOIN comment_message m ON m.id=h.message_id WHERE m.thread_id=?)`, thread.ID, thread.ID).Scan(&size); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%d mixed replies store %d replay bytes", i, size)
+		if i == 40 {
+			halfway = size
+		} else if size > 9*halfway/4 {
+			t.Fatalf("doubling the mixed thread grew replay data from %d to %d bytes", halfway, size)
+		}
+	}
+	var historyCount int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM comment_message_history WHERE message_id=?", rootID).Scan(&historyCount); err != nil {
+		t.Fatal(err)
+	}
+	if historyCount != 8 {
+		t.Fatalf("stored %d historical versions for eight edits", historyCount)
+	}
+	for _, want := range []struct {
+		key, body string
+		version   int64
+		replies   int
+	}{{"r2", "root", 1, 2}, {"r40", "edit 40", 5, 40}, {"r80", "edit 80", 9, 80}} {
+		got, err := s.Reply(docID, thread.ID, actor, body, want.key, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Messages) != want.replies+1 || got.Messages[0].Body != want.body || got.Messages[0].Version != want.version {
+			t.Fatalf("replay %s has %d messages with root %+v", want.key, len(got.Messages), got.Messages[0])
+		}
+	}
+}
+
 func TestCreateThreadReplaysOriginalResponse(t *testing.T) {
 	testCreateThreadReplaysOriginalResponse(t, sqliteOpen(t))
 }
@@ -1117,9 +1236,7 @@ func TestReplyReplaysUnkeyedPredecessorStatePostgres(t *testing.T) {
 	testReplyReplaysUnkeyedPredecessorState(t, postgresOpen(t))
 }
 
-// An unkeyed predecessor has no stored original, so the keyed reply captures its
-// reply-time state; edits before the reply are reflected and edits after it are
-// not (GROVE-184).
+// An unkeyed predecessor's message history preserves its reply-time version.
 func testReplyReplaysUnkeyedPredecessorState(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "hello world")
 	thread, err := s.CreateThread(docID, actor, nil, "root", "ck", true)
@@ -1317,5 +1434,64 @@ func TestAnnotationResponseColumnUpgrade(t *testing.T) {
 	replayed, err := second.CreateThread(doc.ID, actor, anchor, "original", "ck", true)
 	if err != nil || len(replayed.Messages) != 1 || replayed.Messages[0].Body != "original" {
 		t.Fatalf("replay after column upgrade: %+v, %v", replayed, err)
+	}
+}
+
+func TestReplyReplaySequenceUpgrade(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "upgrade-replay.db")
+	open := func() (*Store, error) { return Open(file) }
+	first, _, actor, docID := annotationFixture(t, open, "text")
+	thread, err := first.CreateThread(docID, actor, nil, "root", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := first.Reply(docID, thread.ID, actor, "legacy", "legacy-key", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyJSON, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID := legacy.Messages[1].ID
+	if _, err := first.db.Exec("UPDATE comment_message SET response_json=? WHERE id=?", string(legacyJSON), legacyID); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		"DROP INDEX comment_message_thread_sequence",
+		"DROP TABLE comment_message_history",
+		"ALTER TABLE comment_message DROP COLUMN created_sequence",
+		"ALTER TABLE comment_thread DROP COLUMN message_sequence",
+	} {
+		if _, err := first.db.Exec(sql); err != nil {
+			t.Fatalf("simulate pre-0007 catalog: %v", err)
+		}
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+	if _, err := upgraded.Reply(docID, thread.ID, actor, "modern", "modern-key", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upgraded.EditMessage(docID, thread.ID, legacyID, actor, "edited", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	oldReplay, err := upgraded.Reply(docID, thread.ID, actor, "legacy", "legacy-key", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newReplay, err := upgraded.Reply(docID, thread.ID, actor, "modern", "modern-key", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oldReplay.Messages) != 2 || len(newReplay.Messages) != 3 ||
+		oldReplay.Messages[1].Body != "legacy" || newReplay.Messages[1].Body != "legacy" || newReplay.Messages[1].Version != 1 {
+		t.Fatalf("legacy or sequenced replay lost the original outcome: old %+v, new %+v", oldReplay.Messages, newReplay.Messages)
 	}
 }
