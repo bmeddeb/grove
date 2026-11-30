@@ -1,0 +1,861 @@
+package store
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/bmeddeb/grove/core/annotation"
+	"github.com/bmeddeb/grove/core/collaboration"
+	"github.com/bmeddeb/grove/core/document"
+)
+
+// sqliteAnnotationSchema upgrades an existing SQLite catalog with the durable
+// comment and suggestion entities (GROVE-41 S3). It mirrors
+// migrations/0005_comments_suggestions.sql; flags are stored as 0/1 integers so
+// both drivers bind them identically.
+const sqliteAnnotationSchema = `
+CREATE TABLE IF NOT EXISTS comment_thread (
+  id TEXT PRIMARY KEY, document_id TEXT, tenant_id TEXT, anchor TEXT,
+  orphaned INT NOT NULL DEFAULT 0, resolved INT NOT NULL DEFAULT 0,
+  created_by TEXT, created_at TIMESTAMP, resolved_by TEXT, resolved_at TIMESTAMP,
+  version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT,
+  FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS comment_thread_idempotency ON comment_thread (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS comment_thread_document_resolved ON comment_thread (document_id, resolved);
+CREATE TABLE IF NOT EXISTS comment_message (
+  id TEXT PRIMARY KEY, thread_id TEXT, document_id TEXT, tenant_id TEXT,
+  author_id TEXT, created_at TIMESTAMP, edited_at TIMESTAMP, body TEXT NOT NULL,
+  deleted INT NOT NULL DEFAULT 0, version INT NOT NULL DEFAULT 1,
+  idempotency_key TEXT, request_hash TEXT,
+  FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id),
+  FOREIGN KEY (thread_id) REFERENCES comment_thread (id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS comment_message_idempotency ON comment_message (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS comment_message_thread ON comment_message (thread_id, created_at, id);
+CREATE TABLE IF NOT EXISTS suggestion (
+  id TEXT PRIMARY KEY, document_id TEXT, tenant_id TEXT, command TEXT NOT NULL,
+  base_revision INT NOT NULL, anchor TEXT, orphaned INT NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'open', author_id TEXT, created_at TIMESTAMP,
+  decided_by TEXT, decided_at TIMESTAMP, result_revision INT,
+  version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT,
+  FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS suggestion_idempotency ON suggestion (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS suggestion_document_status ON suggestion (document_id, status);
+`
+
+func annotationErr(code, message string) *document.Error {
+	return &document.Error{Code: code, Message: message}
+}
+
+func annotationConflict(message string) *document.Error {
+	return annotationErr(annotation.CodeConflict, message)
+}
+
+func annotationDenied(message string) *document.Error {
+	return annotationErr(annotation.CodePermissionDenied, message)
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// annotationFingerprint binds an idempotency key to one original request, the
+// same way collaborationFingerprint binds a command submission.
+func annotationFingerprint(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+func marshalAnchor(a *annotation.Anchor) any {
+	if a == nil {
+		return nil
+	}
+	b, _ := json.Marshal(a)
+	return string(b)
+}
+
+func unmarshalAnchor(ns sql.NullString) *annotation.Anchor {
+	if !ns.Valid || ns.String == "" {
+		return nil
+	}
+	var a annotation.Anchor
+	if err := json.Unmarshal([]byte(ns.String), &a); err != nil {
+		return nil
+	}
+	return &a
+}
+
+// replayAnnotation returns the stored entity id for a repeated create key. A
+// key bound to a different request is an idempotency mismatch, exactly like
+// DOCUMENT_OPERATION. The table name is a fixed literal, never user input.
+func replayAnnotation(tx *storeTx, table, docID, key, fingerprint string) (string, bool, error) {
+	if key == "" {
+		return "", false, nil
+	}
+	var id, hash string
+	err := tx.QueryRow("SELECT id, request_hash FROM "+table+" WHERE document_id=? AND idempotency_key=?", docID, key).Scan(&id, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if hash != fingerprint {
+		return "", false, ErrIdempotencyMismatch
+	}
+	return id, true, nil
+}
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+const threadColumns = `id,document_id,tenant_id,anchor,orphaned,resolved,created_by,created_at,resolved_by,resolved_at,version`
+
+func scanThread(sc rowScanner) (*annotation.Thread, error) {
+	t := &annotation.Thread{}
+	var anchor, resolvedBy sql.NullString
+	var resolvedAt sql.NullTime
+	var orphaned, resolved int
+	err := sc.Scan(&t.ID, &t.DocumentID, &t.TenantID, &anchor, &orphaned, &resolved,
+		&t.CreatedBy, &t.CreatedAt, &resolvedBy, &resolvedAt, &t.Version)
+	if err != nil {
+		return nil, err
+	}
+	t.Anchor = unmarshalAnchor(anchor)
+	t.Orphaned, t.Resolved = orphaned != 0, resolved != 0
+	t.ResolvedBy = resolvedBy.String
+	if resolvedAt.Valid {
+		t.ResolvedAt = resolvedAt.Time
+	}
+	return t, nil
+}
+
+const messageColumns = `id,thread_id,tenant_id,author_id,created_at,edited_at,body,deleted,version`
+
+func scanMessage(sc rowScanner) (*annotation.Message, error) {
+	m := &annotation.Message{}
+	var editedAt sql.NullTime
+	var deleted int
+	err := sc.Scan(&m.ID, &m.ThreadID, &m.TenantID, &m.AuthorID, &m.CreatedAt, &editedAt, &m.Body, &deleted, &m.Version)
+	if err != nil {
+		return nil, err
+	}
+	m.Deleted = deleted != 0
+	if editedAt.Valid {
+		m.EditedAt = editedAt.Time
+	}
+	if m.Deleted {
+		m.Body = "" // tombstone: body withheld, reply order preserved
+	}
+	return m, nil
+}
+
+const suggestionColumns = `id,document_id,tenant_id,command,base_revision,anchor,orphaned,status,author_id,created_at,decided_by,decided_at,result_revision,version`
+
+func scanSuggestion(sc rowScanner) (*annotation.Suggestion, error) {
+	sg := &annotation.Suggestion{}
+	var command, anchor, decidedBy sql.NullString
+	var decidedAt sql.NullTime
+	var resultRevision sql.NullInt64
+	var orphaned int
+	err := sc.Scan(&sg.ID, &sg.DocumentID, &sg.TenantID, &command, &sg.BaseRevision, &anchor, &orphaned,
+		&sg.Status, &sg.AuthorID, &sg.CreatedAt, &decidedBy, &decidedAt, &resultRevision, &sg.Version)
+	if err != nil {
+		return nil, err
+	}
+	if command.Valid {
+		if err := json.Unmarshal([]byte(command.String), &sg.Command); err != nil {
+			return nil, err
+		}
+	}
+	sg.Anchor = unmarshalAnchor(anchor)
+	sg.Orphaned = orphaned != 0
+	sg.DecidedBy = decidedBy.String
+	if decidedAt.Valid {
+		sg.DecidedAt = decidedAt.Time
+	}
+	if resultRevision.Valid {
+		sg.ResultRevision = resultRevision.Int64
+	}
+	return sg, nil
+}
+
+func (s *Store) loadMessages(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, threadID string) ([]annotation.Message, error) {
+	rows, err := db.Query("SELECT "+messageColumns+" FROM comment_message WHERE thread_id=? ORDER BY created_at, id", threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []annotation.Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) threadWithMessages(db interface {
+	QueryRow(string, ...any) *sql.Row
+	Query(string, ...any) (*sql.Rows, error)
+}, docID, threadID string) (*annotation.Thread, error) {
+	t, err := scanThread(db.QueryRow("SELECT "+threadColumns+" FROM comment_thread WHERE id=? AND document_id=?", threadID, docID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := s.loadMessages(db, threadID)
+	if err != nil {
+		return nil, err
+	}
+	t.Messages = msgs
+	return t, nil
+}
+
+// ---- comment threads ----
+
+// CreateThread persists a thread with its first message. A nil anchor is a
+// document-level comment. The optional idempotency key replays the stored
+// thread; capability flags are resolved by the service from the actor's roles.
+func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, body, key string, canComment bool) (*annotation.Thread, error) {
+	if !canComment {
+		return nil, annotationDenied("commenting requires the commenter role")
+	}
+	if !s.validID(docID) {
+		return nil, ErrNotFound
+	}
+	if !s.validID(actor) || actor == "" {
+		return nil, annotationErr(document.CodeInvalidCommand, "a valid actor is required")
+	}
+	normalized, err := annotation.NormalizeBody(body)
+	if err != nil {
+		return nil, err
+	}
+	fp := annotationFingerprint("thread", actor, string(marshalAnchorString(anchor)), normalized)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
+		return nil, err
+	}
+	if id, replayed, err := replayAnnotation(tx, "comment_thread", docID, key, fp); err != nil {
+		return nil, err
+	} else if replayed {
+		return s.threadWithMessages(tx, docID, id)
+	}
+	if anchor != nil {
+		_, base, err := loadRevision(tx, docID, locked.revision)
+		if err != nil {
+			return nil, err
+		}
+		if err := annotation.ValidateAnchor(anchor, base); err != nil {
+			return nil, err
+		}
+	}
+	now := time.Now()
+	threadID, messageID := s.nextID(), s.nextID()
+	if _, err := tx.Exec(`INSERT INTO comment_thread (id,document_id,tenant_id,anchor,orphaned,resolved,created_by,created_at,version,idempotency_key,request_hash)
+		VALUES (?,?,?,?,0,0,?,?,1,?,?)`,
+		threadID, docID, locked.tenantID, marshalAnchor(anchor), actor, now, nullableKey(key), fp); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO comment_message (id,thread_id,document_id,tenant_id,author_id,created_at,body,deleted,version)
+		VALUES (?,?,?,?,?,?,?,0,1)`,
+		messageID, threadID, docID, locked.tenantID, actor, now, normalized); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.threadWithMessages(s.db, docID, threadID)
+}
+
+// Reply appends a message to a thread and returns the full thread.
+func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool) (*annotation.Thread, error) {
+	if !canComment {
+		return nil, annotationDenied("replying requires the commenter role")
+	}
+	if !s.validID(docID) || !s.validID(threadID) {
+		return nil, ErrNotFound
+	}
+	if !s.validID(actor) || actor == "" {
+		return nil, annotationErr(document.CodeInvalidCommand, "a valid actor is required")
+	}
+	normalized, err := annotation.NormalizeBody(body)
+	if err != nil {
+		return nil, err
+	}
+	fp := annotationFingerprint("reply", threadID, actor, normalized)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := scanThread(tx.QueryRow("SELECT "+threadColumns+" FROM comment_thread WHERE id=? AND document_id=?", threadID, docID)); errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	if id, replayed, err := replayAnnotation(tx, "comment_message", docID, key, fp); err != nil {
+		return nil, err
+	} else if replayed {
+		_ = id
+		return s.threadWithMessages(tx, docID, threadID)
+	}
+	now := time.Now()
+	if _, err := tx.Exec(`INSERT INTO comment_message (id,thread_id,document_id,tenant_id,author_id,created_at,body,deleted,version,idempotency_key,request_hash)
+		VALUES (?,?,?,?,?,?,?,0,1,?,?)`,
+		s.nextID(), threadID, docID, locked.tenantID, actor, now, normalized, nullableKey(key), fp); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.threadWithMessages(s.db, docID, threadID)
+}
+
+// EditMessage replaces a live message body under CAS. On a stale baseVersion it
+// returns the current thread with a conflict error so the client can refetch.
+func (s *Store) EditMessage(docID, threadID, messageID, actor, body string, baseVersion int64, canComment bool) (*annotation.Thread, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := lockCommandHead(tx, docID); err != nil {
+		return nil, err
+	}
+	m, err := s.loadMessageTx(tx, docID, threadID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	normalized, err := annotation.ValidateEdit(m, actor, canComment, baseVersion, body)
+	if err != nil {
+		return s.conflictThread(tx, docID, threadID, err)
+	}
+	res, err := tx.Exec(`UPDATE comment_message SET body=?, edited_at=?, version=version+1 WHERE id=? AND version=?`,
+		normalized, time.Now(), messageID, baseVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOneRow(res); err != nil {
+		return s.conflictThread(tx, docID, threadID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.threadWithMessages(s.db, docID, threadID)
+}
+
+// DeleteMessage tombstones a live message under CAS, preserving reply order.
+func (s *Store) DeleteMessage(docID, threadID, messageID, actor string, baseVersion int64, canComment bool) (*annotation.Thread, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := lockCommandHead(tx, docID); err != nil {
+		return nil, err
+	}
+	m, err := s.loadMessageTx(tx, docID, threadID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	if err := annotation.ValidateDelete(m, actor, canComment, baseVersion); err != nil {
+		return s.conflictThread(tx, docID, threadID, err)
+	}
+	res, err := tx.Exec(`UPDATE comment_message SET body='', deleted=1, version=version+1 WHERE id=? AND version=?`, messageID, baseVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOneRow(res); err != nil {
+		return s.conflictThread(tx, docID, threadID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.threadWithMessages(s.db, docID, threadID)
+}
+
+// ResolveThread marks a thread resolved under CAS; resolved threads stay readable.
+func (s *Store) ResolveThread(docID, threadID, actor string, baseVersion int64, canWrite bool) (*annotation.Thread, error) {
+	return s.setThreadResolved(docID, threadID, actor, baseVersion, canWrite, true)
+}
+
+// ReopenThread reverses resolution under CAS.
+func (s *Store) ReopenThread(docID, threadID, actor string, baseVersion int64, canWrite bool) (*annotation.Thread, error) {
+	return s.setThreadResolved(docID, threadID, actor, baseVersion, canWrite, false)
+}
+
+func (s *Store) setThreadResolved(docID, threadID, actor string, baseVersion int64, canWrite, resolved bool) (*annotation.Thread, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := lockCommandHead(tx, docID); err != nil {
+		return nil, err
+	}
+	t, err := scanThread(tx.QueryRow("SELECT "+threadColumns+" FROM comment_thread WHERE id=? AND document_id=?", threadID, docID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resolved {
+		err = annotation.ValidateResolve(t, actor, canWrite, baseVersion)
+	} else {
+		err = annotation.ValidateReopen(t, actor, canWrite, baseVersion)
+	}
+	if err != nil {
+		return s.conflictThread(tx, docID, threadID, err)
+	}
+	now := time.Now()
+	var res sql.Result
+	if resolved {
+		res, err = tx.Exec(`UPDATE comment_thread SET resolved=1, resolved_by=?, resolved_at=?, version=version+1 WHERE id=? AND version=?`,
+			actor, now, threadID, baseVersion)
+	} else {
+		res, err = tx.Exec(`UPDATE comment_thread SET resolved=0, resolved_by=NULL, resolved_at=NULL, version=version+1 WHERE id=? AND version=?`,
+			threadID, baseVersion)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOneRow(res); err != nil {
+		return s.conflictThread(tx, docID, threadID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.threadWithMessages(s.db, docID, threadID)
+}
+
+// GetThread reads a thread with its messages.
+func (s *Store) GetThread(docID, threadID string) (*annotation.Thread, error) {
+	if !s.validID(docID) || !s.validID(threadID) {
+		return nil, ErrNotFound
+	}
+	return s.threadWithMessages(s.db, docID, threadID)
+}
+
+// ListThreads reads threads filtered by status ("open", "resolved", or "all").
+func (s *Store) ListThreads(docID, status string) ([]annotation.Thread, error) {
+	if !s.validID(docID) {
+		return nil, ErrNotFound
+	}
+	query := "SELECT " + threadColumns + " FROM comment_thread WHERE document_id=?"
+	args := []any{docID}
+	switch status {
+	case "open":
+		query += " AND resolved=0"
+	case "resolved":
+		query += " AND resolved=1"
+	case "", "all":
+	default:
+		return nil, annotationErr(document.CodeInvalidCommand, "unknown thread status filter")
+	}
+	rows, err := s.db.Query(query+" ORDER BY created_at, id", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []annotation.Thread
+	for rows.Next() {
+		t, err := scanThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		msgs, err := s.loadMessages(s.db, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Messages = msgs
+	}
+	return out, nil
+}
+
+func (s *Store) loadMessageTx(tx *storeTx, docID, threadID, messageID string) (*annotation.Message, error) {
+	m, err := scanMessage(tx.QueryRow("SELECT "+messageColumns+" FROM comment_message WHERE id=? AND thread_id=? AND document_id=?", messageID, threadID, docID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return m, err
+}
+
+// conflictThread returns the current thread alongside a lifecycle error so the
+// service can hand the client the entity to refetch. Permission and validation
+// errors carry no entity.
+func (s *Store) conflictThread(tx *storeTx, docID, threadID string, cause error) (*annotation.Thread, error) {
+	var de *document.Error
+	if errors.As(cause, &de) && de.Code == annotation.CodeConflict {
+		if t, err := s.threadWithMessages(tx, docID, threadID); err == nil {
+			return t, cause
+		}
+	}
+	return nil, cause
+}
+
+// ---- suggestions ----
+
+// ProposeSuggestion stores a held intent: one command plus its authoring
+// revision. The command is validated against that revision; acceptance later
+// rebases it through the ordinary command path at the current head.
+func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, baseRevision int64, key string, canWrite bool) (*annotation.Suggestion, error) {
+	if !canWrite {
+		return nil, annotationDenied("proposing a suggestion requires write access")
+	}
+	if !s.validID(docID) {
+		return nil, ErrNotFound
+	}
+	if !s.validID(actor) || actor == "" {
+		return nil, annotationErr(document.CodeInvalidCommand, "a valid actor is required")
+	}
+	if baseRevision < 1 {
+		return nil, annotationErr(document.CodeInvalidCommand, "a positive base revision is required")
+	}
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return nil, err
+	}
+	fp := annotationFingerprint("suggestion", actor, string(payload))
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
+		return nil, err
+	}
+	if id, replayed, err := replayAnnotation(tx, "suggestion", docID, key, fp); err != nil {
+		return nil, err
+	} else if replayed {
+		return s.getSuggestionTx(tx, docID, id)
+	}
+	if baseRevision > locked.revision {
+		return nil, annotationConflict("base revision is ahead of the current head")
+	}
+	_, base, err := loadRevision(tx, docID, baseRevision)
+	if err != nil {
+		return nil, err
+	}
+	if err := annotation.ValidatePropose(cmd, base); err != nil {
+		return nil, err
+	}
+	anchor := annotation.AnchorFromCommand(cmd, base)
+	now := time.Now()
+	id := s.nextID()
+	if _, err := tx.Exec(`INSERT INTO suggestion (id,document_id,tenant_id,command,base_revision,anchor,orphaned,status,author_id,created_at,version,idempotency_key,request_hash)
+		VALUES (?,?,?,?,?,?,0,'open',?,?,1,?,?)`,
+		id, docID, locked.tenantID, string(payload), baseRevision, marshalAnchor(anchor), actor, now, nullableKey(key), fp); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetSuggestion(docID, id)
+}
+
+// GetSuggestion reads one suggestion.
+func (s *Store) GetSuggestion(docID, id string) (*annotation.Suggestion, error) {
+	if !s.validID(docID) || !s.validID(id) {
+		return nil, ErrNotFound
+	}
+	sg, err := scanSuggestion(s.db.QueryRow("SELECT "+suggestionColumns+" FROM suggestion WHERE id=? AND document_id=?", id, docID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return sg, err
+}
+
+func (s *Store) getSuggestionTx(tx *storeTx, docID, id string) (*annotation.Suggestion, error) {
+	sg, err := scanSuggestion(tx.QueryRow("SELECT "+suggestionColumns+" FROM suggestion WHERE id=? AND document_id=?", id, docID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return sg, err
+}
+
+// ListSuggestions reads suggestions filtered by status.
+func (s *Store) ListSuggestions(docID, status string) ([]annotation.Suggestion, error) {
+	if !s.validID(docID) {
+		return nil, ErrNotFound
+	}
+	query := "SELECT " + suggestionColumns + " FROM suggestion WHERE document_id=?"
+	args := []any{docID}
+	switch status {
+	case annotation.StatusOpen, annotation.StatusAccepted, annotation.StatusRejected, annotation.StatusWithdrawn:
+		query += " AND status=?"
+		args = append(args, status)
+	case "", "all":
+	default:
+		return nil, annotationErr(document.CodeInvalidCommand, "unknown suggestion status filter")
+	}
+	rows, err := s.db.Query(query+" ORDER BY created_at, id", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []annotation.Suggestion
+	for rows.Next() {
+		sg, err := scanSuggestion(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *sg)
+	}
+	return out, rows.Err()
+}
+
+// AcceptSuggestion runs the held command through the ordinary command path at
+// the current head, atomically with the status transition. The resulting
+// operation records the acceptor; the row keeps the author. An unresolvable
+// rebase conflict leaves the suggestion open and returns the current entity.
+func (s *Store) AcceptSuggestion(docID, id, actor string, baseVersion int64, canWrite bool) (*annotation.Suggestion, *SubmitResult, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
+		return nil, nil, err
+	}
+	sg, err := s.getSuggestionTx(tx, docID, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	fail := func(cause error) (*annotation.Suggestion, *SubmitResult, error) {
+		current, err := s.conflictSuggestion(tx, docID, id, cause)
+		return current, nil, err
+	}
+	if err := annotation.ValidateDecision(sg, annotation.DecisionAccept, actor, canWrite, baseVersion); err != nil {
+		return fail(err)
+	}
+	head := locked.revision
+	cmd := sg.Command
+	if sg.BaseRevision != head {
+		cmd, err = rebaseCommand(tx, docID, sg.BaseRevision, head, cmd)
+		if err != nil {
+			return fail(annotationConflict("suggestion no longer applies at the current head"))
+		}
+	}
+	baseID, base, err := loadRevision(tx, docID, head)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := collaboration.ValidateTarget(cmd, base); err != nil {
+		return fail(annotationConflict("suggestion target is no longer valid"))
+	}
+	result, err := document.Apply(base, cmd)
+	if err != nil {
+		return fail(annotationConflict("suggestion no longer applies at the current head"))
+	}
+	if err := document.Validate(result); err != nil {
+		return fail(annotationConflict("suggestion no longer applies at the current head"))
+	}
+	written, _, err := s.writeCommand(tx, commandWrite{
+		head: locked, baseID: baseID, actor: actor, source: "editor", command: cmd, snapshot: result,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now()
+	res, err := tx.Exec(`UPDATE suggestion SET status='accepted', decided_by=?, decided_at=?, result_revision=?, version=version+1 WHERE id=? AND version=?`,
+		actor, now, written.Revision, id, baseVersion)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireOneRow(res); err != nil {
+		return fail(err)
+	}
+	if err := s.transformOpenAnnotations(tx, locked, base, result, cmd); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	updated, err := s.GetSuggestion(docID, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return updated, written, nil
+}
+
+// RejectSuggestion is a status transition only; the held command is never applied.
+func (s *Store) RejectSuggestion(docID, id, actor string, baseVersion int64, canWrite bool) (*annotation.Suggestion, error) {
+	return s.decideSuggestion(docID, id, actor, baseVersion, canWrite, annotation.DecisionReject, annotation.StatusRejected)
+}
+
+// WithdrawSuggestion is the author's own status transition on an open suggestion.
+func (s *Store) WithdrawSuggestion(docID, id, actor string, baseVersion int64, canWrite bool) (*annotation.Suggestion, error) {
+	return s.decideSuggestion(docID, id, actor, baseVersion, canWrite, annotation.DecisionWithdraw, annotation.StatusWithdrawn)
+}
+
+func (s *Store) decideSuggestion(docID, id, actor string, baseVersion int64, canWrite bool, decision annotation.Decision, status string) (*annotation.Suggestion, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := lockCommandHead(tx, docID); err != nil {
+		return nil, err
+	}
+	sg, err := s.getSuggestionTx(tx, docID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := annotation.ValidateDecision(sg, decision, actor, canWrite, baseVersion); err != nil {
+		return s.conflictSuggestion(tx, docID, id, err)
+	}
+	res, err := tx.Exec(`UPDATE suggestion SET status=?, decided_by=?, decided_at=?, version=version+1 WHERE id=? AND version=?`,
+		status, actor, time.Now(), id, baseVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOneRow(res); err != nil {
+		return s.conflictSuggestion(tx, docID, id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetSuggestion(docID, id)
+}
+
+func (s *Store) conflictSuggestion(tx *storeTx, docID, id string, cause error) (*annotation.Suggestion, error) {
+	var de *document.Error
+	if errors.As(cause, &de) && de.Code == annotation.CodeConflict {
+		if sg, err := s.getSuggestionTx(tx, docID, id); err == nil {
+			return sg, cause
+		}
+	}
+	return nil, cause
+}
+
+// ---- eager anchor transformation ----
+
+// transformOpenAnnotations follows every live anchored thread and open
+// suggestion through one accepted content transition, inside the same
+// transaction that accepts the command. Orphaned anchors freeze; document-level
+// annotations are untouched. Orphan rows are preserved, never auto-deleted.
+func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, after *document.Envelope, cmd document.Command) error {
+	transitions := []collaboration.Transition{{Before: before, After: after, Command: cmd}}
+
+	type anchoredRow struct {
+		id     string
+		anchor annotation.Anchor
+	}
+	collect := func(query string) ([]anchoredRow, error) {
+		rows, err := tx.Query(query, head.documentID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []anchoredRow
+		for rows.Next() {
+			var id, anchorStr string
+			if err := rows.Scan(&id, &anchorStr); err != nil {
+				return nil, err
+			}
+			a := unmarshalAnchor(sql.NullString{String: anchorStr, Valid: true})
+			if a == nil {
+				continue
+			}
+			out = append(out, anchoredRow{id: id, anchor: *a})
+		}
+		return out, rows.Err()
+	}
+
+	threads, err := collect(`SELECT id, anchor FROM comment_thread WHERE document_id=? AND orphaned=0 AND anchor IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	for _, r := range threads {
+		t := &annotation.Thread{Anchor: &r.anchor}
+		changed, err := annotation.TransformThreadAnchor(t, transitions)
+		if err != nil {
+			return err
+		}
+		if changed {
+			if _, err := tx.Exec(`UPDATE comment_thread SET anchor=?, orphaned=? WHERE id=?`, marshalAnchor(t.Anchor), b2i(t.Orphaned), r.id); err != nil {
+				return err
+			}
+		}
+	}
+
+	suggestions, err := collect(`SELECT id, anchor FROM suggestion WHERE document_id=? AND status='open' AND orphaned=0 AND anchor IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	for _, r := range suggestions {
+		sg := &annotation.Suggestion{Anchor: &r.anchor}
+		changed, err := annotation.TransformSuggestionAnchor(sg, transitions)
+		if err != nil {
+			return err
+		}
+		if changed {
+			if _, err := tx.Exec(`UPDATE suggestion SET anchor=?, orphaned=? WHERE id=?`, marshalAnchor(sg.Anchor), b2i(sg.Orphaned), r.id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ---- small helpers ----
+
+func nullableKey(key string) any {
+	if key == "" {
+		return nil
+	}
+	return key
+}
+
+func marshalAnchorString(a *annotation.Anchor) string {
+	if a == nil {
+		return ""
+	}
+	b, _ := json.Marshal(a)
+	return string(b)
+}
+
+func requireOneRow(res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return annotationConflict("entity version changed concurrently")
+	}
+	return nil
+}

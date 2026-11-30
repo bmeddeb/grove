@@ -43,6 +43,9 @@ func (s *Store) migrateSQLite() error {
 	if _, err := tx.Exec(sqliteUnitSchema); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(sqliteAnnotationSchema); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

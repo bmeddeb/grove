@@ -187,6 +187,9 @@ func (s *Store) submit(docID, actor string, baseRevision int64, key string, cmd 
 		}
 		written.TextEdit = acceptedTextEdit(cmd, base)
 	}
+	if err := s.transformOpenAnnotations(tx, locked, base, result, cmd); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}

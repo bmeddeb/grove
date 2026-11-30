@@ -1,0 +1,412 @@
+package store
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/bmeddeb/grove/core/annotation"
+	"github.com/bmeddeb/grove/core/document"
+)
+
+func isCode(err error, code string) bool {
+	var de *document.Error
+	return errors.As(err, &de) && de.Code == code
+}
+
+// annotationFixture opens a store with one tenant, an author principal, and a
+// document whose single paragraph "p" holds the given text.
+func annotationFixture(t *testing.T, open func() (*Store, error), text string) (*Store, string, string, string) {
+	t.Helper()
+	s, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	tenant, err := s.CreateTenant("annotations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := s.CreatePrincipal("human", "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := document.NewEnvelope()
+	p := document.NewParagraph("p")
+	if text != "" {
+		p.Content = []*document.Node{document.NewText(text)}
+	}
+	env.Content.Content = []*document.Node{p}
+	doc, err := s.CreateDocument(tenant, actor, "document", "Test", nil, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, tenant, actor, doc.ID
+}
+
+func sqliteOpen(t *testing.T) func() (*Store, error) {
+	file := filepath.Join(t.TempDir(), "annotations.db")
+	return func() (*Store, error) { return Open(file) }
+}
+
+func postgresOpen(t *testing.T) func() (*Store, error) {
+	dsn := os.Getenv("GROVE_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("GROVE_TEST_POSTGRES_DSN requires a disposable database with Grove migrations applied")
+	}
+	return func() (*Store, error) { return OpenPostgres(dsn) }
+}
+
+func TestAnnotationThreadLifecycle(t *testing.T) {
+	testAnnotationThreadLifecycle(t, sqliteOpen(t))
+}
+
+func TestAnnotationThreadLifecyclePostgres(t *testing.T) {
+	testAnnotationThreadLifecycle(t, postgresOpen(t))
+}
+
+func testAnnotationThreadLifecycle(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "hello world")
+
+	// Permission gate: commenting requires the commenter capability.
+	if _, err := s.CreateThread(docID, actor, nil, "hi", "", false); !isCode(err, annotation.CodePermissionDenied) {
+		t.Fatalf("create without canComment: %v", err)
+	}
+
+	anchor := &annotation.Anchor{NodeID: "p", From: 0, To: 5}
+	thread, err := s.CreateThread(docID, actor, anchor, "hi", "k1", true)
+	if err != nil || thread.Version != 1 || len(thread.Messages) != 1 || thread.Orphaned {
+		t.Fatalf("create: %+v, %v", thread, err)
+	}
+	if thread.Messages[0].Body != "hi" {
+		t.Fatalf("first message body = %q", thread.Messages[0].Body)
+	}
+
+	// Keyed replay returns the same thread; a different request under the same
+	// key is an idempotency mismatch.
+	replayed, err := s.CreateThread(docID, actor, anchor, "hi", "k1", true)
+	if err != nil || replayed.ID != thread.ID {
+		t.Fatalf("keyed replay: %+v, %v", replayed, err)
+	}
+	if _, err := s.CreateThread(docID, actor, anchor, "different", "k1", true); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("idempotency mismatch: %v", err)
+	}
+
+	// Reply appends; the thread now has two messages.
+	thread, err = s.Reply(docID, thread.ID, actor, "there", "", true)
+	if err != nil || len(thread.Messages) != 2 {
+		t.Fatalf("reply: %+v, %v", thread, err)
+	}
+	first, second := thread.Messages[0].ID, thread.Messages[1].ID
+
+	// Edit under CAS, then a stale edit returns the current thread + conflict.
+	thread, err = s.EditMessage(docID, thread.ID, first, actor, "edited", 1, true)
+	if err != nil || thread.Messages[0].Body != "edited" || thread.Messages[0].Version != 2 {
+		t.Fatalf("edit: %+v, %v", thread, err)
+	}
+	current, err := s.EditMessage(docID, thread.ID, first, actor, "stale", 1, true)
+	if !isCode(err, annotation.CodeConflict) || current == nil || current.Messages[0].Body != "edited" {
+		t.Fatalf("stale edit must return current entity + conflict: %+v, %v", current, err)
+	}
+
+	// Delete is a tombstone: body withheld, order preserved.
+	thread, err = s.DeleteMessage(docID, thread.ID, second, actor, 1, true)
+	if err != nil || len(thread.Messages) != 2 || !thread.Messages[1].Deleted || thread.Messages[1].Body != "" {
+		t.Fatalf("delete tombstone: %+v, %v", thread, err)
+	}
+
+	// Resolve / reopen under CAS.
+	thread, err = s.ResolveThread(docID, thread.ID, actor, thread.Version, true)
+	if err != nil || !thread.Resolved || thread.ResolvedBy != actor {
+		t.Fatalf("resolve: %+v, %v", thread, err)
+	}
+	if _, err := s.ResolveThread(docID, thread.ID, actor, thread.Version, true); !isCode(err, annotation.CodeConflict) {
+		t.Fatalf("double resolve must conflict: %v", err)
+	}
+	thread, err = s.ReopenThread(docID, thread.ID, actor, thread.Version, true)
+	if err != nil || thread.Resolved {
+		t.Fatalf("reopen: %+v, %v", thread, err)
+	}
+
+	// Status filters.
+	openThreads, err := s.ListThreads(docID, "open")
+	if err != nil || len(openThreads) != 1 {
+		t.Fatalf("list open: %+v, %v", openThreads, err)
+	}
+	resolved, err := s.ListThreads(docID, "resolved")
+	if err != nil || len(resolved) != 0 {
+		t.Fatalf("list resolved: %+v, %v", resolved, err)
+	}
+}
+
+func TestAnnotationEagerAnchorTransform(t *testing.T) {
+	testAnnotationEagerAnchorTransform(t, sqliteOpen(t))
+}
+
+func TestAnnotationEagerAnchorTransformPostgres(t *testing.T) {
+	testAnnotationEagerAnchorTransform(t, postgresOpen(t))
+}
+
+func testAnnotationEagerAnchorTransform(t *testing.T, open func() (*Store, error)) {
+	cases := []struct {
+		name     string
+		text     string
+		anchor   annotation.Anchor
+		cmd      document.Command
+		want     annotation.Anchor
+		orphaned bool
+	}{
+		{
+			name: "insert inside grows the range", text: "abcd",
+			anchor: annotation.Anchor{NodeID: "p", From: 0, To: 2},
+			cmd:    document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 1, To: 1}, Text: "x"},
+			want:   annotation.Anchor{NodeID: "p", From: 0, To: 3},
+		},
+		{
+			name: "insert at from shifts right", text: "abcd",
+			anchor: annotation.Anchor{NodeID: "p", From: 0, To: 2},
+			cmd:    document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "x"},
+			want:   annotation.Anchor{NodeID: "p", From: 1, To: 3},
+		},
+		{
+			name: "insert at to is excluded", text: "abcd",
+			anchor: annotation.Anchor{NodeID: "p", From: 0, To: 2},
+			cmd:    document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 2, To: 2}, Text: "x"},
+			want:   annotation.Anchor{NodeID: "p", From: 0, To: 2},
+		},
+		{
+			name: "overlapping delete clamps to survivors", text: "abcd",
+			anchor: annotation.Anchor{NodeID: "p", From: 0, To: 3},
+			cmd:    document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 1, To: 3}, Text: ""},
+			want:   annotation.Anchor{NodeID: "p", From: 0, To: 1},
+		},
+		{
+			name: "fully deleted range orphans and freezes", text: "abcd",
+			anchor: annotation.Anchor{NodeID: "p", From: 0, To: 4},
+			cmd:    document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 0, To: 4}, Text: ""},
+			want:   annotation.Anchor{NodeID: "p", From: 0, To: 4}, orphaned: true,
+		},
+		{
+			name: "split clamps to the retained block", text: "abcd",
+			anchor: annotation.Anchor{NodeID: "p", From: 0, To: 3},
+			cmd:    document.Command{Type: document.CmdSplitBlock, Target: document.Target{NodeID: "p", From: 2}, NewID: "q"},
+			want:   annotation.Anchor{NodeID: "p", From: 0, To: 2},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, actor, docID := annotationFixture(t, open, tc.text)
+			a := tc.anchor
+			thread, err := s.CreateThread(docID, actor, &a, "note", "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SubmitCommand(docID, actor, 1, "edit-"+tc.name, tc.cmd); err != nil {
+				t.Fatalf("accept content: %v", err)
+			}
+			// The anchor transform committed atomically with the content accept.
+			got, err := s.GetThread(docID, thread.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Anchor == nil || *got.Anchor != tc.want || got.Orphaned != tc.orphaned {
+				t.Fatalf("anchor = %+v orphaned=%v, want %+v orphaned=%v", got.Anchor, got.Orphaned, tc.want, tc.orphaned)
+			}
+			if _, rev, err := s.HeadSnapshot(docID); err != nil || rev != 2 {
+				t.Fatalf("head after accept = %d, %v", rev, err)
+			}
+			// Orphan rows are preserved, never auto-deleted.
+			if tc.orphaned {
+				threads, err := s.ListThreads(docID, "all")
+				if err != nil || len(threads) != 1 {
+					t.Fatalf("orphan thread must be kept: %+v, %v", threads, err)
+				}
+			}
+		})
+	}
+
+	// Merge follows the anchor into the previous sibling at the pre-merge offset.
+	t.Run("merge follows into previous sibling", func(t *testing.T) {
+		s, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		tenant, _ := s.CreateTenant("merge")
+		actor, _ := s.CreatePrincipal("human", "author")
+		env := document.NewEnvelope()
+		a := document.NewParagraph("a")
+		a.Content = []*document.Node{document.NewText("XY")}
+		p := document.NewParagraph("p")
+		p.Content = []*document.Node{document.NewText("abcd")}
+		env.Content.Content = []*document.Node{a, p}
+		doc, err := s.CreateDocument(tenant, actor, "document", "Test", nil, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		anchor := annotation.Anchor{NodeID: "p", From: 0, To: 2}
+		thread, err := s.CreateThread(doc.ID, actor, &anchor, "note", "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		merge := document.Command{Type: document.CmdMergeWithPrevious, Target: document.Target{NodeID: "p"}}
+		if _, err := s.SubmitCommand(doc.ID, actor, 1, "merge", merge); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetThread(doc.ID, thread.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := annotation.Anchor{NodeID: "a", From: 2, To: 4}
+		if got.Anchor == nil || *got.Anchor != want || got.Orphaned {
+			t.Fatalf("merge anchor = %+v orphaned=%v, want %+v", got.Anchor, got.Orphaned, want)
+		}
+	})
+
+	// The collaborative accept path transforms anchors in the same transaction.
+	t.Run("collaborative accept transforms anchors", func(t *testing.T) {
+		s, _, actor, docID := annotationFixture(t, open, "abcd")
+		anchor := annotation.Anchor{NodeID: "p", From: 0, To: 2}
+		thread, err := s.CreateThread(docID, actor, &anchor, "note", "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 1, To: 1}, Text: "x"}
+		if _, err := s.SubmitCollaborativeCommand(docID, actor, 1, "collab-edit", cmd); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetThread(docID, thread.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := annotation.Anchor{NodeID: "p", From: 0, To: 3}
+		if got.Anchor == nil || *got.Anchor != want {
+			t.Fatalf("collaborative anchor = %+v, want %+v", got.Anchor, want)
+		}
+	})
+}
+
+func TestSuggestionLifecycle(t *testing.T) {
+	testSuggestionLifecycle(t, sqliteOpen(t))
+}
+
+func TestSuggestionLifecyclePostgres(t *testing.T) {
+	testSuggestionLifecycle(t, postgresOpen(t))
+}
+
+func testSuggestionLifecycle(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+
+	if _, err := s.ProposeSuggestion(docID, actor, document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 2, To: 2}, Text: "X"}, 1, "", false); !isCode(err, annotation.CodePermissionDenied) {
+		t.Fatalf("propose without canWrite: %v", err)
+	}
+
+	cmd := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 2, To: 2}, Text: "X"}
+	sg, err := s.ProposeSuggestion(docID, actor, cmd, 1, "sk1", true)
+	if err != nil || sg.Status != annotation.StatusOpen || sg.Version != 1 || sg.Anchor == nil {
+		t.Fatalf("propose: %+v, %v", sg, err)
+	}
+	// A read holds no intent.
+	read := document.Command{Type: document.CmdRead, Target: document.Target{NodeID: "p"}}
+	if _, err := s.ProposeSuggestion(docID, actor, read, 1, "", true); !isCode(err, document.CodeInvalidCommand) {
+		t.Fatalf("propose read must be rejected: %v", err)
+	}
+	// Keyed replay + mismatch.
+	replayed, err := s.ProposeSuggestion(docID, actor, cmd, 1, "sk1", true)
+	if err != nil || replayed.ID != sg.ID {
+		t.Fatalf("keyed replay: %+v, %v", replayed, err)
+	}
+	other := cmd
+	other.Text = "Y"
+	if _, err := s.ProposeSuggestion(docID, actor, other, 1, "sk1", true); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("idempotency mismatch: %v", err)
+	}
+
+	// Accept runs the held command at the current head and records the acceptor.
+	accepted, written, err := s.AcceptSuggestion(docID, sg.ID, actor, 1, true)
+	if err != nil || accepted.Status != annotation.StatusAccepted || accepted.ResultRevision != 2 || accepted.AuthorID != actor {
+		t.Fatalf("accept: %+v written=%+v err=%v", accepted, written, err)
+	}
+	if written == nil || written.Revision != 2 {
+		t.Fatalf("accept must advance head: %+v", written)
+	}
+	env, rev, err := s.HeadSnapshot(docID)
+	if err != nil || rev != 2 {
+		t.Fatalf("head after accept = %d, %v", rev, err)
+	}
+	if got := string(env.Content.Content[0].TextRunes()); got != "abXcd" {
+		t.Fatalf("accepted text = %q, want abXcd", got)
+	}
+	// A decided suggestion cannot be decided again; conflict carries the entity.
+	current, _, err := s.AcceptSuggestion(docID, sg.ID, actor, 1, true)
+	if !isCode(err, annotation.CodeConflict) || current == nil || current.Status != annotation.StatusAccepted {
+		t.Fatalf("re-accept must conflict with current entity: %+v, %v", current, err)
+	}
+
+	// Reject and withdraw are status transitions only.
+	sg2, err := s.ProposeSuggestion(docID, actor, cmd, 2, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := s.RejectSuggestion(docID, sg2.ID, actor, 1, true)
+	if err != nil || rejected.Status != annotation.StatusRejected {
+		t.Fatalf("reject: %+v, %v", rejected, err)
+	}
+	sg3, err := s.ProposeSuggestion(docID, actor, cmd, 2, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withdrawn, err := s.WithdrawSuggestion(docID, sg3.ID, actor, 1, true)
+	if err != nil || withdrawn.Status != annotation.StatusWithdrawn {
+		t.Fatalf("withdraw: %+v, %v", withdrawn, err)
+	}
+	if _, rev, err := s.HeadSnapshot(docID); err != nil || rev != 2 {
+		t.Fatalf("reject/withdraw must not advance head = %d, %v", rev, err)
+	}
+
+	// An unresolvable stale accept leaves the suggestion open with a conflict.
+	structural := document.Command{Type: document.CmdSplitBlock, Target: document.Target{NodeID: "p", From: 2}, NewID: "q"}
+	sg4, err := s.ProposeSuggestion(docID, actor, structural, 2, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SubmitCommand(docID, actor, 2, "advance", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "z"}); err != nil {
+		t.Fatal(err)
+	}
+	stale, _, err := s.AcceptSuggestion(docID, sg4.ID, actor, 1, true)
+	if !isCode(err, annotation.CodeConflict) || stale == nil || stale.Status != annotation.StatusOpen {
+		t.Fatalf("stale structural accept must stay open + conflict: %+v, %v", stale, err)
+	}
+}
+
+func TestAnnotationSQLiteUpgrade(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "upgrade.db")
+	first, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant, _ := first.CreateTenant("upgrade")
+	actor, _ := first.CreatePrincipal("human", "author")
+	env := document.NewEnvelope()
+	env.Content.Content = []*document.Node{document.NewParagraph("p")}
+	doc, err := first.CreateDocument(tenant, actor, "document", "Test", nil, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := first.CreateThread(doc.ID, actor, nil, "persisted", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Close()
+
+	second, err := Open(file)
+	if err != nil {
+		t.Fatalf("reopen upgraded catalog: %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	got, err := second.GetThread(doc.ID, thread.ID)
+	if err != nil || len(got.Messages) != 1 || got.Messages[0].Body != "persisted" {
+		t.Fatalf("thread after upgrade: %+v, %v", got, err)
+	}
+}
