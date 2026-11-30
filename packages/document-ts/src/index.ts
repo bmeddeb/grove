@@ -14,4 +14,5 @@ export * from "./revision-history.js";
 export * from "./annotation-core.js";
 export * from "./annotation-client.js";
 export * from "./comment-panel.js";
+export * from "./suggestion-review.js";
 export { GroveEditorView, type GroveEditorViewProps } from "./react.js";

@@ -3,6 +3,7 @@ import { NodeSelection, TextSelection, type Selection, type Transaction } from "
 import type { CollaborationSession, CollaborationState } from "./collaboration.js";
 import { mountCollaborationReview } from "./collaboration-review.js";
 import { mountCommentPanel } from "./comment-panel.js";
+import { mountSuggestionReview } from "./suggestion-review.js";
 import type { AnnotationClient } from "./annotation-client.js";
 import { fromPM } from "./convert.js";
 import { apply, canonicalJSON, normalize, type Command, type Envelope, type Target } from "./document.js";
@@ -220,6 +221,14 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
     principalId: opts.principalId,
     focusEditor: () => editor?.view?.focus(),
   });
+  const destroySuggestions = opts.annotations && mountSuggestionReview({
+    element: opts.element,
+    client: opts.annotations,
+    session: opts.session,
+    getSelection: () => editor?.selectionRangeTarget() ?? null,
+    principalId: opts.principalId,
+    focusEditor: () => editor?.view?.focus(),
+  });
   const history = opts.revisionHistory && mountDocumentRevisionHistory({
     element: opts.element, client: opts.revisionHistory, session: opts.session, resolveImage: opts.resolveImage,
   });
@@ -228,6 +237,7 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
     get unsupportedDraft() { return unsupportedDraft; },
     destroy() {
       history?.destroy();
+      destroySuggestions?.();
       destroyComments?.();
       destroyReview();
       unsub();
