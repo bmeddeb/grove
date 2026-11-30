@@ -215,6 +215,10 @@ export class GroveGrid {
     return this.formulaBarText().replace(/[\r\n]/g, "");
   }
 
+  private hasFormulaBarDraft(): boolean {
+    return this.formulaBarDirty || this.blockedDraft === "formulaBar";
+  }
+
   hash(): string {
     return contentHash(this.env);
   }
@@ -525,7 +529,7 @@ export class GroveGrid {
     if (inline && this.inlineDraftSubmit) this.inlineDraftSawSnapshot = true;
     const { row, col } = inline ?? this.active;
     const before = this.cellAt(row, col);
-    const formulaDraft = !inline && bar && (this.blockedDraft === "formulaBar" || this.formulaBarDirty ||
+    const formulaDraft = !inline && bar && (this.hasFormulaBarDraft() ||
       (bar.ownerDocument.activeElement === bar && bar.value !== cellText(before).replace(/[\r\n]/g, "")));
     const text = inline?.text ?? (formulaDraft ? bar.value : undefined);
 
@@ -902,6 +906,9 @@ export class GroveGrid {
   // ---- context menu & action errors ----
 
   private openStructureMenu(kind: "row" | "col" | "cell", row: number, col: number, x: number, y: number): void {
+    // The actions use the clicked coordinate. Keep the current selection and
+    // captured edit context while either editor has a draft.
+    if (!this.editing && !this.hasFormulaBarDraft()) this.setActive(row, col);
     const items: { label: string; run: () => void }[] = [];
     if (kind === "row" || kind === "cell") {
       items.push(
@@ -1017,7 +1024,7 @@ export class GroveGrid {
     this.menu = undefined;
     this.menuCleanup?.();
     this.menuCleanup = undefined;
-    if (had && this.root) this.root.focus();
+    if (had) (this.hasFormulaBarDraft() ? this.formulaBar : this.root)?.focus();
   }
 
   private showActionError(message: string): void {
@@ -1099,7 +1106,6 @@ export class GroveGrid {
       });
       th.addEventListener("contextmenu", (e) => {
         e.preventDefault();
-        if (!this.editing) this.setActive(this.active.row, c);
         this.openStructureMenu("col", this.active.row, c, e.clientX, e.clientY);
       });
       headRow.appendChild(th);
@@ -1122,7 +1128,6 @@ export class GroveGrid {
       });
       rh.addEventListener("contextmenu", (e) => {
         e.preventDefault();
-        if (!this.editing) this.setActive(r, this.active.col);
         this.openStructureMenu("row", r, this.active.col, e.clientX, e.clientY);
       });
       tr.appendChild(rh);
@@ -1198,7 +1203,6 @@ export class GroveGrid {
         });
         td.addEventListener("contextmenu", (e) => {
           e.preventDefault();
-          if (!this.editing) this.setActive(r, c);
           this.openStructureMenu("cell", r, c, e.clientX, e.clientY);
         });
         td.addEventListener("dblclick", () => {

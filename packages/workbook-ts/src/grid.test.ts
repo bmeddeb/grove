@@ -772,6 +772,49 @@ test("GROVE-134: right-click sequence on cell and headers preserves the draft", 
   grid.destroy();
 });
 
+test("GROVE-142: secondary menus leave the formula-bar draft on its opening cell", (t) => {
+  const { grid, cmds, el } = domGrid([
+    { row: 0, col: 0, value: "opening value" },
+    { row: 0, col: 1, value: "neighbor" },
+  ]);
+  t.after(() => { grid.destroy(); el.remove(); });
+  const input = el.querySelector<HTMLInputElement>(".grove-grid-formulainput")!;
+  input.focus();
+  input.value = "=1+2";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const selection = grid.getSelection();
+
+  for (const { selector, rows, cols } of [
+    { selector: 'td[data-row="0"][data-col="1"]', rows: true, cols: true },
+    { selector: 'th.grove-grid-rowhead[data-row="1"]', rows: true, cols: false },
+    { selector: 'th.grove-grid-colhead[data-col="1"]', rows: false, cols: true },
+  ]) {
+    const target = el.querySelector<HTMLElement>(selector)!;
+    target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 }));
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+
+    const menu = el.querySelector<HTMLElement>(".grove-grid-menu")!;
+    assert.ok(menu);
+    const labels = Array.from(menu.querySelectorAll("button"), (button) => button.textContent);
+    assert.equal(labels.includes("Delete row"), rows);
+    assert.equal(labels.includes("Delete column"), cols);
+    assert.equal(input.value, "=1+2");
+    assert.deepEqual(grid.getSelection(), selection);
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(el.querySelector(".grove-grid-menu"), null);
+    assert.equal(document.activeElement, input);
+    assert.equal(input.value, "=1+2");
+    assert.deepEqual(grid.getSelection(), selection);
+    assert.equal(cmds.length, 0);
+  }
+
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.deepEqual(cmds, [{ type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: "=1+2" }]);
+  assert.equal(grid.cellAt(0, 0)?.value, 3);
+  assert.equal(grid.cellAt(0, 1)?.value, "neighbor");
+});
+
 // GROVE-128: a structural edit shifts an open draft with its content and explicitly
 // conflicts a draft whose band is deleted.
 test("GROVE-128: a structural edit shifts an open draft and conflicts a deleted one", () => {

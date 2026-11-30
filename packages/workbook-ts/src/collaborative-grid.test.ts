@@ -343,6 +343,45 @@ for (const scenario of [
   });
 }
 
+test("GROVE-142: dismissing a cell menu preserves the formula draft's collaboration base", (t) => {
+  // After the peer inserts a column, B1 looks unchanged even though the draft belongs
+  // to the cell now at C1. The captured revision lets the server rebase the target.
+  const initial = setCell(setCell(newEnvelope(), 0, 0, "same"), 0, 1, "same");
+  const { element, grid, publishedSelection, session, socket } = mountLiveGrid(t, initial);
+  grid.setActive(0, 1);
+  const win = element.ownerDocument.defaultView!;
+  const input = element.querySelector<HTMLInputElement>(".grove-grid-formulainput")!;
+  input.focus();
+  input.value = "=1+2";
+  input.dispatchEvent(new win.Event("input", { bubbles: true }));
+
+  const target = element.querySelector('td[data-row="0"][data-col="2"]')!;
+  for (const type of ["mousedown", "contextmenu", "mouseup"]) {
+    target.dispatchEvent(new win.MouseEvent(type, { bubbles: true, cancelable: true, button: 2 }));
+  }
+  const menuItem = element.querySelector<HTMLButtonElement>('[role="menuitem"]');
+  assert.ok(menuItem);
+  menuItem.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal(element.querySelector('[role="menu"]'), null);
+  assert.equal(input.value, "=1+2");
+  assert.deepEqual(publishedSelection(), { sheetId: "s1", row: 0, col: 1, toRow: 0, toCol: 1 });
+  assert.deepEqual(session.state.pending, []);
+
+  const shifted = apply(initial, { type: "workbook.insertCols", target: { sheetId: "s1", col: 0, count: 1 } });
+  socket.receive({ type: "snapshot", revision: 2, snapshot: shifted });
+  assert.equal(element.ownerDocument.activeElement, input);
+  assert.equal(input.value, "=1+2");
+  input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+
+  const submit = socket.sent.find((frame) => frame.type === "submit");
+  assert.ok(submit);
+  assert.equal(submit.baseRevision, 1);
+  assert.deepEqual(submit.command, {
+    type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 1 }, value: "=1+2",
+  });
+  assert.equal(grid.cellAt(0, 1)?.value, "same");
+});
+
 test("preserves a queued draft for review when its predecessor acknowledgment skips an invisible insert", (t) => {
   const { element, grid, initial, session, socket } = mountLiveGrid(t, newEnvelope());
   grid.apply({ type: "workbook.setCell", target: { sheetId: "s1", row: 0, col: 0 }, value: "local predecessor" });
