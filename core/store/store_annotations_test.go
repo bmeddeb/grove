@@ -683,6 +683,117 @@ func testRestoreTransformsAnchors(t *testing.T, open func() (*Store, error)) {
 	}
 }
 
+func TestCreateThreadReplaysOriginalResponse(t *testing.T) {
+	testCreateThreadReplaysOriginalResponse(t, sqliteOpen(t))
+}
+
+func TestCreateThreadReplaysOriginalResponsePostgres(t *testing.T) {
+	testCreateThreadReplaysOriginalResponse(t, postgresOpen(t))
+}
+
+// A keyed thread create replays the response it first returned, even after later
+// edits and replies change the live thread. A different request under the same
+// key still mismatches (GROVE-175).
+func testCreateThreadReplaysOriginalResponse(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "hello world")
+	anchor := &annotation.Anchor{NodeID: "p", From: 0, To: 5}
+	created, err := s.CreateThread(docID, actor, anchor, "original", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := created.Messages[0].ID
+	if _, err := s.EditMessage(docID, created.ID, first, actor, "edited", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reply(docID, created.ID, actor, "second", "", true); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.CreateThread(docID, actor, anchor, "original", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.ID != created.ID || replayed.Version != 1 || len(replayed.Messages) != 1 ||
+		replayed.Messages[0].Body != "original" || replayed.Messages[0].Version != 1 {
+		t.Fatalf("keyed create must replay original v1 response: %+v", replayed)
+	}
+	if _, err := s.CreateThread(docID, actor, anchor, "different", "ck", true); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("mismatched create request: %v", err)
+	}
+}
+
+func TestReplyReplaysOriginalResponse(t *testing.T) {
+	testReplyReplaysOriginalResponse(t, sqliteOpen(t))
+}
+
+func TestReplyReplaysOriginalResponsePostgres(t *testing.T) {
+	testReplyReplaysOriginalResponse(t, postgresOpen(t))
+}
+
+// A keyed reply replays the thread snapshot it first returned, even after the
+// reply is edited and further replies are appended (GROVE-175).
+func testReplyReplaysOriginalResponse(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "hello world")
+	thread, err := s.CreateThread(docID, actor, nil, "root", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replied, err := s.Reply(docID, thread.ID, actor, "first reply", "rk", true)
+	if err != nil || len(replied.Messages) != 2 {
+		t.Fatalf("reply: %+v, %v", replied, err)
+	}
+	replyID := replied.Messages[1].ID
+	if _, err := s.EditMessage(docID, thread.ID, replyID, actor, "edited reply", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reply(docID, thread.ID, actor, "third", "", true); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.Reply(docID, thread.ID, actor, "first reply", "rk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replayed.Messages) != 2 || replayed.Messages[1].Body != "first reply" || replayed.Messages[1].Version != 1 {
+		t.Fatalf("keyed reply must replay the original two-message snapshot: %+v", replayed)
+	}
+	if _, err := s.Reply(docID, thread.ID, actor, "different", "rk", true); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("mismatched reply request: %v", err)
+	}
+}
+
+func TestProposeSuggestionReplaysOriginalResponse(t *testing.T) {
+	testProposeSuggestionReplaysOriginalResponse(t, sqliteOpen(t))
+}
+
+func TestProposeSuggestionReplaysOriginalResponsePostgres(t *testing.T) {
+	testProposeSuggestionReplaysOriginalResponse(t, postgresOpen(t))
+}
+
+// A keyed proposal replays the original open suggestion even after it is accepted
+// (status, version, and result revision change on the live row) (GROVE-175).
+func testProposeSuggestionReplaysOriginalResponse(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+	cmd := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 2, To: 2}, Text: "X"}
+	sg, err := s.ProposeSuggestion(docID, actor, cmd, 1, "sk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AcceptSuggestion(docID, sg.ID, actor, 1, true); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	replayed, err := s.ProposeSuggestion(docID, actor, cmd, 1, "sk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.ID != sg.ID || replayed.Status != "open" || replayed.Version != 1 || replayed.ResultRevision != 0 ||
+		replayed.Anchor == nil || replayed.Anchor.From != 2 || replayed.Anchor.To != 2 {
+		t.Fatalf("keyed propose must replay original open v1 suggestion: %+v", replayed)
+	}
+	other := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 3, To: 3}, Text: "Y"}
+	if _, err := s.ProposeSuggestion(docID, actor, other, 1, "sk", true); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("mismatched propose request: %v", err)
+	}
+}
+
 func TestAnnotationSQLiteUpgrade(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "upgrade.db")
 	first, err := Open(file)
@@ -711,5 +822,50 @@ func TestAnnotationSQLiteUpgrade(t *testing.T) {
 	got, err := second.GetThread(doc.ID, thread.ID)
 	if err != nil || len(got.Messages) != 1 || got.Messages[0].Body != "persisted" {
 		t.Fatalf("thread after upgrade: %+v, %v", got, err)
+	}
+}
+
+// A catalog created before migration 0006 lacks response_json; reopening adds it
+// idempotently and keyed replay then returns the original response (GROVE-175).
+func TestAnnotationResponseColumnUpgrade(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "upgrade-resp.db")
+	first, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant, _ := first.CreateTenant("upgrade")
+	actor, _ := first.CreatePrincipal("human", "author")
+	env := document.NewEnvelope()
+	p := document.NewParagraph("p")
+	p.Content = []*document.Node{document.NewText("hello world")}
+	env.Content.Content = []*document.Node{p}
+	doc, err := first.CreateDocument(tenant, actor, "document", "Test", nil, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a pre-0006 catalog by removing the response column.
+	for _, table := range []string{"comment_thread", "comment_message", "suggestion"} {
+		if _, err := first.db.Exec("ALTER TABLE " + table + " DROP COLUMN response_json"); err != nil {
+			t.Fatalf("simulate pre-0006 catalog: %v", err)
+		}
+	}
+	_ = first.Close()
+
+	second, err := Open(file)
+	if err != nil {
+		t.Fatalf("reopen must add response_json: %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	anchor := &annotation.Anchor{NodeID: "p", From: 0, To: 5}
+	created, err := second.CreateThread(doc.ID, actor, anchor, "original", "ck", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.EditMessage(doc.ID, created.ID, created.Messages[0].ID, actor, "edited", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := second.CreateThread(doc.ID, actor, anchor, "original", "ck", true)
+	if err != nil || len(replayed.Messages) != 1 || replayed.Messages[0].Body != "original" {
+		t.Fatalf("replay after column upgrade: %+v, %v", replayed, err)
 	}
 }

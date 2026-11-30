@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 
 	"github.com/bmeddeb/grove/core/workbook"
@@ -46,7 +47,47 @@ func (s *Store) migrateSQLite() error {
 	if _, err := tx.Exec(sqliteAnnotationSchema); err != nil {
 		return err
 	}
+	if err := upgradeAnnotationResponses(tx); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// upgradeAnnotationResponses adds the response_json column (GROVE-175) to
+// annotation tables created before migration 0006. CREATE TABLE IF NOT EXISTS
+// leaves an existing table untouched, so the column is added idempotently here.
+func upgradeAnnotationResponses(tx *storeTx) error {
+	for _, table := range []string{"comment_thread", "comment_message", "suggestion"} {
+		rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+		if err != nil {
+			return err
+		}
+		present := false
+		for rows.Next() {
+			var cid int
+			var name, typ string
+			var notNull, pk int
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			if name == "response_json" {
+				present = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if !present {
+			if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN response_json TEXT"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 const sqliteUnitSchema = `

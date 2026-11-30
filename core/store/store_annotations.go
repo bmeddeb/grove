@@ -17,14 +17,15 @@ import (
 
 // sqliteAnnotationSchema upgrades an existing SQLite catalog with the durable
 // comment and suggestion entities (GROVE-41 S3). It mirrors
-// migrations/0005_comments_suggestions.sql; flags are stored as 0/1 integers so
-// both drivers bind them identically.
+// migrations/0005_comments_suggestions.sql plus the response_json column added
+// by 0006_annotation_responses.sql; flags are stored as 0/1 integers so both
+// drivers bind them identically.
 const sqliteAnnotationSchema = `
 CREATE TABLE IF NOT EXISTS comment_thread (
   id TEXT PRIMARY KEY, document_id TEXT, tenant_id TEXT, anchor TEXT,
   orphaned INT NOT NULL DEFAULT 0, resolved INT NOT NULL DEFAULT 0,
   created_by TEXT, created_at TIMESTAMP, resolved_by TEXT, resolved_at TIMESTAMP,
-  version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT,
+  version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT, response_json TEXT,
   FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS comment_thread_idempotency ON comment_thread (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -33,7 +34,7 @@ CREATE TABLE IF NOT EXISTS comment_message (
   id TEXT PRIMARY KEY, thread_id TEXT, document_id TEXT, tenant_id TEXT,
   author_id TEXT, created_at TIMESTAMP, edited_at TIMESTAMP, body TEXT NOT NULL,
   deleted INT NOT NULL DEFAULT 0, version INT NOT NULL DEFAULT 1,
-  idempotency_key TEXT, request_hash TEXT,
+  idempotency_key TEXT, request_hash TEXT, response_json TEXT,
   FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id),
   FOREIGN KEY (thread_id) REFERENCES comment_thread (id)
 );
@@ -44,7 +45,7 @@ CREATE TABLE IF NOT EXISTS suggestion (
   base_revision INT NOT NULL, anchor TEXT, orphaned INT NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'open', author_id TEXT, created_at TIMESTAMP,
   decided_by TEXT, decided_at TIMESTAMP, result_revision INT,
-  version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT,
+  version INT NOT NULL DEFAULT 1, idempotency_key TEXT, request_hash TEXT, response_json TEXT,
   FOREIGN KEY (document_id, tenant_id) REFERENCES unit (id, tenant_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS suggestion_idempotency ON suggestion (document_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -96,25 +97,51 @@ func unmarshalAnchor(ns sql.NullString) *annotation.Anchor {
 	return &a
 }
 
-// replayAnnotation returns the stored entity id for a repeated create key. A
-// key bound to a different request is an idempotency mismatch, exactly like
-// DOCUMENT_OPERATION. The table name is a fixed literal, never user input.
-func replayAnnotation(tx *storeTx, table, docID, key, fingerprint string) (string, bool, error) {
+// replayAnnotation returns the stored entity id and original response for a
+// repeated create key. A key bound to a different request is an idempotency
+// mismatch, exactly like DOCUMENT_OPERATION. The table name is a fixed literal,
+// never user input. A null response (rows created before migration 0006) leaves
+// the caller to reload the live entity (GROVE-175).
+func replayAnnotation(tx *storeTx, table, docID, key, fingerprint string) (string, sql.NullString, bool, error) {
 	if key == "" {
-		return "", false, nil
+		return "", sql.NullString{}, false, nil
 	}
 	var id, hash string
-	err := tx.QueryRow("SELECT id, request_hash FROM "+table+" WHERE document_id=? AND idempotency_key=?", docID, key).Scan(&id, &hash)
+	var response sql.NullString
+	err := tx.QueryRow("SELECT id, request_hash, response_json FROM "+table+" WHERE document_id=? AND idempotency_key=?", docID, key).Scan(&id, &hash, &response)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return "", sql.NullString{}, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", sql.NullString{}, false, err
 	}
 	if hash != fingerprint {
-		return "", false, ErrIdempotencyMismatch
+		return "", sql.NullString{}, false, ErrIdempotencyMismatch
 	}
-	return id, true, nil
+	return id, response, true, nil
+}
+
+// storeAnnotationResponse records the exact response a keyed create first
+// returned, atomically with the create, so an identical retry replays that
+// outcome rather than the live entity (GROVE-175). The table name is a fixed
+// literal, never user input.
+func storeAnnotationResponse(tx *storeTx, table, id string, response any) error {
+	b, err := json.Marshal(response)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE "+table+" SET response_json=? WHERE id=?", string(b), id)
+	return err
+}
+
+// decodeThreadResponse rebuilds the thread snapshot a keyed create or reply
+// first returned (GROVE-175).
+func decodeThreadResponse(stored string) (*annotation.Thread, error) {
+	var t annotation.Thread
+	if err := json.Unmarshal([]byte(stored), &t); err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -257,9 +284,12 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 	if err != nil {
 		return nil, err
 	}
-	if id, replayed, err := replayAnnotation(tx, "comment_thread", docID, key, fp); err != nil {
+	if id, response, replayed, err := replayAnnotation(tx, "comment_thread", docID, key, fp); err != nil {
 		return nil, err
 	} else if replayed {
+		if response.Valid {
+			return decodeThreadResponse(response.String)
+		}
 		return s.threadWithMessages(tx, docID, id)
 	}
 	if anchor != nil {
@@ -283,10 +313,19 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 		messageID, threadID, docID, locked.tenantID, actor, now, normalized); err != nil {
 		return nil, err
 	}
+	created, err := s.threadWithMessages(tx, docID, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
+		if err := storeAnnotationResponse(tx, "comment_thread", threadID, created); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.threadWithMessages(s.db, docID, threadID)
+	return created, nil
 }
 
 // Reply appends a message to a thread and returns the full thread.
@@ -319,22 +358,35 @@ func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool)
 	} else if err != nil {
 		return nil, err
 	}
-	if id, replayed, err := replayAnnotation(tx, "comment_message", docID, key, fp); err != nil {
+	if id, response, replayed, err := replayAnnotation(tx, "comment_message", docID, key, fp); err != nil {
 		return nil, err
 	} else if replayed {
+		if response.Valid {
+			return decodeThreadResponse(response.String)
+		}
 		_ = id
 		return s.threadWithMessages(tx, docID, threadID)
 	}
 	now := time.Now()
+	messageID := s.nextID()
 	if _, err := tx.Exec(`INSERT INTO comment_message (id,thread_id,document_id,tenant_id,author_id,created_at,body,deleted,version,idempotency_key,request_hash)
 		VALUES (?,?,?,?,?,?,?,0,1,?,?)`,
-		s.nextID(), threadID, docID, locked.tenantID, actor, now, normalized, nullableKey(key), fp); err != nil {
+		messageID, threadID, docID, locked.tenantID, actor, now, normalized, nullableKey(key), fp); err != nil {
 		return nil, err
+	}
+	replied, err := s.threadWithMessages(tx, docID, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
+		if err := storeAnnotationResponse(tx, "comment_message", messageID, replied); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.threadWithMessages(s.db, docID, threadID)
+	return replied, nil
 }
 
 // EditMessage replaces a live message body under CAS. On a stale baseVersion it
@@ -561,9 +613,16 @@ func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, bas
 	if err != nil {
 		return nil, err
 	}
-	if id, replayed, err := replayAnnotation(tx, "suggestion", docID, key, fp); err != nil {
+	if id, response, replayed, err := replayAnnotation(tx, "suggestion", docID, key, fp); err != nil {
 		return nil, err
 	} else if replayed {
+		if response.Valid {
+			var sg annotation.Suggestion
+			if err := json.Unmarshal([]byte(response.String), &sg); err != nil {
+				return nil, err
+			}
+			return &sg, nil
+		}
 		return s.getSuggestionTx(tx, docID, id)
 	}
 	if baseRevision > locked.revision {
@@ -596,10 +655,19 @@ func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, bas
 		id, docID, locked.tenantID, string(payload), baseRevision, marshalAnchor(anchor), b2i(orphaned), actor, now, nullableKey(key), fp); err != nil {
 		return nil, err
 	}
+	proposed, err := s.getSuggestionTx(tx, docID, id)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
+		if err := storeAnnotationResponse(tx, "suggestion", id, proposed); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.GetSuggestion(docID, id)
+	return proposed, nil
 }
 
 // GetSuggestion reads one suggestion.
