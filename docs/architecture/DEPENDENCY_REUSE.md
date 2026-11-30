@@ -45,8 +45,9 @@ the ZIP and XML APIs used for DOCX. [Go manifest](../../go.mod) · [Checksums](.
 | `@grove/document-ts` | `@noble/hashes` `2.2.0` | Browser-compatible content hashing | MIT |
 | `@grove/document-ts` | `prosemirror-commands` `1.7.2`, `prosemirror-history` `1.5.2`, `prosemirror-keymap` `1.2.3`, `prosemirror-model` `1.25.13`, `prosemirror-state` `1.4.4`, `prosemirror-view` `1.44.0` | Editor model and interaction | MIT |
 | `@grove/document-ts` | `react` `19.3.1`, `react-dom` `19.3.1` | React embedding | MIT |
-| `@grove/document-ts` | `jsdom` `31.0.1` | DOM test harness. Listed under dependencies in the current manifest. | MIT |
-| `@grove/document-ts` | `@types/jsdom` `30.0.0`, `@types/node` `26.6.11`, `@types/react` `19.3.3`, `@types/react-dom` `19.3.0` | Build and test types | MIT |
+| `@grove/document-ts` | `@types/react` `19.3.3` | Public declarations for the React adapter | MIT |
+| `@grove/document-ts` | `jsdom` `31.0.1` | DOM test harness | MIT |
+| `@grove/document-ts` | `@types/jsdom` `30.0.0`, `@types/node` `26.6.11`, `@types/react-dom` `19.3.0` | Build and test types | MIT |
 | `@grove/document-ts` | `esbuild` `0.28.2` | Browser bundle regression test | MIT |
 | `@grove/document-ts`, `@grove/agent` | `typescript` `5.9.3` | Compiler | Apache-2.0 |
 | `@grove/agent` | `@types/node` `22.20.7` | Build and test types | MIT |
