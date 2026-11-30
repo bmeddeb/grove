@@ -36,7 +36,7 @@ func dialAnnotationTestSocket(t *testing.T, f syncFixture, configure func(*syncB
 	})
 	server := newSyncTestServer(t, mux)
 	return dialSync(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/documents/"+f.docID+"/sync",
-		&websocket.DialOptions{Subprotocols: []string{syncProtocol, syncAuthPrefix + syncToken(t, f.tokens, f.viewer)}})
+		&websocket.DialOptions{Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + syncToken(t, f.tokens, f.viewer)}})
 }
 
 func pauseFirstAnnotationPoll(ctx context.Context, entered, release chan struct{}) func(*syncBackend[document.Envelope, document.Command, document.Target]) {

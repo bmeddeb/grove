@@ -1,0 +1,412 @@
+[
+ {
+  "name": "U+0344 after 28 marks fences as one source rune",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "q̈́̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "ccc84f1be423bbb243b0fbb90ec88dd087e3f6bd3f618792ae3cc615de55284c",
+   "runeLen": 39,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 37
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "U+0F73 after 28 marks fences as one source rune",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "qཱི̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "f43ad812f2570db4dfedc21011b20266a007b2915c168b56506f37429eaa11f3",
+   "runeLen": 39,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 37
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "U+0344 after 29 marks fences as one source rune",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "q̈́̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "19664ec7ce1f314b73b7f59bb643d7758198995d8029fa3baa23151a36f645c9",
+   "runeLen": 41,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 39
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "U+0F73 after 29 marks fences as one source rune",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "qཱི̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "6bd84d4ca94092535250458bc19b8530edb58d3d4d7abad2128957cf4f6fe830",
+   "runeLen": 41,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 39
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "U+0344 after 30 marks fences as one source rune",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "q̈́̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "8844fb20f1ae7b065a897d34f02d3e9b5a310ff4b69a98839d0c0ec3fbe212cc",
+   "runeLen": 42,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 40
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "U+0F73 after 30 marks fences as one source rune",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "qཱི̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "7d9374d4475796bafae95b7bf5e0d7ddff5c3c58ef6fcfebf27ed6fa136ff8c9",
+   "runeLen": 42,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 40
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "U+0344 after 31 marks fences as one source rune",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "q̈́̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "b3ec4bef9cbc2199cb99c783da573249c082dca28d53fc654ab5841cbc2fc895",
+   "runeLen": 43,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 41
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "U+0F73 after 31 marks fences as one source rune",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "qཱི̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "8c20b62c036584fb722c40cbe2d2fd931f51b8d96173a00f0a29102079744332",
+   "runeLen": 43,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 41
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "two decomposable marks overflow together",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "q̈́̈́̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "b788808d85ae2c1be2dde8da7c8817d01bf9a2b79ac86c9acb32e1d98fd71326",
+   "runeLen": 43,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 41
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "source CGJ resets the fence count",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "text": "q̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕̕͏ཱི"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "6bd84d4ca94092535250458bc19b8530edb58d3d4d7abad2128957cf4f6fe830",
+   "runeLen": 41,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 39
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "130000-mark run",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "textRepeat": {
+     "rune": "̕",
+     "count": 130000,
+     "prefix": "q"
+    }
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "e02e2f718f202089b6fc265dd594af5ee80ab156d24d901da5555e68bc80154f",
+   "runeLen": 134342,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 134340
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "150000-character ASCII run",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "textRepeat": {
+     "rune": "a",
+     "count": 150000
+    }
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "f762a9909c26f76be4277b96959847270d8aceb65152a9fc2dea96f584b8c7ad",
+   "runeLen": 150008,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 150006
+   },
+   "orphaned": false
+  }
+ },
+ {
+  "name": "150000-character ASCII run then bold",
+  "baseText": "abcdefgh",
+  "commands": [
+   {
+    "type": "document.insertText",
+    "target": {
+     "nodeId": "p1",
+     "from": 4,
+     "to": 4
+    },
+    "textRepeat": {
+     "rune": "a",
+     "count": 150000
+    }
+   },
+   {
+    "type": "document.formatRange",
+    "target": {
+     "nodeId": "p1",
+     "from": 0,
+     "to": 150008
+    },
+    "mark": "bold",
+    "action": "add"
+   }
+  ],
+  "anchor": {
+   "nodeId": "p1",
+   "from": 2,
+   "to": 6
+  },
+  "expect": {
+   "hash": "748c19c3756f12404db2214933f7c203d17dea0dcaf4242671b4c0122f00862a",
+   "runeLen": 150008,
+   "anchor": {
+    "nodeId": "p1",
+    "from": 2,
+    "to": 150006
+   },
+   "orphaned": false
+  }
+ }
+]

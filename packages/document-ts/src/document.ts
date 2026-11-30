@@ -785,7 +785,7 @@ function toggleList(e: Envelope, cmd: Command): void {
     if (before.length) beforeItems.push({ type: "listItem", content: before });
     const afterItems: GNode[] = [];
     if (after.length) afterItems.push({ type: "listItem", content: after });
-    afterItems.push(...list.content!.slice(liIdx + 1));
+    for (const rest of list.content!.slice(liIdx + 1)) afterItems.push(rest);
     const replacement: GNode[] = [];
     if (beforeItems.length)
       replacement.push({ type: list.type, ...(list.attrs ? { attrs: { ...list.attrs } } : {}), content: beforeItems });

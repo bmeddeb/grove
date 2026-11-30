@@ -69,24 +69,32 @@ function decomposeAtoms(rs: readonly number[], srcBase = 0): Atom[] {
   return out;
 }
 
-// insertCGJFences mirrors norm.streamSafe: a generated joiner fence after every
-// 30 consecutive non-starters, counting decomposed atoms and resetting at any
-// segmentation starter (GROVE-170/171/180).
-function insertCGJFences(atoms: Atom[]): Atom[] {
+// insertCGJFences mirrors norm.streamSafe at SOURCE-rune granularity: the
+// counter adds a source rune's whole leading non-starter run (nLeadingNonStarters)
+// and, when that would exceed 30, fences BEFORE the rune's entire decomposition —
+// exactly as decomposeSegment inserts CGJ before consuming the overflowing source
+// rune (GROVE-197). A starter resets the count to its decomposition's trailing
+// non-starters (nTrailingNonStarters), e.g. a Hangul syllable contributes V/T.
+// Counting decomposed atoms individually would split a decomposable mark such as
+// U+0344 across the fence and diverge from the authoritative Go text and hash.
+function insertCGJFences(rs: readonly number[], srcBase = 0): Atom[] {
   const out: Atom[] = [];
-  let count = 0;
-  for (const a of atoms) {
-    if (isStarter(a.r)) {
-      count = 0;
-      out.push(a);
-      continue;
-    }
-    count++;
-    if (count > maxNonStarters) {
+  let ss = 0;
+  for (let i = 0; i < rs.length; i++) {
+    const dec = nfdRune(rs[i]);
+    let lead = 0;
+    while (lead < dec.length && !isStarter(dec[lead])) lead++;
+    if (lead < dec.length) lead = 0; // decomposition starts with a starter
+    let trail = 0;
+    for (let j = dec.length - 1; j >= 0 && !isStarter(dec[j]); j--) trail++;
+    ss += lead;
+    if (ss > maxNonStarters) {
       out.push({ r: CGJ, src: -1, ccc: 0 });
-      count = 1;
+      ss = trail; // streamSafe.first for the segment starting at this rune
+    } else if (lead === 0) {
+      ss = trail;
     }
-    out.push(a);
+    for (const a of dec) out.push({ r: a, src: srcBase + i, ccc: ccc(a) });
   }
   return out;
 }
@@ -191,7 +199,7 @@ function combineHangul(b: Atom[], s: number, i: number, k: number): number {
 const runesToString = (rs: readonly number[]): string => rs.map((r) => String.fromCodePoint(r)).join("");
 
 function normalizeSegment(rs: readonly number[]): number[] {
-  const atoms = insertCGJFences(decomposeAtoms(rs));
+  const atoms = insertCGJFences(rs);
   orderAtoms(atoms);
   return composeAtoms(atoms);
 }
@@ -216,7 +224,7 @@ export function normalizeString(s: string): string {
   let segStart = 0;
   for (let i = 1; i <= rs.length; i++) {
     if (i === rs.length || isStarter(rs[i])) {
-      out.push(...normalizeSegment(rs.slice(segStart, i)));
+      for (const r of normalizeSegment(rs.slice(segStart, i))) out.push(r);
       segStart = i;
     }
   }
@@ -251,11 +259,11 @@ export function nfcSpan(raw: readonly number[]): SpanResult {
     const acc = Array.from(normalizeString(runesToString(seg)), (ch) => ch.codePointAt(0)!);
     if (seg.length === 1) {
       spans[segStart] = [base, base + acc.length];
-      accepted.push(...acc);
+      for (const r of acc) accepted.push(r);
       segStart = end;
       return;
     }
-    const rawAtoms = insertCGJFences(decomposeAtoms(seg));
+    const rawAtoms = insertCGJFences(seg);
     orderAtoms(rawAtoms);
     const accAtoms = decomposeAtoms(acc);
     orderAtoms(accAtoms);
@@ -284,7 +292,7 @@ export function nfcSpan(raw: readonly number[]): SpanResult {
     for (let i = 0; i < seg.length; i++) {
       spans[segStart + i] = maxAcc[i] < 0 ? [base, base + 1] : [base + minAcc[i], base + maxAcc[i] + 1];
     }
-    accepted.push(...acc);
+    for (const r of acc) accepted.push(r);
     segStart = end;
   };
   for (let i = 1; i < raw.length; i++) {

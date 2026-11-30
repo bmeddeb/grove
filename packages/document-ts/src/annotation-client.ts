@@ -5,7 +5,7 @@
 // baseVersion and fail with "conflict" carrying the current entity so the client
 // can refetch and retry. Annotations are separate durable entities — they never
 // advance the content revision or change the content hash.
-import { GroveError, type Command, type Envelope } from "./document.js";
+import { GroveError, SCHEMA_NAME, type Command, type Envelope } from "./document.js";
 import type { Anchor } from "./annotation-core.js";
 
 // CommentMessage mirrors annotation.Message. Deletion is a tombstone: the body
@@ -128,6 +128,79 @@ function restURL(baseUrl: string, path: string, query?: Record<string, string>):
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+const isString = (value: unknown): value is string => typeof value === "string";
+const isVersion = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+
+// invalidResponse marks a successful HTTP response whose body is not the
+// expected entity shape (GROVE-200). It is a client-side error code, distinct
+// from the server wire taxonomy, so a proxy HTML page or a wrong-shaped JSON
+// body can never resolve as an empty list or a completed write.
+function invalidResponse(detail: string): GroveError {
+  return new GroveError("invalid_response", "The annotation server sent an invalid response: " + detail);
+}
+
+function isAnchor(value: unknown): value is Anchor {
+  return isRecord(value) && isString(value.nodeId) && value.nodeId !== ""
+    && typeof value.from === "number" && Number.isSafeInteger(value.from) && value.from >= 0
+    && typeof value.to === "number" && Number.isSafeInteger(value.to) && value.to >= value.from;
+}
+
+// readMessage / readThread / readSuggestion check the durable entity shapes the
+// Go service always marshals. They return undefined on any mismatch; optional
+// fields (messages, timestamps) are checked only when present.
+function readMessage(value: unknown): CommentMessage | undefined {
+  if (!isRecord(value) || !isString(value.id) || !isString(value.threadId)
+    || !isString(value.tenantId) || !isString(value.authorId) || !isString(value.createdAt)
+    || !isString(value.body) || typeof value.deleted !== "boolean" || !isVersion(value.version)) return undefined;
+  return value as unknown as CommentMessage;
+}
+
+function readThread(value: unknown): CommentThread | undefined {
+  if (!isRecord(value) || !isString(value.id) || !isString(value.documentId)
+    || !isString(value.tenantId) || !isString(value.createdBy) || !isString(value.createdAt)
+    || typeof value.orphaned !== "boolean" || typeof value.resolved !== "boolean"
+    || !isVersion(value.version)) return undefined;
+  if (value.anchor !== null && !isAnchor(value.anchor)) return undefined;
+  if (value.messages !== undefined && (!Array.isArray(value.messages) || !value.messages.every(readMessage))) return undefined;
+  return value as unknown as CommentThread;
+}
+
+function readSuggestion(value: unknown): Suggestion | undefined {
+  if (!isRecord(value) || !isString(value.id) || !isString(value.documentId)
+    || !isString(value.tenantId) || !isString(value.authorId) || !isString(value.createdAt)
+    || !isString(value.status) || typeof value.orphaned !== "boolean"
+    || !isVersion(value.baseRevision) || !isVersion(value.version)) return undefined;
+  if (value.anchor !== null && !isAnchor(value.anchor)) return undefined;
+  if (!isRecord(value.command) || !isString(value.command.type)) return undefined;
+  return value as unknown as Suggestion;
+}
+
+function readAcceptResult(value: unknown): AcceptSuggestionResult | undefined {
+  if (!isRecord(value) || !readSuggestion(value.suggestion) || !isVersion(value.revision)
+    || !isString(value.hash) || !isRecord(value.snapshot)
+    || value.snapshot.schema !== SCHEMA_NAME || !isRecord(value.snapshot.content)
+    || value.snapshot.content.type !== "doc") return undefined;
+  return value as unknown as AcceptSuggestionResult;
+}
+
+function readList<T>(value: unknown, key: string, read: (item: unknown) => T | undefined): T[] {
+  if (!isRecord(value) || !Array.isArray(value[key])) throw invalidResponse(`expected a ${key} array`);
+  const items: T[] = [];
+  for (const item of value[key]) {
+    const parsed = read(item);
+    if (parsed === undefined) throw invalidResponse(`malformed ${key} entry`);
+    items.push(parsed);
+  }
+  return items;
+}
+
+function requireEntity<T>(value: unknown, read: (v: unknown) => T | undefined, kind: string): T {
+  const parsed = read(value);
+  if (parsed === undefined) throw invalidResponse(`expected a ${kind}`);
+  return parsed;
+}
+
 class Client implements AnnotationClient {
   readonly #documentId: string;
   readonly #baseUrl: string;
@@ -141,7 +214,7 @@ class Client implements AnnotationClient {
     this.#fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   }
 
-  async #request(method: string, path: string, body?: unknown, query?: Record<string, string>): Promise<any> {
+  async #request(method: string, path: string, body?: unknown, query?: Record<string, string>): Promise<unknown> {
     const token = typeof this.#token === "string" ? this.#token : this.#token();
     const url = restURL(this.#baseUrl, "/v1/documents/" + encodeURIComponent(this.#documentId) + path, query);
     const response = await this.#fetch(url, {
@@ -150,91 +223,108 @@ class Client implements AnnotationClient {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await response.text();
-    let json: any;
+    let json: unknown;
     try {
       json = text ? JSON.parse(text) : undefined;
     } catch {
       json = undefined;
     }
     if (!response.ok) {
-      const error = isRecord(json?.error) ? json.error : undefined;
-      const code = typeof error?.code === "string" ? error.code : "internal";
-      const message = typeof error?.message === "string" ? error.message : response.statusText || "annotation request failed";
+      // Error bodies stay lenient: a conflict must keep its current entity and
+      // head revision even when an intermediary rewrote part of the payload.
+      const record = isRecord(json) ? json : undefined;
+      const error = isRecord(record?.error) ? record.error : undefined;
+      const code = isString(error?.code) ? error.code : "internal";
+      const message = isString(error?.message) ? error.message : response.statusText || "annotation request failed";
       if (code === "conflict") {
         throw new AnnotationConflictError(
           message,
-          isRecord(json?.thread) ? (json.thread as CommentThread) : undefined,
-          isRecord(json?.suggestion) ? (json.suggestion as Suggestion) : undefined,
-          typeof json?.revision === "number" ? json.revision : undefined,
+          readThread(record?.thread),
+          readSuggestion(record?.suggestion),
+          typeof record?.revision === "number" ? record.revision : undefined,
         );
       }
       throw new GroveError(code, message);
     }
+    // A successful response must carry a JSON body; shape checks happen per
+    // route so an HTML fallback page or wrong-shaped JSON never looks like a
+    // completed read or write (GROVE-200).
+    if (json === undefined) throw invalidResponse("expected a JSON body");
     return json;
   }
 
   async listComments(status?: string): Promise<CommentThread[]> {
     const json = await this.#request("GET", "/comments", undefined, status ? { status } : undefined);
-    return Array.isArray(json?.threads) ? json.threads : [];
+    return readList(json, "threads", readThread);
   }
 
   async createThread(input: { anchor?: Anchor | null; body: string; idempotencyKey?: string }): Promise<CommentThread> {
-    return this.#request("POST", "/comments", {
+    const json = await this.#request("POST", "/comments", {
       anchor: input.anchor ?? null,
       body: input.body,
       ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     });
+    return requireEntity(json, readThread, "comment thread");
   }
 
   async reply(threadId: string, input: { body: string; idempotencyKey?: string }): Promise<CommentThread> {
-    return this.#request("POST", `/comments/${encodeURIComponent(threadId)}/messages`, {
+    const json = await this.#request("POST", `/comments/${encodeURIComponent(threadId)}/messages`, {
       body: input.body,
       ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     });
+    return requireEntity(json, readThread, "comment thread");
   }
 
   async editMessage(threadId: string, messageId: string, input: { body: string; baseVersion: number }): Promise<CommentThread> {
-    return this.#request("PATCH", `/comments/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`, {
+    const json = await this.#request("PATCH", `/comments/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`, {
       body: input.body,
       baseVersion: input.baseVersion,
     });
+    return requireEntity(json, readThread, "comment thread");
   }
 
   async deleteMessage(threadId: string, messageId: string, baseVersion: number): Promise<CommentThread> {
-    return this.#request("DELETE", `/comments/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`, { baseVersion });
+    const json = await this.#request("DELETE", `/comments/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`, { baseVersion });
+    return requireEntity(json, readThread, "comment thread");
   }
 
   async resolveThread(threadId: string, baseVersion: number): Promise<CommentThread> {
-    return this.#request("POST", `/comments/${encodeURIComponent(threadId)}/resolve`, { baseVersion });
+    const json = await this.#request("POST", `/comments/${encodeURIComponent(threadId)}/resolve`, { baseVersion });
+    return requireEntity(json, readThread, "comment thread");
   }
 
   async reopenThread(threadId: string, baseVersion: number): Promise<CommentThread> {
-    return this.#request("POST", `/comments/${encodeURIComponent(threadId)}/reopen`, { baseVersion });
+    const json = await this.#request("POST", `/comments/${encodeURIComponent(threadId)}/reopen`, { baseVersion });
+    return requireEntity(json, readThread, "comment thread");
   }
 
   async listSuggestions(status?: string): Promise<Suggestion[]> {
     const json = await this.#request("GET", "/suggestions", undefined, status ? { status } : undefined);
-    return Array.isArray(json?.suggestions) ? json.suggestions : [];
+    return readList(json, "suggestions", readSuggestion);
   }
 
   async proposeSuggestion(input: { command: Command; baseRevision: number; idempotencyKey?: string }): Promise<Suggestion> {
-    return this.#request("POST", "/suggestions", {
+    const json = await this.#request("POST", "/suggestions", {
       command: input.command,
       baseRevision: input.baseRevision,
       ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     });
+    return requireEntity(json, readSuggestion, "suggestion");
   }
 
   async acceptSuggestion(suggestionId: string, baseVersion: number): Promise<AcceptSuggestionResult> {
-    return this.#request("POST", `/suggestions/${encodeURIComponent(suggestionId)}/accept`, { baseVersion });
+    const json = await this.#request("POST", `/suggestions/${encodeURIComponent(suggestionId)}/accept`, { baseVersion });
+    return requireEntity(json, readAcceptResult, "suggestion acceptance result");
   }
 
   async rejectSuggestion(suggestionId: string, baseVersion: number): Promise<Suggestion> {
-    return this.#request("POST", `/suggestions/${encodeURIComponent(suggestionId)}/reject`, { baseVersion });
+    const json = await this.#request("POST", `/suggestions/${encodeURIComponent(suggestionId)}/reject`, { baseVersion });
+    return requireEntity(json, readSuggestion, "suggestion");
   }
 
   async withdrawSuggestion(suggestionId: string, baseVersion: number): Promise<Suggestion> {
-    return this.#request("POST", `/suggestions/${encodeURIComponent(suggestionId)}/withdraw`, { baseVersion });
+    const json = await this.#request("POST", `/suggestions/${encodeURIComponent(suggestionId)}/withdraw`, { baseVersion });
+    return requireEntity(json, readSuggestion, "suggestion");
   }
 }
 

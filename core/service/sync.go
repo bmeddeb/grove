@@ -19,14 +19,20 @@ import (
 )
 
 const (
-	syncProtocol        = "grove.sync.v1"
-	syncAuthPrefix      = "grove.auth."
-	syncReadLimit       = 256 << 10
-	syncDefaultPoll     = 500 * time.Millisecond
-	syncPresenceRefresh = 5 * time.Second
-	syncPingInterval    = 15 * time.Second
-	syncWriteTimeout    = 5 * time.Second
-	syncAnnotationBatch = 64
+	syncProtocol   = "grove.sync.v1"
+	syncAuthPrefix = "grove.auth."
+	// syncAnnotationsProtocol is the opt-in capability for annotation
+	// broadcasts (GROVE-199). Pre-S5 clients flag unknown frame types as
+	// invalid_message, so annotation events are only delivered to sockets
+	// that offer this subprotocol alongside grove.sync.v1. The negotiated
+	// protocol stays grove.sync.v1; the offer is additive.
+	syncAnnotationsProtocol = "grove.annotations.v1"
+	syncReadLimit           = 256 << 10
+	syncDefaultPoll         = 500 * time.Millisecond
+	syncPresenceRefresh     = 5 * time.Second
+	syncPingInterval        = 15 * time.Second
+	syncWriteTimeout        = 5 * time.Second
+	syncAnnotationBatch     = 64
 )
 
 type syncRequestFor[Command, Selection any] struct {
@@ -96,8 +102,9 @@ func decodeSyncMessage(raw []byte, target any, strict bool) error {
 }
 
 // Browsers can offer subprotocols but cannot add an Authorization header. Only
-// the version identifier is negotiated and echoed in the response.
-func syncHandshake(h http.Header) (versionOffered bool, credential string) {
+// the version identifier is negotiated and echoed in the response; the
+// annotation capability is detected from the offer list, never echoed.
+func syncHandshake(h http.Header) (versionOffered bool, credential string, annotationsOffered bool) {
 	var offeredBearer string
 	var bearerOffers int
 	for _, value := range h.Values("Sec-WebSocket-Protocol") {
@@ -105,6 +112,9 @@ func syncHandshake(h http.Header) (versionOffered bool, credential string) {
 			offered = strings.TrimSpace(offered)
 			if offered == syncProtocol {
 				versionOffered = true
+			}
+			if offered == syncAnnotationsProtocol {
+				annotationsOffered = true
 			}
 			if token, found := strings.CutPrefix(offered, syncAuthPrefix); found {
 				bearerOffers++
@@ -114,15 +124,15 @@ func syncHandshake(h http.Header) (versionOffered bool, credential string) {
 	}
 	authorization := h.Values("Authorization")
 	if len(authorization) == 0 && bearerOffers == 1 {
-		return versionOffered, offeredBearer
+		return versionOffered, offeredBearer, annotationsOffered
 	}
 	if len(authorization) == 1 && bearerOffers == 0 {
 		scheme, bearer, found := strings.Cut(authorization[0], " ")
 		if found && strings.EqualFold(scheme, "Bearer") {
-			return versionOffered, bearer
+			return versionOffered, bearer, annotationsOffered
 		}
 	}
-	return versionOffered, ""
+	return versionOffered, "", annotationsOffered
 }
 
 func syncAuthError() *Error {
@@ -160,7 +170,7 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 }
 
 func serveCollaboration[Snapshot, Command, Selection any](s *Service, w http.ResponseWriter, r *http.Request, backend syncBackend[Snapshot, Command, Selection]) {
-	versionOffered, credential := syncHandshake(r.Header)
+	versionOffered, credential, annotationsOffered := syncHandshake(r.Header)
 	if !versionOffered {
 		writeErr(w, &Error{Code: "invalid_command", Message: "offer " + syncProtocol + " to connect"})
 		return
@@ -175,11 +185,12 @@ func serveCollaboration[Snapshot, Command, Selection any](s *Service, w http.Res
 		return
 	}
 	socket := &syncSocket[Snapshot, Command, Selection]{
-		service:    s,
-		backend:    backend,
-		docID:      r.PathValue("id"),
-		credential: credential,
-		peer:       store.SyncPeerFor[Selection]{ID: store.NewID(), PrincipalID: principal},
+		service:     s,
+		backend:     backend,
+		docID:       r.PathValue("id"),
+		credential:  credential,
+		peer:        store.SyncPeerFor[Selection]{ID: store.NewID(), PrincipalID: principal},
+		annotations: annotationsOffered,
 	}
 	if err := socket.authorize(false); err != nil {
 		if err.Code == "unauthenticated" {
@@ -189,7 +200,7 @@ func serveCollaboration[Snapshot, Command, Selection any](s *Service, w http.Res
 		}
 		return
 	}
-	if socket.backend.annotationCursor != nil {
+	if socket.annotations && socket.backend.annotationCursor != nil {
 		seq, err := socket.backend.annotationCursor(socket.docID)
 		if err != nil {
 			writeErr(w, syncPublicError(wrap(err)))
@@ -224,6 +235,9 @@ type syncSocket[Snapshot, Command, Selection any] struct {
 	peer       store.SyncPeerFor[Selection]
 	revision   int64
 	peers      []store.SyncPeerFor[Selection]
+	// annotations records the grove.annotations.v1 capability offer. Pre-S5
+	// clients reject unknown frame types, so they must never be sent one.
+	annotations bool
 	// annotationSeq is the durable outbox cursor; a connecting socket starts at
 	// the current head so it only receives events committed after it joined.
 	annotationSeq int64
@@ -313,7 +327,7 @@ func (socket *syncSocket[Snapshot, Command, Selection]) refresh(ctx context.Cont
 		socket.peers = peers
 	}
 
-	if socket.backend.annotationEvents != nil {
+	if socket.annotations && socket.backend.annotationEvents != nil {
 		return socket.sendAnnotationEvents(ctx)
 	}
 	return nil

@@ -255,3 +255,65 @@ test("retryOnConflict does not retry non-conflict errors", async () => {
   await assert.rejects(() => retryOnConflict(attempt, 1, (e) => e.thread?.version), (e: unknown) => e instanceof GroveError && e.code === "permission_denied");
   assert.equal(calls, 1);
 });
+// GROVE-200: a successful HTTP status must still carry the expected entity
+// shape. HTML fallback pages, invalid JSON, and wrong-shaped JSON surface as
+// a typed client error instead of an empty list or a completed write.
+const rawFetch = (status: number, body: string, contentType = "text/html") =>
+  async (): Promise<Response> => new Response(body, { status, headers: { "Content-Type": contentType } });
+
+test("an HTML fallback page on a list route rejects instead of resolving empty", async () => {
+  const c = client(rawFetch(200, "<html><body>proxy fallback</body></html>"));
+  await assert.rejects(() => c.listComments(), (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+  await assert.rejects(() => c.listSuggestions(), (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+});
+
+test("an HTML fallback page on mutation routes rejects instead of resolving undefined", async () => {
+  const c = client(rawFetch(200, "<html>ok</html>"));
+  await assert.rejects(() => c.createThread({ body: "hello" }), (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+  await assert.rejects(() => c.acceptSuggestion("s1", 1), (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+});
+
+test("invalid JSON and an empty body on success reject as invalid_response", async () => {
+  await assert.rejects(() => client(rawFetch(200, "{not json", "application/json")).listComments(),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+  await assert.rejects(() => client(rawFetch(201, "", "application/json")).createThread({ body: "x" }),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+});
+
+test("wrong-shaped JSON on list routes rejects rather than dropping entries", async () => {
+  await assert.rejects(() => client(rawFetch(200, JSON.stringify({ threads: "nope" }), "application/json")).listComments(),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+  await assert.rejects(() => client(rawFetch(200, JSON.stringify({ threads: [{}] }), "application/json")).listComments(),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+  await assert.rejects(() => client(rawFetch(200, JSON.stringify({ suggestions: [{ id: "s1" }] }), "application/json")).listSuggestions(),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+});
+
+test("wrong-shaped JSON on mutation routes rejects rather than looking complete", async () => {
+  const json = (value: unknown) => rawFetch(200, JSON.stringify(value), "application/json");
+  await assert.rejects(() => client(json({ id: "t1" })).createThread({ body: "x" }),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+  await assert.rejects(() => client(json({ suggestion: suggestion() })).acceptSuggestion("s1", 1),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+  await assert.rejects(() => client(json({ id: "s1" })).rejectSuggestion("s1", 1),
+    (e: unknown) => e instanceof GroveError && e.code === "invalid_response");
+});
+
+test("valid empty lists still resolve empty", async () => {
+  const json = (value: unknown) => rawFetch(200, JSON.stringify(value), "application/json");
+  assert.deepEqual(await client(json({ threads: [] })).listComments(), []);
+  assert.deepEqual(await client(json({ suggestions: [] })).listSuggestions(), []);
+});
+
+test("a conflict keeps its head revision even when the attached entity is malformed", async () => {
+  const { fetch } = mockFetch(() => ({ status: 409, json: { error: { code: "conflict", message: "rebase" }, thread: { garbage: true }, revision: 9 } }));
+  await assert.rejects(
+    () => client(fetch).resolveThread("t1", 1),
+    (e: unknown) => {
+      assert.ok(e instanceof AnnotationConflictError);
+      assert.equal(e.thread, undefined);
+      assert.equal(e.revision, 9);
+      return true;
+    },
+  );
+});

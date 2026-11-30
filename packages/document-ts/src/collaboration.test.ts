@@ -93,7 +93,7 @@ test("serializes submissions, emits pending status, and shows the authoritative 
   const first = sockets[0];
   assert.deepEqual(opens, [{
     url: "wss://example.org/grove/v1/documents/d1/sync",
-    protocols: ["grove.sync.v1", "grove.auth.signed.token"],
+    protocols: ["grove.sync.v1", "grove.annotations.v1", "grove.auth.signed.token"],
   }]);
   assert.throws(() => session.submit(insert(0, "?")), { code: "not_ready" });
   const statuses: string[] = [];

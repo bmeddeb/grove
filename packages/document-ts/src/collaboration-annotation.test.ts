@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createCollaborationSession, type CollaborationSocket, type CollaborationSession } from "./collaboration.js";
+import { createCollaborationSession, type AnnotationSession, type CollaborationSocket } from "./collaboration.js";
 import type { AnnotationEvent } from "./annotation-client.js";
 import { findBlock, type Command, type Envelope } from "./document.js";
 
@@ -44,7 +44,7 @@ function setup(onAnnotation?: (e: AnnotationEvent) => void) {
   const sockets: TestSocket[] = [];
   const timers = new Set<() => void>();
   let key = 0;
-  const session: CollaborationSession = createCollaborationSession({
+  const session: AnnotationSession = createCollaborationSession({
     baseUrl: "https://example.org/grove/",
     documentId: "d1",
     token: "tok",
@@ -166,5 +166,22 @@ test("unsubscribing stops annotation delivery", () => {
   unsubscribe();
   socket.receive({ type: "annotation", kind: "comment", action: "resolved", thread: { id: "t1" } });
   assert.equal(seen.length, 1);
+  session.destroy();
+});
+test("the session offers the annotation capability alongside grove.sync.v1 (GROVE-199)", () => {
+  let offered: string[] = [];
+  const session = createCollaborationSession({
+    baseUrl: "https://example.org/grove/",
+    documentId: "d1",
+    token: "tok",
+    socketFactory: (_url, protocols) => {
+      offered = protocols;
+      return new TestSocket();
+    },
+    schedule: () => () => {},
+  });
+  // Pre-S5 servers gate annotation broadcasts on this opt-in; the negotiated
+  // protocol stays grove.sync.v1 and the credential offer is unchanged.
+  assert.deepEqual(offered, ["grove.sync.v1", "grove.annotations.v1", "grove.auth.tok"]);
   session.destroy();
 });

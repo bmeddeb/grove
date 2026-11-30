@@ -70,8 +70,10 @@ export interface CollaborationSession {
   readonly state: CollaborationState;
   subscribe(listener: (state: CollaborationState) => void): () => void;
   /** Subscribe to annotation broadcasts (comments/suggestions). These events
-   * never advance the confirmed content revision. */
-  subscribeAnnotations(listener: (event: AnnotationEvent) => void): () => void;
+   * never advance the confirmed content revision. Optional capability: hosts
+   * that implement CollaborationSession without annotation support stay
+   * assignable (GROVE-201); the built-in session always provides it. */
+  subscribeAnnotations?(listener: (event: AnnotationEvent) => void): () => void;
   submit(command: Command): string;
   undo?(): boolean;
   redo?(): boolean;
@@ -81,6 +83,11 @@ export interface CollaborationSession {
   discard(key: string): void;
   reconnect(): void;
   destroy(): void;
+}
+
+/** The built-in session always exposes the typed annotation subscription. */
+export interface AnnotationSession extends CollaborationSession {
+  subscribeAnnotations(listener: (event: AnnotationEvent) => void): () => void;
 }
 
 interface Submission {
@@ -120,6 +127,10 @@ type Incoming =
   | AnnotationEvent;
 
 const protocol = "grove.sync.v1";
+// Opt-in capability for annotation broadcasts (GROVE-199). Pre-S5 clients do
+// not offer it, so the server never sends them annotation frames they would
+// flag as invalid_message. The negotiated protocol stays grove.sync.v1.
+const annotationsProtocol = "grove.annotations.v1";
 const knownMessageTypes = new Set(["snapshot", "ack", "error", "presence", "annotation"]);
 const socketOpen = 1;
 const historyLimit = 128;
@@ -313,7 +324,7 @@ function retarget(command: Command, basis: EditBasis, head: Envelope): Command |
   return shift === 0 ? command : { ...command, target: { nodeId, from: from + shift, to: to + shift } };
 }
 
-class Session implements CollaborationSession {
+class Session implements AnnotationSession {
   readonly #options: CollaborationOptions;
   readonly #url: string;
   readonly #schedule: NonNullable<CollaborationOptions["schedule"]>;
@@ -581,7 +592,7 @@ class Session implements CollaborationSession {
     try {
       const token = typeof this.#options.token === "string" ? this.#options.token : this.#options.token();
       const factory = this.#options.socketFactory ?? ((url, protocols) => new WebSocket(url, protocols));
-      socket = factory(this.#url, [protocol, "grove.auth." + token]);
+      socket = factory(this.#url, [protocol, annotationsProtocol, "grove.auth." + token]);
     } catch (cause) {
       this.#problem = { code: "connection_failed", message: cause instanceof Error ? cause.message : "Unable to connect" };
       this.#connection = "offline";
@@ -728,6 +739,6 @@ class Session implements CollaborationSession {
   }
 }
 
-export function createCollaborationSession(options: CollaborationOptions): CollaborationSession {
+export function createCollaborationSession(options: CollaborationOptions): AnnotationSession {
   return new Session(options);
 }

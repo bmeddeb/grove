@@ -1,6 +1,9 @@
-// Generates the TypeScript Unicode data module and NFC cross-check vectors
-// from the exact golang.org/x/text version the Go core uses, so the TS
-// stream-safe NFC cannot drift from the authoritative normalizer.
+// Generates the TypeScript Unicode data module, NFC cross-check vectors, and
+// document-level NFC parity cases from the exact golang.org/x/text version and
+// document core the Go server uses, so the TS stream-safe NFC, content hashes,
+// and anchor remapping cannot drift from the authoritative Go implementation.
+//
+// Usage: go run ./tools/ucdgen <unicode-data.ts> <nfc-vectors.json> <nfc-document-cases.json>
 package main
 
 import (
@@ -11,6 +14,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/bmeddeb/grove/core/collaboration"
+	"github.com/bmeddeb/grove/core/document"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -91,6 +96,20 @@ func main() {
 		add("q" + strings.Repeat("\u034F", n) + "Z")
 		add("q" + strings.Repeat("\u0315", n))
 	}
+	// Decomposable non-starters straddling the 30-non-starter fence (GROVE-197):
+	// U+0344 -> U+0308 U+0301 and U+0F73 -> U+0F71 U+0F72 must fence as one source
+	// rune, exactly as norm.streamSafe counts nLeadingNonStarters.
+	for _, n := range []int{28, 29, 30, 31} {
+		add("q" + strings.Repeat("\u0315", n) + "\u0344")
+		add("q" + strings.Repeat("\u0315", n) + "\u0344Z")
+		add("q" + strings.Repeat("\u0315", n) + "\u0F73")
+		add("q" + strings.Repeat("\u0315", n) + "\u0344\u0301")
+		add("q" + strings.Repeat("\u0315", n) + "\u0344\u0344")
+		add("q" + strings.Repeat("\u0315", n) + "\u034F\u0F73")
+	}
+	add("\u0F73")
+	add("q\u0F73b")
+	add("\u0F73\u0301")
 	add("\u0F43")
 	add("a\u0F43b")
 	add("\u0F43\u0301")
@@ -144,7 +163,20 @@ func main() {
 	if err := os.WriteFile(os.Args[2], append(raw, '\n'), 0o644); err != nil {
 		panic(err)
 	}
-	fmt.Printf("ccc=%d nonStarter=%d decomp=%d comp=%d vectors=%d\n", len(ccc)/2, len(nonStarter), len(decomp), len(comp), len(vectors))
+
+	// Document-level parity cases (GROVE-197/198): accepted text, content hash,
+	// and anchor remapping computed by the authoritative Go core, including
+	// decomposable marks at the fence boundary and runs large enough to break
+	// variadic argument expansion in JavaScript.
+	cases := buildDocumentCases()
+	caseRaw, err := json.MarshalIndent(cases, "", " ")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(os.Args[3], append(caseRaw, '\n'), 0o644); err != nil {
+		panic(err)
+	}
+	fmt.Printf("ccc=%d nonStarter=%d decomp=%d comp=%d vectors=%d docCases=%d\n", len(ccc)/2, len(nonStarter), len(decomp), len(comp), len(vectors), len(cases))
 }
 
 func ints(v []int) string {
@@ -171,4 +203,98 @@ func rows(v [][]int) string {
 	}
 	b.WriteByte(']')
 	return b.String()
+}
+
+// textRepeat expands a compact long-run description so the committed cases stay
+// small; the TS test expands it identically.
+type textRepeat struct {
+	Rune   string `json:"rune"`
+	Count  int    `json:"count"`
+	Prefix string `json:"prefix,omitempty"`
+}
+
+type docCommand struct {
+	Type       string          `json:"type"`
+	Target     document.Target `json:"target"`
+	Text       string          `json:"text,omitempty"`
+	TextRepeat *textRepeat     `json:"textRepeat,omitempty"`
+	Mark       string          `json:"mark,omitempty"`
+	Action     string          `json:"action,omitempty"`
+}
+
+type docCase struct {
+	Name     string               `json:"name"`
+	BaseText string               `json:"baseText"`
+	Commands []docCommand         `json:"commands"`
+	Anchor   collaboration.Anchor `json:"anchor"`
+	Expect   struct {
+		Hash     string               `json:"hash"`
+		RuneLen  int                  `json:"runeLen"`
+		Anchor   collaboration.Anchor `json:"anchor"`
+		Orphaned bool                 `json:"orphaned"`
+	} `json:"expect"`
+}
+
+func (c docCommand) command() document.Command {
+	text := c.Text
+	if c.TextRepeat != nil {
+		text = c.TextRepeat.Prefix + strings.Repeat(c.TextRepeat.Rune, c.TextRepeat.Count)
+	}
+	return document.Command{Type: c.Type, Target: c.Target, Text: text, Mark: c.Mark, Action: c.Action}
+}
+
+func buildDocumentCases() []docCase {
+	const baseText = "abcdefgh"
+	anchor := collaboration.Anchor{NodeID: "p1", From: 2, To: 6}
+	insert := func(text string, rep *textRepeat) docCommand {
+		return docCommand{Type: document.CmdInsertText, Target: document.Target{NodeID: "p1", From: 4, To: 4}, Text: text, TextRepeat: rep}
+	}
+	var cases []docCase
+	add := func(name string, commands ...docCommand) {
+		cases = append(cases, docCase{Name: name, BaseText: baseText, Commands: commands, Anchor: anchor})
+	}
+	for _, n := range []int{28, 29, 30, 31} {
+		marks := strings.Repeat("\u0315", n)
+		add(fmt.Sprintf("U+0344 after %d marks fences as one source rune", n), insert("q"+marks+"\u0344", nil))
+		add(fmt.Sprintf("U+0F73 after %d marks fences as one source rune", n), insert("q"+marks+"\u0F73", nil))
+	}
+	add("two decomposable marks overflow together", insert("q"+strings.Repeat("\u0315", 29)+"\u0344\u0344", nil))
+	add("source CGJ resets the fence count", insert("q"+strings.Repeat("\u0315", 29)+"\u034F\u0F73", nil))
+	add("130000-mark run", insert("", &textRepeat{Rune: "\u0315", Count: 130000, Prefix: "q"}))
+	add("150000-character ASCII run", insert("", &textRepeat{Rune: "a", Count: 150000}))
+	add("150000-character ASCII run then bold",
+		insert("", &textRepeat{Rune: "a", Count: 150000}),
+		docCommand{Type: document.CmdFormatRange, Target: document.Target{NodeID: "p1", From: 0, To: 150008}, Mark: "bold", Action: "add"})
+
+	for i := range cases {
+		tc := &cases[i]
+		base := document.NewEnvelope()
+		para := document.NewParagraph("p1")
+		para.Content = []*document.Node{document.NewText(baseText)}
+		base.Content.Content = []*document.Node{para}
+		current := base
+		var transitions []collaboration.Transition
+		for _, c := range tc.Commands {
+			cmd := c.command()
+			after, err := document.Apply(current, cmd)
+			if err != nil {
+				panic(fmt.Sprintf("case %q: apply: %v", tc.Name, err))
+			}
+			transitions = append(transitions, collaboration.Transition{Before: current, After: after, Command: cmd})
+			current = after
+		}
+		hash, err := document.ContentHash(current)
+		if err != nil {
+			panic(err)
+		}
+		got, orphaned, err := collaboration.TransformAnchor(tc.Anchor, transitions)
+		if err != nil {
+			panic(fmt.Sprintf("case %q: transform anchor: %v", tc.Name, err))
+		}
+		tc.Expect.Hash = hash
+		tc.Expect.RuneLen = len(current.FindBlock("p1").TextRunes())
+		tc.Expect.Anchor = got
+		tc.Expect.Orphaned = orphaned
+	}
+	return cases
 }

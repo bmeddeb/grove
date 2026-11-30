@@ -77,7 +77,7 @@ func TestAnnotationWithheldAfterCredentialExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := dialSync(t, "ws"+strings.TrimPrefix(ts.URL, "http")+"/v1/documents/"+doc.ID+"/sync", &websocket.DialOptions{
-		Subprotocols: []string{syncProtocol, syncAuthPrefix + syncToken(t, tokens, viewer)},
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + syncToken(t, tokens, viewer)},
 	})
 	expectSyncSnapshot(t, conn, 1, "abcdef")
 	time.Sleep(1100 * time.Millisecond) // the viewer credential expires (second-granularity claims)
@@ -140,7 +140,7 @@ func testAnnotationCrossReplica(t *testing.T, f syncFixture) {
 	t.Helper()
 	ownerToken := syncToken(t, f.tokens, f.owner)
 	conn := dialSync(t, f.urls[1], &websocket.DialOptions{
-		Subprotocols: []string{syncProtocol, syncAuthPrefix + ownerToken},
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + ownerToken},
 	})
 	expectSyncSnapshot(t, conn, 1, "abcdef")
 	replica0 := &httptest.Server{URL: annotationHTTPBase(f.urls[0], f.docID)}
@@ -261,7 +261,7 @@ func TestRestoreBroadcastsAnchoredAndSuppressesReplay(t *testing.T) {
 	ts, st, docID, owner, tokens := setupAnnotationSync(t)
 	token := syncToken(t, tokens, owner)
 	conn := dialSync(t, "ws"+strings.TrimPrefix(ts.URL, "http")+"/v1/documents/"+docID+"/sync", &websocket.DialOptions{
-		Subprotocols: []string{syncProtocol, syncAuthPrefix + token},
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + token},
 	})
 	expectSyncSnapshot(t, conn, 1, "abcdef")
 	base := "/v1/documents/" + docID
@@ -326,7 +326,7 @@ func TestAgentApplyBroadcastsAnchoredAndSuppressesReplay(t *testing.T) {
 	ts, st, docID, owner, tokens := setupAnnotationSync(t)
 	token := syncToken(t, tokens, owner)
 	conn := dialSync(t, "ws"+strings.TrimPrefix(ts.URL, "http")+"/v1/documents/"+docID+"/sync", &websocket.DialOptions{
-		Subprotocols: []string{syncProtocol, syncAuthPrefix + token},
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + token},
 	})
 	expectSyncSnapshot(t, conn, 1, "abcdef")
 	base := "/v1/documents/" + docID
@@ -378,7 +378,7 @@ func TestAgentProposalReviewBroadcastsAnchored(t *testing.T) {
 	ts, st, docID, owner, tokens := setupAnnotationSync(t)
 	token := syncToken(t, tokens, owner)
 	conn := dialSync(t, "ws"+strings.TrimPrefix(ts.URL, "http")+"/v1/documents/"+docID+"/sync", &websocket.DialOptions{
-		Subprotocols: []string{syncProtocol, syncAuthPrefix + token},
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + token},
 	})
 	expectSyncSnapshot(t, conn, 1, "abcdef")
 	base := "/v1/documents/" + docID
@@ -582,7 +582,7 @@ func TestContentSubmitReplaySuppressesAnchored(t *testing.T) {
 	ts, st, docID, owner, tokens := setupAnnotationSync(t)
 	token := syncToken(t, tokens, owner)
 	conn := dialSync(t, "ws"+strings.TrimPrefix(ts.URL, "http")+"/v1/documents/"+docID+"/sync", &websocket.DialOptions{
-		Subprotocols: []string{syncProtocol, syncAuthPrefix + token},
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + token},
 	})
 	expectSyncSnapshot(t, conn, 1, "abcdef")
 	base := "/v1/documents/" + docID
@@ -668,7 +668,7 @@ func TestConnectingSocketStartsAtCurrentCursor(t *testing.T) {
 		t.Fatalf("create: %d %v", status, thread)
 	}
 	conn := dialSync(t, "ws"+strings.TrimPrefix(ts.URL, "http")+"/v1/documents/"+docID+"/sync", &websocket.DialOptions{
-		Subprotocols: []string{syncProtocol, syncAuthPrefix + token},
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + token},
 	})
 	expectSyncSnapshot(t, conn, 1, "abcdef")
 	status, sub := doBearer(t, ts, http.MethodPost, base+"/commands", token, map[string]any{

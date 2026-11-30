@@ -50,3 +50,25 @@ test("generated joiner fences appear exactly where the Go normalizer puts them",
   const jamo = normalizeString("q" + "\u1161".repeat(31) + "Z");
   assert.ok(jamo.includes(String.fromCodePoint(CGJ)));
 });
+
+test("a decomposable non-starter fences as one source rune (GROVE-197)", () => {
+  const cgj = String.fromCodePoint(CGJ);
+  const mark = "\u0315";
+  // U+0344 decomposes to U+0308 U+0301 (two non-starters). At 29 preceding
+  // marks the source rune overflows the limit, so Go fences BEFORE the whole
+  // decomposition and keeps U+0308 U+0301 together after the fence.
+  assert.equal(
+    normalizeString("q" + mark.repeat(29) + "\u0344"),
+    "q" + mark.repeat(29) + cgj + "\u0308\u0301",
+  );
+  // At 28 marks the pair fits (30 total): no fence, canonical order applies.
+  assert.equal(
+    normalizeString("q" + mark.repeat(28) + "\u0344"),
+    "q" + "\u0308\u0301" + mark.repeat(28),
+  );
+  // Tibetan U+0F73 decomposes to U+0F71 U+0F72 and behaves the same way.
+  assert.equal(
+    normalizeString("q" + mark.repeat(29) + "\u0F73"),
+    "q" + mark.repeat(29) + cgj + "\u0F71\u0F72",
+  );
+});

@@ -110,9 +110,9 @@ function tableFrom(table: Element, out: GNode[], allowTables: boolean): void {
   if (!allowTables || captions.length || !rows.length || rows.length > MAX_TABLE_ROWS
     || !cols || cols > MAX_TABLE_COLS
     || rowCells.some((cells) => cells.length !== cols || cells.some(hasCellSpan))) {
-    for (const caption of captions) out.push(...tableCellBlocks(caption));
+    for (const caption of captions) for (const b of tableCellBlocks(caption)) out.push(b);
     for (const cells of rowCells) {
-      for (const cell of cells) out.push(...tableCellBlocks(cell));
+      for (const cell of cells) for (const b of tableCellBlocks(cell)) out.push(b);
     }
     return;
   }

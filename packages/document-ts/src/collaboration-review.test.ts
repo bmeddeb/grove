@@ -53,7 +53,6 @@ function fixture(t: { after(cleanup: () => void): void }) {
       listener(state);
       return () => listeners.delete(listener);
     },
-    subscribeAnnotations() { return () => {}; },
     submit(cmd) {
       submitted.push(cmd);
       put({ optimistic: apply(state.optimistic!, cmd) });

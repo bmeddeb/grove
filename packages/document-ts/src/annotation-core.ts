@@ -161,7 +161,7 @@ function mergeDestination(parent: GNode, idx: number): GNode | null {
 function readInlineText(block: GNode): number[] {
   const out: number[] = [];
   for (const c of block.content ?? []) {
-    if (c && c.type === "text") out.push(...toRunes(c.text ?? ""));
+    if (c && c.type === "text") for (const r of toRunes(c.text ?? "")) out.push(r);
   }
   return out;
 }
@@ -281,7 +281,7 @@ function normalizeRuns(runs: readonly RunSegment[]): NormalizedRuns {
       startBounds[rawPos + k] = out.length + sb[k];
       endBounds[rawPos + k] = out.length + eb[k];
     }
-    out.push(...acc);
+    for (const r of acc) out.push(r);
     rawPos += groupLen;
     i = j;
   }

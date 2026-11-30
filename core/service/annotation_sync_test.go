@@ -76,7 +76,7 @@ func TestAnnotationBroadcastsToSyncSocket(t *testing.T) {
 	token := syncToken(t, tokens, owner)
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/documents/" + docID + "/sync"
 	conn := dialSync(t, wsURL, &websocket.DialOptions{
-		Subprotocols: []string{syncProtocol, syncAuthPrefix + token},
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + token},
 	})
 	expectSyncSnapshot(t, conn, 1, "abcdef")
 	base := "/v1/documents/" + docID
@@ -148,5 +148,65 @@ func TestAnnotationBroadcastsToSyncSocket(t *testing.T) {
 	})
 	if sockAnchored.Thread.Anchor.To != 6 {
 		t.Fatalf("socket anchored anchor = %+v; want [3,6)", sockAnchored.Thread.Anchor)
+	}
+}
+
+// GROVE-199: annotation broadcasts are gated on the grove.annotations.v1
+// capability offer. A pre-S5 socket (grove.sync.v1 only) flags unknown frame
+// types as invalid_message, so it must keep receiving content snapshots and
+// presence but never an annotation frame, while an opted-in socket on the same
+// document receives the full lifecycle. dialSync asserts the negotiated
+// subprotocol stays grove.sync.v1 for both.
+func TestAnnotationBroadcastsRequireCapabilityOffer(t *testing.T) {
+	ts, _, docID, owner, tokens := setupAnnotationSync(t)
+	token := syncToken(t, tokens, owner)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/documents/" + docID + "/sync"
+	legacy := dialSync(t, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{syncProtocol, syncAuthPrefix + token},
+	})
+	upgraded := dialSync(t, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{syncProtocol, syncAnnotationsProtocol, syncAuthPrefix + token},
+	})
+	expectSyncSnapshot(t, legacy, 1, "abcdef")
+	expectSyncSnapshot(t, upgraded, 1, "abcdef")
+	base := "/v1/documents/" + docID
+
+	status, thread := doBearer(t, ts, http.MethodPost, base+"/comments", token, map[string]any{
+		"anchor": map[string]any{"nodeId": "p1", "from": 0, "to": 3}, "body": "note", "idempotencyKey": "ck",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create comment: %d %v", status, thread)
+	}
+	tid := thread["id"].(string)
+	expectAnnotationEvent(t, upgraded, func(e annotationEvent) bool {
+		return e.Kind == "comment" && e.Action == "created" && e.Thread != nil && e.Thread.ID == tid
+	})
+
+	status, sub := doBearer(t, ts, http.MethodPost, base+"/commands", token, map[string]any{
+		"baseRevision": 1, "idempotencyKey": "e1",
+		"command": map[string]any{"type": document.CmdInsertText, "target": map[string]any{"nodeId": "p1", "from": 0, "to": 0}, "text": "X"},
+	})
+	if status != http.StatusOK || sub["revision"].(float64) != 2 {
+		t.Fatalf("submit: %d %v", status, sub)
+	}
+	// Content sync keeps working for the pre-S5 socket...
+	expectSyncSnapshot(t, legacy, 2, "Xabcdef")
+	// ...while the opted-in socket also gets the reanchor broadcast.
+	expectAnnotationEvent(t, upgraded, func(e annotationEvent) bool {
+		return e.Kind == "comment" && e.Action == "anchored" && e.Thread != nil && e.Thread.ID == tid
+	})
+
+	// The legacy socket has seen the content commit; give the annotation
+	// poller many intervals to (wrongly) deliver the queued lifecycle frames.
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	for {
+		var ev syncEvent
+		if err := wsjson.Read(ctx, legacy, &ev); err != nil {
+			break // deadline reached with no further frames
+		}
+		if ev.Type == "annotation" {
+			t.Fatal("annotation frame delivered to a socket without the capability offer")
+		}
 	}
 }
