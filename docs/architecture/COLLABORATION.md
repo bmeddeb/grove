@@ -244,7 +244,27 @@ rejoin on any replica.
 
 PostgreSQL locks the unit row before checking the head and records the accepted command, resulting version, and submission outcome in one transaction. Replicas poll the shared head and presence, with a default interval of 500 ms. Active connections renew presence every five seconds and entries expire after 30 seconds. Presence uses a separate unlogged table and never produces a revision or operation. PostgreSQL is shared authority and remains the database capacity limit. This implementation does not require sticky sessions.
 
-To exercise two independent services against PostgreSQL, apply all four
-migrations to a disposable database and set `GROVE_TEST_POSTGRES_DSN` before
-running `go test ./core/store ./core/service -run 'Test.*Postgres'`. The regular
-Go suite exercises the same path with local SQLite.
+### Verify replicas on PostgreSQL
+
+Apply all four migrations to a disposable database and set
+`GROVE_TEST_POSTGRES_DSN` to its connection string. The fixtures start two Go
+HTTP service instances with independent store connections to that database.
+The default replica tests use SQLite.
+
+```sh
+go test -race -count=1 ./core/store ./core/service -run 'Test.*Postgres'
+```
+
+GROVE-46 verified the suite on PostgreSQL 18.6. The tests cover concurrent
+writers, convergence, reconnecting to a different replica, and replaying an
+acknowledgement without adding another durable write. Broadcasting and clearing
+presence leave both operation and version counts intact. The fixtures also
+cover tables, images, and workbook synchronization.
+
+The restore case verifies that both replicas see the new head, earlier
+snapshots and attribution remain available, and a pending write based on the
+pre-restore head enters conflict review. The undo cases verify exact historical
+splice metadata on replay after a replica switch, safe rebase over disjoint
+edits, and a typed conflict for overlap. The fixtures use a 15 ms polling
+interval to exercise convergence. Deployment uses the service's configured
+interval and its WebSocket proxy settings.

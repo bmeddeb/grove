@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,8 +51,19 @@ func setupSyncStores(t *testing.T, open func() (*store.Store, error)) syncFixtur
 		if i == 0 {
 			svc.SyncOrigins = []string{"https://app.grove.test"}
 		}
-		ts := httptest.NewServer(svc.Handler())
-		t.Cleanup(ts.Close)
+		var handlers sync.WaitGroup
+		handler := svc.Handler()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handlers.Add(1)
+			defer handlers.Done()
+			handler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(func() {
+			ts.Close()
+			// Socket cleanups close the connections first. Wait for their
+			// handlers to remove presence before closing the shared stores.
+			handlers.Wait()
+		})
 		f.urls[i] = "ws" + strings.TrimPrefix(ts.URL, "http")
 	}
 	st := f.stores[0]
@@ -233,6 +245,13 @@ func testSyncConvergence(t *testing.T, f syncFixture) {
 			(*e.Peers)[0].PrincipalID == f.editor && (*e.Peers)[0].Selection != nil &&
 			*(*e.Peers)[0].Selection == *selection
 	})
+	assertSyncHistoryCounts(t, f, 0)
+	writeSyncRequest(t, b, syncRequest{Type: "presence"})
+	expectSyncEvent(t, a, func(e syncEvent) bool {
+		return e.Type == "presence" && e.Peers != nil && len(*e.Peers) == 1 &&
+			(*e.Peers)[0].PrincipalID == f.editor && (*e.Peers)[0].Selection == nil
+	})
+	assertSyncHistoryCounts(t, f, 0)
 
 	reqA := syncRequest{Type: "submit", BaseRevision: 1, Key: "edit-a", Command: &document.Command{
 		Type: document.CmdInsertText, Target: document.Target{NodeID: "p1"}, Text: "X",
@@ -262,6 +281,7 @@ func testSyncConvergence(t *testing.T, f syncFixture) {
 	expectSyncEvent(t, a, func(e syncEvent) bool {
 		return e.Type == "presence" && e.Peers != nil && len(*e.Peers) == 0
 	})
+	assertSyncHistoryCounts(t, f, 2)
 	reconnected := dialSync(t, f.urls[0], bOpts)
 	expectSyncSnapshot(t, reconnected, 3, "XabcdefY")
 	writeSyncRequest(t, reconnected, reqB)
@@ -275,9 +295,26 @@ func testSyncConvergence(t *testing.T, f syncFixture) {
 	if mismatch.Key != reqB.Key || mismatch.Code != "idempotency_mismatch" {
 		t.Fatalf("unexpected key reuse response: %+v", mismatch)
 	}
-	versions, err := f.stores[1].ListVersions(f.docID, 0, 20)
-	if err != nil || len(versions) != 3 {
-		t.Fatalf("expected initial version and two edits, got %d versions, err = %v", len(versions), err)
+	assertSyncHistoryCounts(t, f, 2)
+}
+
+func assertSyncHistoryCounts(t *testing.T, f syncFixture, edits int) {
+	t.Helper()
+	for replica, st := range f.stores {
+		versions, err := st.ListVersions(f.docID, 0, 20)
+		if err != nil {
+			t.Fatalf("list versions on replica %d: %v", replica, err)
+		}
+		if len(versions) != edits+1 {
+			t.Fatalf("replica %d has %d versions, want %d", replica, len(versions), edits+1)
+		}
+		operations, err := st.ListOperations(f.docID, "", 20)
+		if err != nil {
+			t.Fatalf("list operations on replica %d: %v", replica, err)
+		}
+		if len(operations) != edits {
+			t.Fatalf("replica %d has %d operations, want %d", replica, len(operations), edits)
+		}
 	}
 }
 

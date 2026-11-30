@@ -5,16 +5,30 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bmeddeb/grove/core/auth"
 	"github.com/bmeddeb/grove/core/document"
+	"github.com/bmeddeb/grove/core/store"
 )
 
 func TestDocumentRestoreAcrossReplicas(t *testing.T) {
-	f := setupSync(t)
+	testDocumentRestoreAcrossReplicas(t, setupSync(t))
+}
+
+func TestDocumentRestoreAcrossPostgresReplicas(t *testing.T) {
+	dsn := os.Getenv("GROVE_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("GROVE_TEST_POSTGRES_DSN requires a disposable database with Grove migrations applied")
+	}
+	testDocumentRestoreAcrossReplicas(t, setupSyncStores(t, func() (*store.Store, error) { return store.OpenPostgres(dsn) }))
+}
+
+func testDocumentRestoreAcrossReplicas(t *testing.T, f syncFixture) {
+	t.Helper()
 	writer, peer := connectDocumentAcceptancePeers(t, f)
 	url, _, _ := strings.Cut(f.urls[1], "/v1/")
 	ts := &httptest.Server{URL: strings.Replace(url, "ws", "http", 1)}
@@ -60,7 +74,9 @@ func TestDocumentRestoreAcrossReplicas(t *testing.T) {
 		t.Fatalf("post-restore history = %+v, %v", after, err)
 	}
 	for index, before := range prior {
-		if after[index].ID != before.ID || after[index].ContentHash != before.ContentHash || !bytes.Equal(after[index].Snapshot, before.Snapshot) {
+		version := after[index]
+		if version.ID != before.ID || version.Revision != before.Revision || version.AuthorID != before.AuthorID ||
+			version.Source != before.Source || version.ContentHash != before.ContentHash || !bytes.Equal(version.Snapshot, before.Snapshot) {
 			t.Fatalf("historical revision %d changed", before.Revision)
 		}
 	}
