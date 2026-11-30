@@ -1,0 +1,300 @@
+{
+  "anchorCases": [
+    {
+      "name": "insert strictly inside grows the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 4, "to": 4 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 8 }, "orphaned": false }
+    },
+    {
+      "name": "insert at from shifts the anchor right",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 4, "to": 8 }, "orphaned": false }
+    },
+    {
+      "name": "insert at to is excluded",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 6, "to": 6 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "insert before the anchor shifts it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 4, "to": 8 }, "orphaned": false }
+    },
+    {
+      "name": "insert after the anchor leaves it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 8, "to": 8 }, "text": "XY" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "empty insertion is a no-op",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 4, "to": 4 }, "text": "" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "replacement overlapping the head clamps to surviving text",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 0, "to": 3 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 1, "to": 4 }, "orphaned": false }
+    },
+    {
+      "name": "replacement overlapping the tail clamps to surviving text",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 4, "to": 8 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 4 }, "orphaned": false }
+    },
+    {
+      "name": "interior replacement keeps the contiguous span",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 3, "to": 5 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 5 }, "orphaned": false }
+    },
+    {
+      "name": "replacement covering the anchor orphans it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 1, "to": 7 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": true }
+    },
+    {
+      "name": "deleting the anchored range orphans it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 2, "to": 6 }, "text": "" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": true }
+    },
+    {
+      "name": "partial deletion clamps to surviving text",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 3, "to": 5 }, "text": "" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 4 }, "orphaned": false }
+    },
+    {
+      "name": "split inside the anchor clamps to the retained block",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.splitBlock", "target": { "nodeId": "p1", "from": 4, "to": 4 }, "newId": "p2" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 4 }, "orphaned": false }
+    },
+    {
+      "name": "split before the anchor orphans it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.splitBlock", "target": { "nodeId": "p1", "from": 1, "to": 1 }, "newId": "p2" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": true }
+    },
+    {
+      "name": "split at from orphans the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.splitBlock", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "newId": "p2" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": true }
+    },
+    {
+      "name": "split after the anchor leaves it",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.splitBlock", "target": { "nodeId": "p1", "from": 7, "to": 7 }, "newId": "p2" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "split at zero leaves an empty remainder and orphans",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.splitBlock", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "newId": "p2" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": true }
+    },
+    {
+      "name": "merge follows the text into the previous sibling",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p0" }, "content": [ { "type": "text", "text": "XYZ" } ] }, { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.mergeWithPrevious", "target": { "nodeId": "p1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p0", "from": 5, "to": 9 }, "orphaned": false }
+    },
+    {
+      "name": "merge follows into the last block of a previous list",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "bulletList", "content": [ { "type": "listItem", "content": [ { "type": "paragraph", "attrs": { "id": "p0" }, "content": [ { "type": "text", "text": "XYZ" } ] } ] } ] }, { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.mergeWithPrevious", "target": { "nodeId": "p1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p0", "from": 5, "to": 9 }, "orphaned": false }
+    },
+    {
+      "name": "anchor on the merge destination survives the append",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p0" }, "content": [ { "type": "text", "text": "XYZ" } ] }, { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p0", "from": 1, "to": 3 },
+      "commands": [ { "type": "document.mergeWithPrevious", "target": { "nodeId": "p1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p0", "from": 1, "to": 3 }, "orphaned": false }
+    },
+    {
+      "name": "removing the table orphans a cell-anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 2, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "root" } ] }, { "type": "table", "attrs": { "id": "t1" }, "content": [ { "type": "tableRow", "content": [ { "type": "tableCell", "content": [ { "type": "paragraph", "attrs": { "id": "t1:1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } ] } ] } ] } },
+      "anchor": { "nodeId": "t1:1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.removeTable", "target": { "nodeId": "t1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "t1:1", "from": 2, "to": 6 }, "orphaned": true }
+    },
+    {
+      "name": "table insertion leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertTable", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "newId": "t1", "rows": 2, "cols": 2 } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "image insertion leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.insertImage", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "newId": "img1", "assetId": "asset-1" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "image removal elsewhere leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 3, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] }, { "type": "image", "attrs": { "id": "img1", "assetId": "asset-1" } } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.removeImage", "target": { "nodeId": "img1", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "page setup leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.setPageSetup", "target": { "nodeId": "", "from": 0, "to": 0 }, "pageSetup": { "widthTwips": 12240, "heightTwips": 15840, "marginTopTwips": 1440, "marginBottomTwips": 1440, "marginLeftTwips": 1440, "marginRightTwips": 1440 } } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "formatting leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.formatRange", "target": { "nodeId": "p1", "from": 2, "to": 6 }, "mark": "bold", "action": "add" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "link editing leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.setLink", "target": { "nodeId": "p1", "from": 2, "to": 6 }, "href": "https://example.com" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "block type change leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.setBlockType", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "blockType": "heading", "level": 2 } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "list toggling leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.toggleList", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "listType": "bulletList" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "read leaves the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [ { "type": "document.read", "target": { "nodeId": "", "from": 0, "to": 0 } } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": false }
+    },
+    {
+      "name": "multi-transition sequence composes",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p0" }, "content": [ { "type": "text", "text": "Q" } ] }, { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [
+        { "type": "document.insertText", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "text": "XY" },
+        { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 4, "to": 6 }, "text": "z" },
+        { "type": "document.mergeWithPrevious", "target": { "nodeId": "p1", "from": 0, "to": 0 } }
+      ],
+      "expect": { "anchor": { "nodeId": "p0", "from": 6, "to": 8 }, "orphaned": false }
+    },
+    {
+      "name": "orphan mid-sequence freezes the anchor",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 2, "to": 6 },
+      "commands": [
+        { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 2, "to": 6 }, "text": "" },
+        { "type": "document.insertText", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "text": "ZZZ" }
+      ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 2, "to": 6 }, "orphaned": true }
+    },
+    {
+      "name": "offsets count code points",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "A😀B字C" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 4 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "é" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 1, "to": 5 }, "orphaned": false }
+    },
+    {
+      "name": "collapsed anchor shifts after a committed insertion at the same point",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 3, "to": 3 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 3, "to": 3 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 4, "to": 4 }, "orphaned": false }
+    },
+    {
+      "name": "collapsed anchor inside a replacement clamps to the replacement end",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdefgh" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 4, "to": 4 },
+      "commands": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 2, "to": 6 }, "text": "xy" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 4, "to": 4 }, "orphaned": false }
+    }
+  ],
+  "suggestionCases": [
+    {
+      "name": "stale disjoint insertion rebases",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "command": { "type": "document.insertText", "target": { "nodeId": "p1", "from": 4, "to": 4 }, "text": "!" },
+      "transitions": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "text": "XX" } ],
+      "expect": { "outcome": "rebased", "command": { "type": "document.insertText", "target": { "nodeId": "p1", "from": 6, "to": 6 }, "text": "!" } }
+    },
+    {
+      "name": "same-point insertion follows the committed insertion",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "command": { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "!" },
+      "transitions": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "text": "XX" } ],
+      "expect": { "outcome": "rebased", "command": { "type": "document.insertText", "target": { "nodeId": "p1", "from": 4, "to": 4 }, "text": "!" } }
+    },
+    {
+      "name": "overlapping replacement conflicts and stays open",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "command": { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 2, "to": 4 }, "text": "y" },
+      "transitions": [ { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 1, "to": 3 }, "text": "x" } ],
+      "expect": { "outcome": "conflict" }
+    },
+    {
+      "name": "stale structural command conflicts",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "command": { "type": "document.splitBlock", "target": { "nodeId": "p1", "from": 2, "to": 2 }, "newId": "p2" },
+      "transitions": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "text": "XX" } ],
+      "expect": { "outcome": "conflict" }
+    },
+    {
+      "name": "fresh command passes through unchanged",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcd" } ] } ] } },
+      "command": { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 1, "to": 3 }, "text": "X" },
+      "transitions": [],
+      "expect": { "outcome": "rebased", "command": { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 1, "to": 3 }, "text": "X" } }
+    },
+    {
+      "name": "disjoint replacement shifts through an insertion",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "abcdef" } ] } ] } },
+      "command": { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 2, "to": 4 }, "text": "X" },
+      "transitions": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 0, "to": 0 }, "text": "12" } ],
+      "expect": { "outcome": "rebased", "command": { "type": "document.replaceText", "target": { "nodeId": "p1", "from": 4, "to": 6 }, "text": "X" } }
+    }
+  ]
+}

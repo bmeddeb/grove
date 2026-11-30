@@ -65,6 +65,7 @@ command plus the revision it was authored against.
 | `command` | the intent-only command JSON, validated at propose time |
 | `baseRevision` | revision the author wrote against |
 | `anchor` | derived from the command target; transformed like a comment anchor for display |
+| `orphaned` | true when the anchored text no longer exists; the anchor freezes |
 | `status` | one of `open`, `accepted`, `rejected`, `withdrawn` |
 | `authorId`, `createdAt` | proposer |
 | `decidedBy`, `decidedAt`, `resultRevision` | nullable; set on accept/reject/withdraw |
