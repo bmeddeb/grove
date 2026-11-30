@@ -111,7 +111,19 @@ For deployment and replica setup, see [Collaboration operations](docs/architectu
 
 ## Demo and screenshots
 
-The reference demo runs the document editor, suggestion review, and workbook grid against the Go service. It includes two local editor identities and a headless agent that submits a suggestion for review. [Run the demo](examples/demo/README.md) · [README screenshots](https://kite.meddeb.me/kite/browse/GROVE-221/)
+The reference demo runs the document editor, suggestion review, and workbook grid against the Go service. Follow the local setup and walkthrough to try it with two editor sessions and a headless agent. [Run the demo](examples/demo/README.md#start-locally) · [Demo walkthrough](examples/demo/README.md#try-the-workflow) · [SDK integration guide](docs/SDK_GUIDE.md)
+
+### Document review
+
+![Field notes editor with two collaborators online, a pending Grove Agent suggestion, and a comment in the review pane](docs/images/demo-document.webp)
+
+Open **Field notes** as Maya, then choose **Open as Jon**. Click **Propose edit** to see the agent’s suggested wording. Accept it to update both sessions, then use **Version history** to see the earlier wording.
+
+### Workbook
+
+![Launch budget workbook with Travel quantity set to 4 and cell D5 showing a total of 3000 from the SUM formula](docs/images/demo-workbook.webp)
+
+Open **Launch budget** and change the Travel quantity in B3 to 4. The Travel total recalculates to 1,400 and the budget total to 3,000. Select D5 to see its formula.
 
 ## Repository map
 
