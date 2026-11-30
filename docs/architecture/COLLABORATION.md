@@ -54,6 +54,31 @@ session.destroy();
 
 The mounted adapter sends in-block text editing, simple paragraph splits and merges, and explicit Grove toolbar commands. Native transactions that cannot be represented faithfully as one Grove command are exposed through `unsupportedDraft` and the optional `onUnsupportedEdit` callback. An authoritative replacement resets local ProseMirror undo history and restores a selection when its block is still present. Hosts can use the session without a DOM and consume peer selections separately. Keep a session alive while disconnected to retain its pending queue.
 
+## Browse document revisions
+
+Create a revision history client with the same service URL, document ID, and
+human editor token as the collaboration session. Pass it to the mounted editor
+to expose the **Version history** control. The preview loads a saved revision
+alongside the live editor so a user can inspect changes without interrupting a draft.
+
+```ts
+import { createDocumentRevisionHistoryClient, mountCollaborativeEditor } from "@grove/document-ts";
+
+const revisionHistory = createDocumentRevisionHistoryClient({
+  baseUrl: serviceUrl,
+  documentId,
+  token: () => currentGroveToken,
+});
+const mounted = mountCollaborativeEditor({ session, element: editorElement, revisionHistory });
+```
+
+`GET /v1/documents/{id}/versions?view=summary` lists revision metadata in
+descending revision order. Pass the response's `nextBefore` as `before` to load
+older entries. `GET /v1/documents/{id}/versions/{revision}` loads the immutable
+snapshot for a single revision. Both history reads require editor permission.
+Preview images use the mounted editor's asset resolver and the existing document
+asset route.
+
 ## WebSocket protocol
 
 Connect to `GET /v1/documents/{id}/sync` with subprotocol `grove.sync.v1`. Native clients can use a verified Bearer token in `Authorization`. Browser clients offer the token in an additional `grove.auth.<token>` subprotocol. Only `grove.sync.v1` is negotiated. Use TLS outside loopback development. Behind a proxy, forward upgrades and exclude credential-bearing headers from request logs. Origins must match the service unless explicitly allowed by `Service.SyncOrigins`.

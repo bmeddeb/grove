@@ -10,4 +10,5 @@ export * from "./styles.js";
 export * from "./session.js";
 export * from "./collaboration.js";
 export * from "./collaborative-editor.js";
+export * from "./revision-history.js";
 export { GroveEditorView, type GroveEditorViewProps } from "./react.js";

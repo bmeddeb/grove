@@ -4,12 +4,14 @@ import type { CollaborationSession, CollaborationState } from "./collaboration.j
 import { fromPM } from "./convert.js";
 import { apply, canonicalJSON, normalize, type Command, type Envelope, type Target } from "./document.js";
 import { createGroveEditor, type GroveEditor, type ImageAssetResolver } from "./editor.js";
+import { mountDocumentRevisionHistory, type DocumentRevisionHistoryClient } from "./revision-history.js";
 
 export interface CollaborativeEditorOptions {
   session: CollaborationSession;
   element: HTMLElement;
   resolveImage?: ImageAssetResolver;
   onUnsupportedEdit?: (draft: Envelope) => void;
+  revisionHistory?: DocumentRevisionHistoryClient;
 }
 
 export interface CollaborativeEditor {
@@ -198,10 +200,14 @@ export function mountCollaborativeEditor(opts: CollaborativeEditorOptions): Coll
   }
 
   const unsub = opts.session.subscribe(render);
+  const history = opts.revisionHistory && mountDocumentRevisionHistory({
+    element: opts.element, client: opts.revisionHistory, session: opts.session, resolveImage: opts.resolveImage,
+  });
   return {
     get editor() { return editor; },
     get unsupportedDraft() { return unsupportedDraft; },
     destroy() {
+      history?.destroy();
       unsub();
       if (opts.session.state.connection !== "closed") opts.session.setSelection(null);
       editor?.destroy();

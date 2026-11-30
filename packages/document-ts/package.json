@@ -7,7 +7,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/corpus.test.js dist/pm.test.js dist/surface.test.js dist/session.test.js dist/react.test.js dist/collaboration.test.js dist/collaborative-editor.test.js dist/bundle.test.js"
+    "test": "npm run build && node --test dist/corpus.test.js dist/pm.test.js dist/surface.test.js dist/session.test.js dist/react.test.js dist/collaboration.test.js dist/collaborative-editor.test.js dist/revision-history.test.js dist/bundle.test.js"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",

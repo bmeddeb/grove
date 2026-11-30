@@ -28,6 +28,22 @@ export const groveCSS = `
 .grove-page-setup :is(input,select,textarea) { box-sizing: border-box; width: 100%; padding: 0.3rem; font: inherit; }
 .grove-page-setup-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 .grove-page-setup [role=alert] { font-size: 0.875rem; color: #a02720; }
+.grove-revision-history { color: #1a1d21; font: 0.9375rem/1.5 system-ui, sans-serif; margin-block-end: 0.75rem; }
+.grove-revision-history button, .grove-revision-history select { font: inherit; color: inherit; border: 1px solid #d4d7dc; border-radius: 4px; background: #fff; padding: 0.25rem 0.55rem; }
+.grove-revision-history button:hover:not(:disabled) { cursor: pointer; background: #f2f3f5; }
+.grove-revision-history button[aria-pressed=true] { border-color: #2563eb; background: #eef4ff; }
+.grove-revision-history > section { border: 1px solid #d4d7dc; padding: 0.85rem; margin-block-start: 0.35rem; }
+.grove-revision-history h2 { margin: 0 0 0.3rem; font-size: 1.2rem; }
+.grove-revision-columns { display: grid; grid-template-columns: minmax(9rem, 0.8fr) minmax(0, 3fr); gap: 1rem; padding-block-start: 0.4rem; }
+.grove-revision-columns ul { list-style: none; padding: 0; }
+.grove-revision-columns li { margin-block-end: 0.5rem; }
+.grove-revision-metadata { color: #4f5863; font-size: 0.82rem; overflow-wrap: anywhere; }
+.grove-revision-preview:not(:empty) { border: 1px solid #d4d7dc; border-radius: 4px; margin-block-end: 0.6rem; padding: 0.75rem; overflow-wrap: anywhere; overflow-x: auto; }
+.grove-revision-comparison h3 { font-size: 1rem; }
+.grove-revision-comparison p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.grove-revision-comparison del { background: #ffebe8; }
+.grove-revision-comparison ins { background: #e1f5e8; }
+@media (max-width: 38rem) { .grove-revision-columns { grid-template-columns: minmax(0, 1fr); } }
 `;
 
 export function injectGroveStyles(doc: Document = document): void {

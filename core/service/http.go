@@ -162,6 +162,10 @@ func (s *Service) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("GET /v1/documents/{id}/versions", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("view") == "summary" {
+			s.serveDocumentVersionSummaries(w, r)
+			return
+		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		limit := queryLimit(r)
 		docID := r.PathValue("id")
@@ -177,6 +181,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		writeJSON(w, map[string]any{"versions": v})
 	})
+	mux.HandleFunc("GET /v1/documents/{id}/versions/{revision}", s.serveDocumentVersion)
 
 	mux.HandleFunc("GET /v1/documents/{id}/operations", func(w http.ResponseWriter, r *http.Request) {
 		limit := queryLimit(r)

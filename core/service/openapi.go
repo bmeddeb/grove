@@ -36,7 +36,45 @@ const openapiSpec = `{
         }
       }
     },
-    "/v1/documents/{id}/versions": { "get": { "summary": "Cursor-paginated version history", "responses": { "200": { "description": "ok" } } } },
+    "/v1/documents/{id}/versions": { "get": {
+      "summary": "Read cursor-paginated document revisions",
+      "description": "With view=summary, return lightweight revision metadata in newest-first order for a human editor. Omit view for the legacy ascending snapshot list with read permission.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "view", "in": "query", "schema": { "type": "string", "enum": ["summary"] } },
+        { "name": "before", "in": "query", "description": "Exclusive revision cursor for the summary view. Omit to start at the newest revision.", "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "name": "after", "in": "query", "description": "Exclusive revision cursor for the legacy snapshot list.", "schema": { "type": "integer", "format": "int64", "minimum": 0 } },
+        { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 } }
+      ],
+      "responses": {
+        "200": { "description": "A revision page. The summary view includes nextBefore when older entries exist.", "content": { "application/json": { "schema": { "anyOf": [
+          { "$ref": "#/components/schemas/DocumentVersionSummaryPage" },
+          { "type": "object", "required": ["versions"], "properties": { "versions": { "type": "array", "nullable": true, "items": { "type": "object", "required": ["Revision", "Snapshot"] } } } }
+        ] } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" }
+      }
+    } },
+    "/v1/documents/{id}/versions/{revision}": { "get": {
+      "summary": "Preview one immutable document revision",
+      "description": "Requires a human editor. Images in the revision use the existing document asset endpoint and its document read policy.",
+      "security": [{ "BearerAuth": [] }],
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "revision", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } }
+      ],
+      "responses": {
+        "200": { "description": "The selected immutable revision", "content": { "application/json": { "schema": {
+          "type": "object", "required": ["revision", "contentHash", "snapshot"], "properties": {
+            "revision": { "type": "integer", "format": "int64", "minimum": 1 },
+            "contentHash": { "type": "string" }, "snapshot": { "$ref": "#/components/schemas/DocumentSnapshotV1" }
+          }
+        } } } },
+        "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" },
+        "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" }
+      }
+    } },
     "/v1/documents/{id}/sync": {
       "get": {
         "summary": "Open a Grove collaboration WebSocket",
@@ -196,6 +234,16 @@ const openapiSpec = `{
     "parameters": { "WorkbookId": { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } },
     "responses": { "Error": { "description": "Typed error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } },
     "schemas": {
+      "DocumentVersionSummaryPage": {
+        "type": "object", "required": ["versions"], "properties": {
+          "versions": { "type": "array", "items": { "type": "object", "required": ["revision"], "properties": {
+            "revision": { "type": "integer", "format": "int64", "minimum": 1 },
+            "authorId": { "type": "string" }, "authorName": { "type": "string" },
+            "createdAt": { "type": "string", "format": "date-time" }, "source": { "type": "string" }
+          } } },
+          "nextBefore": { "type": "integer", "format": "int64", "minimum": 1 }
+        }
+      },
       "CSVWorkbookImportRequest": {
         "type": "object", "additionalProperties": false, "required": ["tenantId", "format", "data"],
         "properties": { "tenantId": { "type": "string", "minLength": 1 }, "title": { "type": "string" },
