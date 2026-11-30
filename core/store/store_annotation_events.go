@@ -80,7 +80,7 @@ func (s *Store) AnnotationEventCursor(docID string) (int64, error) {
 }
 
 // sqliteAnnotationEventSchema creates the durable annotation outbox for local
-// SQLite catalogs. PostgreSQL uses migrations/0007_annotation_events.sql.
+// SQLite catalogs. PostgreSQL uses migrations/0008_annotation_events.sql.
 const sqliteAnnotationEventSchema = `
 CREATE TABLE IF NOT EXISTS annotation_event (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
