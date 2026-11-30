@@ -223,9 +223,15 @@ test("edit and delete are offered only for own messages", async () => {
   f.destroy();
 });
 
-test("editing own message saves the new body under message CAS", async () => {
-  const f = mount([thread()], "u1");
+test("only genuinely edited messages show the edited marker", async () => {
+  const legacyZeroTime = "0001-01-01T00:00:00Z";
+  const f = mount([thread({ messages: [
+    message({ editedAt: legacyZeroTime }),
+    message({ id: "m2", authorId: "u2", editedAt: legacyZeroTime }),
+  ] })], "u1");
+  const messageLabels = () => [...f.element.querySelectorAll(".grove-comment-meta")].map((meta) => meta.textContent);
   await flush();
+  assert.deepEqual(messageLabels(), ["u1", "u2"]);
   buttonByText(threadCards(f.element)[0], "Edit")!.click();
   const card = threadCards(f.element)[0];
   const editInput = card.querySelector<HTMLTextAreaElement>("textarea[aria-label='Edit comment']")!;
@@ -237,6 +243,7 @@ test("editing own message saves the new body under message CAS", async () => {
   assert.equal(edit.args[2].body, "edited body");
   assert.equal(edit.args[2].baseVersion, 1);
   assert.match(threadCards(f.element)[0].textContent!, /edited body/);
+  assert.deepEqual(messageLabels(), ["u1 · edited", "u2"]);
   f.destroy();
 });
 

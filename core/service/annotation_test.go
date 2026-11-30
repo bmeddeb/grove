@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/bmeddeb/grove/core/document"
 	"github.com/bmeddeb/grove/core/store"
@@ -50,7 +51,7 @@ func errCode(out map[string]any) string {
 
 func TestCanCommentRoleMatrix(t *testing.T) {
 	cases := []struct {
-		role                     string
+		role                 string
 		read, comment, write bool
 	}{
 		{roleOwner, true, true, true},
@@ -133,6 +134,50 @@ func TestCommentAuthorOnlyEditDelete(t *testing.T) {
 	status, deleted := do(t, ts, http.MethodDelete, msgPath, author, map[string]any{"baseVersion": 2})
 	if status != http.StatusOK || deleted["messages"].([]any)[0].(map[string]any)["deleted"] != true {
 		t.Fatalf("author delete: %d %v", status, deleted)
+	}
+}
+
+func TestCommentEditTimestamp(t *testing.T) {
+	ts, _, id, owner := annotationSetup(t)
+	path := "/v1/documents/" + id + "/comments"
+	status, thread := do(t, ts, http.MethodPost, path, owner, map[string]any{"body": "first"})
+	if status != http.StatusCreated {
+		t.Fatalf("create comment: %d %v", status, thread)
+	}
+	path += "/" + thread["id"].(string) + "/messages"
+	first := thread["messages"].([]any)[0].(map[string]any)
+	if _, exists := first["editedAt"]; exists {
+		t.Fatalf("new comment has editedAt: %v", first)
+	}
+
+	status, replied := do(t, ts, http.MethodPost, path, owner, map[string]any{"body": "second", "idempotencyKey": "reply"})
+	if status != http.StatusCreated {
+		t.Fatalf("reply: %d %v", status, replied)
+	}
+	reply := replied["messages"].([]any)[1].(map[string]any)
+	if _, exists := reply["editedAt"]; exists {
+		t.Fatalf("new reply has editedAt: %v", reply)
+	}
+
+	status, edited := do(t, ts, http.MethodPatch, path+"/"+reply["id"].(string), owner, map[string]any{
+		"body": "updated reply", "baseVersion": 1,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("edit reply: %d %v", status, edited)
+	}
+	reply = edited["messages"].([]any)[1].(map[string]any)
+	timestamp, _ := reply["editedAt"].(string)
+	if at, err := time.Parse(time.RFC3339Nano, timestamp); err != nil || at.IsZero() {
+		t.Fatalf("edited reply has invalid editedAt: %v", reply)
+	}
+
+	status, replayed := do(t, ts, http.MethodPost, path, owner, map[string]any{"body": "second", "idempotencyKey": "reply"})
+	if status != http.StatusCreated {
+		t.Fatalf("replay reply: %d %v", status, replayed)
+	}
+	reply = replayed["messages"].([]any)[1].(map[string]any)
+	if _, exists := reply["editedAt"]; exists || reply["body"] != "second" {
+		t.Fatalf("reply replay did not preserve the creation response: %v", reply)
 	}
 }
 

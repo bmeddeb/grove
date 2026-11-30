@@ -66,7 +66,7 @@ type Message struct {
 	TenantID  string    `json:"tenantId"`
 	AuthorID  string    `json:"authorId"`
 	CreatedAt time.Time `json:"createdAt"`
-	EditedAt  time.Time `json:"editedAt,omitempty"`
+	EditedAt  time.Time `json:"editedAt,omitzero"`
 	Body      string    `json:"body"`
 	Deleted   bool      `json:"deleted"`
 	Version   int64     `json:"version"`

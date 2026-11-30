@@ -175,7 +175,9 @@ export function mountCommentPanel(opts: CommentPanelOptions): () => void {
 
     const meta = doc.createElement("p");
     meta.className = "grove-comment-meta";
-    meta.textContent = message.authorId + (message.editedAt ? " · edited" : "");
+    // Older servers and stored responses can contain Go's zero timestamp.
+    const isEdited = message.editedAt && message.editedAt !== "0001-01-01T00:00:00Z";
+    meta.textContent = message.authorId + (isEdited ? " · edited" : "");
     item.append(meta);
 
     if (editing && editing.threadId === thread.id && editing.messageId === message.id) {
