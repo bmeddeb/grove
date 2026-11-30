@@ -742,7 +742,7 @@ func nfcSpan(raw []rune) ([]rune, [][2]int) {
 		// precomposed rune's components and a standalone mark of the same value keep
 		// distinct identities (GROVE-168), and a precomposed rune whose components
 		// spread across several accepted runes spans them all.
-		rawAtoms := decomposeAtoms(seg)
+		rawAtoms := insertCGJFences(decomposeAtoms(seg))
 		orderAtoms(rawAtoms)
 		accAtoms := decomposeAtoms(acc)
 		orderAtoms(accAtoms)
@@ -756,9 +756,15 @@ func nfcSpan(raw []rune) ([]rune, [][2]int) {
 		// grapheme joiners (U+034F) after every 30 non-starters; those generated
 		// joiners have no source counterpart, so skip them on the accepted side
 		// rather than collapsing the segment. A joiner already present in the input
-		// matches by value and keeps its ownership (GROVE-170).
+		// matches by value and keeps its ownership (GROVE-170). The source side carries
+		// matching generated fences (src < 0) so canonical ordering cannot move a mark
+		// across a joiner boundary; skip those fences here (GROVE-171).
 		ri, ai := 0, 0
 		for ri < len(rawAtoms) && ai < len(accAtoms) {
+			if rawAtoms[ri].src < 0 {
+				ri++
+				continue
+			}
 			switch {
 			case rawAtoms[ri].r == accAtoms[ai].r:
 				aj := accAtoms[ai].src
@@ -813,6 +819,39 @@ type atom struct {
 // after every 30 non-starters to bound lookahead. It has canonical combining
 // class 0 and no source counterpart when normalization generates it.
 const cgj rune = 0x034F
+
+// streamSafeMaxNonStarters mirrors norm.maxNonStarters: the executor inserts a
+// CGJ once a segment would exceed this many consecutive non-starters.
+const streamSafeMaxNonStarters = 30
+
+// insertCGJFences mirrors the executor's stream-safe segmentation on the source
+// atoms: it inserts a generated CGJ fence (src = -1) after every 30 consecutive
+// non-starters, resetting the count at any starter (ccc == 0). Canonical ordering
+// then cannot move a mark across a fence, exactly as the accepted text keeps marks
+// on their own side of a generated joiner; without this, a lower-class mark inserted
+// after a long same-class run reorders across the joiner on the source side only,
+// the atom sequences diverge, and the fallback misattaches the anchor (GROVE-171).
+// Counting decomposed atoms reproduces norm.streamSafe's per-rune leading/trailing
+// non-starter counts, including the trailing marks of precomposed starters, and is
+// linear in the atom count.
+func insertCGJFences(atoms []atom) []atom {
+	out := make([]atom, 0, len(atoms))
+	count := 0
+	for _, a := range atoms {
+		if a.ccc == 0 {
+			count = 0
+			out = append(out, a)
+			continue
+		}
+		count++
+		if count > streamSafeMaxNonStarters {
+			out = append(out, atom{r: cgj, src: -1, ccc: 0})
+			count = 1
+		}
+		out = append(out, a)
+	}
+	return out
+}
 
 // decomposeAtoms expands rs to NFD atoms, tagging each with its source index.
 func decomposeAtoms(rs []rune) []atom {

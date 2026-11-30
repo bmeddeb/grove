@@ -166,6 +166,35 @@ func TestAnchorMultipleGeneratedCGJs(t *testing.T) {
 	}
 }
 
+// A lower-class mark inserted after a long same-class run lands on the far side of
+// a generated CGJ fence. The executor keeps it after the joiner (ccc 0 blocks
+// reordering across it), so canonical ordering of the source atoms must respect the
+// same fence; otherwise the source U+0316 (ccc 220) sorts before the U+0315s (ccc 232)
+// across the joiner, the atom sequences diverge, and the fallback misattaches the
+// anchor to the first character (GROVE-171). q,30×U+0315,Z + insert U+0316 at 31 ->
+// q,30×U+0315,CGJ,U+0316,Z; the last U+0315 anchor [30,31) stays put and selects U+0315.
+func TestAnchorMixedClassCGJFence(t *testing.T) {
+	mark := string(runeCommaAbove)
+	base := snapshot(paragraph("p1", "q"+strings.Repeat(mark, 30)+"Z"))
+	cmd := textCommand(document.CmdInsertText, "p1", 31, 31, string(runeGraveBelow))
+	tr := accepted(t, base, cmd)
+	block, _ := findBlock(tr.After, "p1")
+	text := readInline(block).text
+	if text[31] != runeCGJ || text[32] != runeGraveBelow {
+		t.Fatalf("expected CGJ,U+0316 at accepted indices 31,32, got %U", text)
+	}
+	got, orphaned, err := TransformAnchor(Anchor{NodeID: "p1", From: 30, To: 31}, []Transition{tr})
+	if err != nil || orphaned {
+		t.Fatalf("err=%v orphaned=%v", err, orphaned)
+	}
+	if want := (Anchor{NodeID: "p1", From: 30, To: 31}); got != want {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+	if sel := string(text[got.From:got.To]); sel != mark {
+		t.Fatalf("selected %U, want just U+0315", []rune(sel))
+	}
+}
+
 // Longer combining runs and precomposed insertions also produce multiple joiners;
 // the leading starter anchor must stay put and the transform must not conflict
 // (GROVE-170).

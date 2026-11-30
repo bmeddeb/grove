@@ -447,6 +447,13 @@
       "anchor": { "nodeId": "p1", "from": 32, "to": 33 },
       "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 34, "to": 34 }, "text": "x" } ],
       "expect": { "anchor": { "nodeId": "p1", "from": 32, "to": 33 }, "orphaned": false }
+    },
+    {
+      "name": "lower-class mark after a long same-class run stays behind the generated joiner fence",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "q\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315\u0315Z" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 30, "to": 31 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 31, "to": 31 }, "text": "\u0316" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 30, "to": 31 }, "orphaned": false }
     }
   ],
   "suggestionCases": [
