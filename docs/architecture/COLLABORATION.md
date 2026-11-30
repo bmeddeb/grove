@@ -4,27 +4,52 @@ Phase 6 implements GROVE-43 through GROVE-47. Grove's Go service remains the aut
 
 ## Algorithm decision
 
-Use server-ordered operational transformation for the current Grove command set. Grove already has stable block IDs, code-point ranges, an authoritative executor, and a linear version history. An accepted operation gives the next edit an exact splice and revision to transform against. Edits in different blocks can proceed independently. Non-overlapping inline changes in one block shift the pending range. At the same insertion point, the accepted insertion comes first. A range excludes concurrent insertions at either boundary.
+GROVE-43 retains server-ordered operational transformation in the Go core for online coediting, attributable revision history, and explicit conflict review. Grove's stable block IDs and code-point ranges let the [Go transform](../../core/collaboration/rebase.go) map an edit against accepted splices. The [store](../../core/store/commands.go) applies the transform over the authoritative log and records the resulting revision and operation in one transaction.
 
-Grove returns a typed conflict for overlapping changes, ambiguous block identities or offsets, changed inherited formatting, stale structural commands, or an edit older than the 128-revision rebase window. The client retains the local draft and lets the host replace the conflicting intent against the current revision or discard it explicitly. Structural commands can be submitted at the current head. Reconnect recovery works while the client session remains alive. The browser queue does not persist across a page reload.
+Edits in different blocks can proceed independently. Non-overlapping inline changes in one block shift the pending range. At the same insertion point, the accepted insertion comes first. A range excludes concurrent insertions at either boundary. An editor can undo and redo their acknowledged text edits through the same log. A historical restore becomes a new attributed revision.
+
+Grove returns a typed conflict for overlapping changes, ambiguous block identities or offsets, changed inherited formatting, stale structural commands, or an edit older than the 128-revision rebase window. The client retains the draft for review against the current revision. After its first sync, an open browser session can queue edits during a connection outage and replay an in-flight request with its original key. The queue lives in memory for that session. [Two-replica acceptance tests](../../core/service/document_collaboration_acceptance_test.go) · [Text undo and replay tests](../../core/service/document_text_edit_ack_test.go)
 
 ### Tiptap and Yjs
 
-The open-source Tiptap collaboration extension binds ProseMirror to a Yjs document and has its own undo history and awareness model. Yjs updates can merge in any order and use state vectors for differential sync. Hocuspocus provides WebSocket sync, while y-indexeddb provides browser persistence for offline work. These are a good fit if offline replicas and Yjs binary updates are the source of truth. The Tiptap core and Yjs use MIT licenses, and the Hocuspocus server package declares MIT. [Tiptap collaboration](https://tiptap.dev/docs/editor/extensions/collaboration), [Yjs document updates](https://docs.yjs.dev/api/document-updates), [Tiptap offline guide](https://tiptap.dev/docs/hocuspocus/guides/collaborative-editing), [Tiptap license](https://github.com/ueberdosis/tiptap/blob/main/LICENSE.md), [Yjs license](https://github.com/yjs/yjs/blob/main/LICENSE), [Hocuspocus server license](https://github.com/ueberdosis/hocuspocus/blob/main/packages/server/package.json)
+The open-source Tiptap collaboration extension binds ProseMirror to a Yjs document and uses its own undo and awareness model. Yjs binary updates can be applied in any order and state vectors let replicas exchange missing updates. Hocuspocus provides WebSocket sync and y-indexeddb persists a replica in the browser. [Tiptap collaboration](https://tiptap.dev/docs/editor/extensions/collaboration) · [Yjs updates](https://docs.yjs.dev/api/document-updates) · [Hocuspocus offline guide](https://tiptap.dev/docs/hocuspocus/guides/collaborative-editing)
 
-For Grove, accepting Yjs updates would require a Go implementation of the update format plus validation and faithful translation into attributable Grove commands, or a separately authoritative JavaScript service. A browser-side binding alone would leave the headless Go and agent paths outside that command history. Hocuspocus also introduces a JavaScript runtime and another synchronization/persistence path. The Phase 6 implementation keeps the existing ProseMirror surface and Grove protocol. Revisit a CRDT if durable offline replicas or automatic resolution of overlapping edits become product requirements.
+The evaluated open-source components use MIT licenses. The decision turns on integration with Grove's Go authority. Adopting this stack would require a compatible Go update engine or a separate authoritative service. In either case, Grove would need to validate the resulting document and preserve attribution, permissions, and audit history for browser and agent writes. [Tiptap core license](https://github.com/ueberdosis/tiptap/blob/main/LICENSE.md) · [Yjs license](https://github.com/yjs/yjs/blob/main/LICENSE) · [Hocuspocus license](https://github.com/ueberdosis/hocuspocus/blob/main/LICENSE.md) · [y-indexeddb license](https://github.com/yjs/y-indexeddb/blob/master/LICENSE)
 
-### Transform benchmark
+Revisit a CRDT if Grove needs independent durable offline replicas that merge on reconnect, or a product rule that automatically merges overlapping edits. Preserving a pending queue across a reload can be evaluated with the current OT protocol.
 
-Measured with Go 1.26.5 on an Apple M4, macOS arm64. The fixtures prepare revision transitions before timing and exercise the same Go transform used by the store. These times exclude SQL, serialization, network, and rendering.
+### Editing benchmarks
+
+The transform benchmark prepares revision transitions before timing and calls
+the Go transform directly. The table reports the median of five runs with
+Go 1.26.5 on an Apple M4, macOS arm64. It measures transform work in memory.
 
 | Workload | Time per operation | Allocated per operation |
 | --- | ---: | ---: |
-| Concurrent typing in one block | 1.32 µs | 4,144 B |
-| Disjoint edits in a 100-block document | 2.74 µs | 4,144 B |
-| Stale edit across 64 intervening revisions | 54.21 µs | 149,504 B |
+| Concurrent typing in one block | 1.31 µs | 4,144 B |
+| Disjoint edits in a 100-block document | 2.92 µs | 4,144 B |
+| Stale edit across 64 intervening revisions | 57.39 µs | 149,504 B |
 
-Run `go test -run '^$' -bench . -benchmem ./core/collaboration` to reproduce the measurements. The multi-replica tests also exercise actual transaction ordering, presence, reconnect and replay against a shared database.
+```sh
+go test -run '^$' -bench '^BenchmarkRebase$' -benchmem -benchtime=250ms -count=5 -cpu=1 ./core/collaboration
+```
+
+The store benchmark times one submission to file-backed SQLite using Grove's
+default store settings. Two actors work on a 12-paragraph document, with the
+fixture and intervening peer edit prepared before timing. These figures are
+medians of three runs on the same machine. They cover the local Go transaction,
+including the persisted revision or submission outcome, and replayed receipt
+reads. Browser, network, and PostgreSQL timings require their own measurements.
+
+| Workload | Time per operation | Allocated per operation |
+| --- | ---: | ---: |
+| Accept a stale edit to a different block | 594.67 µs | 124,951 B |
+| Reject an overlapping stale edit for review | 414.68 µs | 61,260 B |
+| Replay an accepted request after a peer edit | 91.16 µs | 40,056 B |
+
+```sh
+go test -run '^$' -bench '^BenchmarkDocumentCollaborationStore$' -benchmem -benchtime=300ms -count=3 ./core/store
+```
 
 ## Connect an editor
 
