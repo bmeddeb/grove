@@ -169,9 +169,12 @@ One new broadcast type, additive to `grove.sync.v1`:
 
 Only the relevant payload fields are set. `anchored` broadcasts anchor
 transforms after a content acceptance so open panels reattach without a
-refetch. Existing clients must ignore unknown message types (verified in
-the session integration slice). Annotation events never carry a revision
-or snapshot and never advance the client's confirmed content revision.
+refetch. The socket sends the required content snapshot or acknowledgement
+before an annotation frame. If a later event supersedes a queued anchor
+update, the socket sends the later state. Existing clients must ignore
+unknown message types (verified in the session integration slice).
+Annotation events never carry a revision or snapshot and never advance the
+client's confirmed content revision.
 
 ## Storage
 
@@ -205,6 +208,15 @@ tombstones withhold deleted bodies. Existing messages begin at sequence zero,
 and existing replay records use their original format. Apply 0007 on
 PostgreSQL before starting the updated annotation writers. SQLite upgrades
 on open.
+
+The annotation outbox is shared by all service replicas. Writers append
+lifecycle events and changed anchor references in the same document
+transaction as the mutation. Exact annotation replays leave the outbox
+untouched. Sockets resolve references and withhold tombstoned message
+bodies at delivery, then recheck read access before sending each frame.
+Apply [0009](../../migrations/0009_ordered_annotation_events.sql) before
+starting the transactional PostgreSQL writers. Drain older service writers
+at cutover so each document uses a single outbox write path.
 
 ## Packages and conformance
 

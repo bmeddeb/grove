@@ -49,7 +49,8 @@ func (db *storeDB) QueryRow(query string, args ...any) *sql.Row {
 
 type storeTx struct {
 	*sql.Tx
-	postgres bool
+	postgres         bool
+	annotationQueued bool
 }
 
 func (tx *storeTx) Exec(query string, args ...any) (sql.Result, error) {

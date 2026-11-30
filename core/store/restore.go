@@ -107,7 +107,7 @@ func (s *Store) RestoreDocumentVersion(docID, actor string, req RestoreDocumentR
 	if err := recordCollaboration(tx, docID, actor, key, fingerprint, "accepted", revision, nil, nil); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitAnnotationWrite(tx); err != nil {
 		return nil, err
 	}
 	document.Normalize(selected)

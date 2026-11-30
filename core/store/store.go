@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -79,7 +80,8 @@ type SubmitResult struct {
 }
 
 type Store struct {
-	db *storeDB
+	db                  *storeDB
+	nextAnnotationPrune atomic.Int64
 }
 
 func Open(path string) (*Store, error) {

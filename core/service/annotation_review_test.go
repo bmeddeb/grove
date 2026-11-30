@@ -49,8 +49,7 @@ func TestAnnotationWithheldAfterCredentialExpiry(t *testing.T) {
 	svc := New(st)
 	svc.Tokens = tokens
 	svc.SyncPollInterval = 15 * time.Millisecond
-	ts := httptest.NewServer(svc.Handler())
-	t.Cleanup(ts.Close)
+	ts := newSyncTestServer(t, svc.Handler())
 	tenant, err := st.CreateTenant("ann-expiry")
 	if err != nil {
 		t.Fatal(err)
@@ -698,36 +697,59 @@ func TestConnectingSocketStartsAtCurrentCursor(t *testing.T) {
 	}
 }
 
-// The durable outbox queues anchored frames even with no socket connected, so
-// the content path never blocks on delivery and no in-memory subscriber state
-// is required (GROVE-188).
-func TestBroadcastAnchoredQueuesWithoutSubscribers(t *testing.T) {
+func TestAnnotationAnchorOutboxStoresOnlyChangedReferences(t *testing.T) {
 	_, st, docID, owner, tokens := setupAnnotationSync(t)
 	svc := New(st)
 	svc.Tokens = tokens
-	if _, err := svc.CreateComment(docID, owner, &annotation.Anchor{NodeID: "p1", From: 0, To: 3}, "note", "ck"); err != nil {
+	body := strings.Repeat("x", 4096)
+	thread, err := svc.CreateComment(docID, owner, &annotation.Anchor{NodeID: "p1", From: 0, To: 3}, body, "ck")
+	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := svc.Submit(docID, owner, 1, "k", document.Command{
-		Type: document.CmdInsertText, Target: document.Target{NodeID: "p1", From: 0, To: 0}, Text: "X",
-	})
-	if err != nil || res.Revision != 2 {
-		t.Fatalf("submit with no listeners: %+v %v", res, err)
-	}
-	var found bool
-	for _, row := range annotationEvents(t, st, docID) {
-		var ev annotationEvent
-		if err := json.Unmarshal(row.Payload, &ev); err != nil {
+	for i := 0; i < 31; i++ {
+		if _, err := svc.ReplyComment(docID, thread.ID, owner, body, ""); err != nil {
 			t.Fatal(err)
 		}
-		if ev.Type == "annotation" && ev.Kind == "comment" && ev.Action == "anchored" && ev.Thread != nil && ev.Thread.Anchor != nil {
-			found = true
-			if ev.Thread.Anchor.From != 1 || ev.Thread.Anchor.To != 4 {
-				t.Fatalf("queued anchor = %+v; want [1,4)", ev.Thread.Anchor)
-			}
-		}
 	}
-	if !found {
-		t.Fatal("no anchored frame queued without subscribers")
+	before := len(annotationEvents(t, st, docID))
+	if _, err := svc.Submit(docID, owner, 1, "unchanged", document.Command{
+		Type: document.CmdInsertText, Target: document.Target{NodeID: "p1", From: 6, To: 6}, Text: "Y",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := annotationEvents(t, st, docID); len(rows) != before {
+		t.Fatalf("edit outside the anchor added %d events", len(rows)-before)
+	}
+	res, err := svc.Submit(docID, owner, 2, "changed", document.Command{
+		Type: document.CmdInsertText, Target: document.Target{NodeID: "p1", From: 0, To: 0}, Text: "X",
+	})
+	if err != nil || res.Revision != 3 {
+		t.Fatalf("submit with no listeners: %+v %v", res, err)
+	}
+	rows := annotationEvents(t, st, docID)
+	if len(rows) != before+1 {
+		t.Fatalf("edit that moved the anchor added %d events", len(rows)-before)
+	}
+	row := rows[before]
+	if row.Action != "anchored" || row.Revision != 3 || row.EntityID != thread.ID || string(row.Payload) != "{}" {
+		t.Fatalf("want compact anchor reference, got %+v", row)
+	}
+	ev, err := st.ResolveAnnotationEvent(docID, row)
+	if err != nil || ev == nil || ev.Thread == nil || ev.Thread.Anchor == nil {
+		t.Fatalf("resolve anchor: %+v, %v", ev, err)
+	}
+	if ev.Thread.Anchor.From != 1 || ev.Thread.Anchor.To != 4 || len(ev.Thread.Messages) != 32 {
+		t.Fatalf("resolved anchor = %+v with %d messages", ev.Thread.Anchor, len(ev.Thread.Messages))
+	}
+	if _, err := svc.EditComment(docID, thread.ID, thread.Messages[0].ID, owner, "edited", 1); err != nil {
+		t.Fatal(err)
+	}
+	if superseded, err := st.ResolveAnnotationEvent(docID, row); err != nil || superseded != nil {
+		t.Fatalf("newer lifecycle frame should supersede the older reference: %+v, %v", superseded, err)
+	}
+	later := annotationEvents(t, st, docID)[before+1]
+	ev, err = st.ResolveAnnotationEvent(docID, later)
+	if err != nil || ev == nil || ev.Action != "edited" || ev.Thread.Anchor.From != 1 || ev.Thread.Messages[0].Body != "edited" {
+		t.Fatalf("successor did not carry the moved anchor and edit: %+v, %v", ev, err)
 	}
 }

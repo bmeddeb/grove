@@ -154,10 +154,5 @@ func (s *Service) ReviewProposal(id, reviewer string, approve bool) (*store.Subm
 		}
 	}
 	result, err := s.Store.DecideAgentProposal(id, reviewer, approve)
-	if err == nil && result != nil {
-		// An approved proposal is a committed content acceptance; reattach open
-		// anchored panels. Rejection returns nil and queues nothing (GROVE-191).
-		s.broadcastAnchored(p.DocumentID)
-	}
 	return result, wrap(err)
 }

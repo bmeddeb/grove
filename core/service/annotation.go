@@ -47,7 +47,6 @@ func (s *Service) CreateComment(docID, principal string, anchor *annotation.Anch
 	if err != nil {
 		return nil, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "comment", Action: "created", Thread: t})
 	return t, nil
 }
 
@@ -70,7 +69,6 @@ func (s *Service) ReplyComment(docID, threadID, principal, body, key string) (*a
 	if err != nil {
 		return t, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "comment", Action: "replied", Thread: t})
 	return t, nil
 }
 
@@ -86,7 +84,6 @@ func (s *Service) EditComment(docID, threadID, messageID, principal, body string
 	if err != nil {
 		return t, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "comment", Action: "edited", Thread: t})
 	return t, nil
 }
 
@@ -100,7 +97,6 @@ func (s *Service) DeleteComment(docID, threadID, messageID, principal string, ba
 	if err != nil {
 		return t, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "comment", Action: "deleted", Thread: t})
 	return t, nil
 }
 
@@ -114,7 +110,6 @@ func (s *Service) ResolveComment(docID, threadID, principal string, baseVersion 
 	if err != nil {
 		return t, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "comment", Action: "resolved", Thread: t})
 	return t, nil
 }
 
@@ -128,7 +123,6 @@ func (s *Service) ReopenComment(docID, threadID, principal string, baseVersion i
 	if err != nil {
 		return t, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "comment", Action: "reopened", Thread: t})
 	return t, nil
 }
 
@@ -145,7 +139,6 @@ func (s *Service) ProposeSuggestion(docID, principal string, cmd document.Comman
 	if err != nil {
 		return nil, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "suggestion", Action: "proposed", Suggestion: sg})
 	return sg, nil
 }
 
@@ -172,8 +165,6 @@ func (s *Service) AcceptSuggestion(docID, id, principal string, baseVersion int6
 	if err != nil {
 		return sg, nil, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "suggestion", Action: "accepted", Suggestion: sg})
-	s.broadcastAnchored(docID)
 	return sg, res, nil
 }
 
@@ -187,7 +178,6 @@ func (s *Service) RejectSuggestion(docID, id, principal string, baseVersion int6
 	if err != nil {
 		return sg, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "suggestion", Action: "rejected", Suggestion: sg})
 	return sg, nil
 }
 
@@ -201,6 +191,5 @@ func (s *Service) WithdrawSuggestion(docID, id, principal string, baseVersion in
 	if err != nil {
 		return sg, wrap(err)
 	}
-	s.publishAnnotation(docID, annotationEvent{Kind: "suggestion", Action: "withdrawn", Suggestion: sg})
 	return sg, nil
 }

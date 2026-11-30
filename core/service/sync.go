@@ -147,9 +147,6 @@ func (s *Service) serveSync(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return syncResult[document.Envelope]{}, err
 			}
-			if !result.Replayed {
-				s.broadcastAnchored(id)
-			}
 			return syncResult[document.Envelope]{Snapshot: result.Snapshot, Revision: result.Revision, Hash: result.Hash, Replayed: result.Replayed, TextEdit: result.TextEdit}, nil
 		},
 		listPeers:  s.Store.SyncPeers,
@@ -316,32 +313,8 @@ func (socket *syncSocket[Snapshot, Command, Selection]) refresh(ctx context.Cont
 		socket.peers = peers
 	}
 
-	// Annotation frames are delivered only after authorize(false) above has
-	// revalidated the credential, principal, and document read access, so a
-	// revoked reader never receives queued annotation data (GROVE-187). The
-	// outbox is durable and shared, so events committed on any replica arrive
-	// here (GROVE-188). Payloads are opaque queued frames written verbatim;
-	// they never carry a revision or advance the confirmed content revision.
 	if socket.backend.annotationEvents != nil {
-		for {
-			events, err := socket.backend.annotationEvents(socket.docID, socket.annotationSeq, syncAnnotationBatch)
-			if err != nil {
-				_ = socket.sendError(ctx, "", syncPublicError(wrap(err)))
-				return err
-			}
-			for _, event := range events {
-				writeCtx, cancel := context.WithTimeout(ctx, syncWriteTimeout)
-				err := socket.conn.Write(writeCtx, websocket.MessageText, event.Payload)
-				cancel()
-				if err != nil {
-					return err
-				}
-				socket.annotationSeq = event.Seq
-			}
-			if len(events) < syncAnnotationBatch {
-				break
-			}
-		}
+		return socket.sendAnnotationEvents(ctx)
 	}
 	return nil
 }

@@ -253,8 +253,10 @@ func decodeStoredMessage(stored, messageID string) (m annotation.Message, found 
 // deleted after the snapshot was stored must still withhold its body and show
 // the tombstone, exactly as the live thread does (GROVE-176). Identity, order,
 // and versions are preserved.
-func (s *Store) applyCurrentTombstones(tx *storeTx, threadID string, t *annotation.Thread) error {
-	rows, err := tx.Query("SELECT id, deleted FROM comment_message WHERE thread_id=?", threadID)
+func applyCurrentTombstones(db interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}, threadID string, messages []annotation.Message) error {
+	rows, err := db.Query("SELECT id FROM comment_message WHERE thread_id=? AND deleted=1", threadID)
 	if err != nil {
 		return err
 	}
@@ -262,19 +264,18 @@ func (s *Store) applyCurrentTombstones(tx *storeTx, threadID string, t *annotati
 	deleted := map[string]bool{}
 	for rows.Next() {
 		var id string
-		var d int
-		if err := rows.Scan(&id, &d); err != nil {
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		deleted[id] = d != 0
+		deleted[id] = true
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for i := range t.Messages {
-		if deleted[t.Messages[i].ID] {
-			t.Messages[i].Deleted = true
-			t.Messages[i].Body = ""
+	for i := range messages {
+		if deleted[messages[i].ID] {
+			messages[i].Deleted = true
+			messages[i].Body = ""
 		}
 	}
 	return nil
@@ -302,7 +303,7 @@ func (s *Store) reconstructReplySnapshot(tx *storeTx, docID, threadID, messageID
 		if err != nil {
 			return nil, err
 		}
-		if err := s.applyCurrentTombstones(tx, threadID, t); err != nil {
+		if err := applyCurrentTombstones(tx, threadID, t.Messages); err != nil {
 			return nil, err
 		}
 		return t, nil
@@ -604,7 +605,7 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 			if err != nil {
 				return nil, err
 			}
-			if err := s.applyCurrentTombstones(tx, id, t); err != nil {
+			if err := applyCurrentTombstones(tx, id, t.Messages); err != nil {
 				return nil, err
 			}
 			return t, nil
@@ -647,7 +648,10 @@ func (s *Store) CreateThread(docID, actor string, anchor *annotation.Anchor, bod
 			return nil, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := queueAnnotationLifecycle(tx, docID, locked.revision, "comment", "created", threadID, annotation.Event{Thread: created}); err != nil {
+		return nil, err
+	}
+	if err := s.commitAnnotationWrite(tx); err != nil {
 		return nil, err
 	}
 	return created, nil
@@ -718,7 +722,10 @@ func (s *Store) Reply(docID, threadID, actor, body, key string, canComment bool)
 			return nil, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := queueAnnotationLifecycle(tx, docID, locked.revision, "comment", "replied", threadID, annotation.Event{Thread: replied}); err != nil {
+		return nil, err
+	}
+	if err := s.commitAnnotationWrite(tx); err != nil {
 		return nil, err
 	}
 	return replied, nil
@@ -732,7 +739,8 @@ func (s *Store) EditMessage(docID, threadID, messageID, actor, body string, base
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := lockCommandHead(tx, docID); err != nil {
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
 		return nil, err
 	}
 	m, err := s.loadMessageTx(tx, docID, threadID, messageID)
@@ -754,10 +762,7 @@ func (s *Store) EditMessage(docID, threadID, messageID, actor, body string, base
 	if err := requireOneRow(res); err != nil {
 		return s.conflictThread(tx, docID, threadID, err)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return s.threadWithMessages(s.db, docID, threadID)
+	return s.commitThreadEvent(tx, locked, threadID, "edited")
 }
 
 // DeleteMessage tombstones a live message under CAS, preserving reply order.
@@ -767,7 +772,8 @@ func (s *Store) DeleteMessage(docID, threadID, messageID, actor string, baseVers
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := lockCommandHead(tx, docID); err != nil {
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
 		return nil, err
 	}
 	m, err := s.loadMessageTx(tx, docID, threadID, messageID)
@@ -787,10 +793,7 @@ func (s *Store) DeleteMessage(docID, threadID, messageID, actor string, baseVers
 	if err := requireOneRow(res); err != nil {
 		return s.conflictThread(tx, docID, threadID, err)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return s.threadWithMessages(s.db, docID, threadID)
+	return s.commitThreadEvent(tx, locked, threadID, "deleted")
 }
 
 // ResolveThread marks a thread resolved under CAS; resolved threads stay readable.
@@ -809,7 +812,8 @@ func (s *Store) setThreadResolved(docID, threadID, actor string, baseVersion int
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := lockCommandHead(tx, docID); err != nil {
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
 		return nil, err
 	}
 	t, err := scanThread(tx.QueryRow("SELECT "+threadColumns+" FROM comment_thread WHERE id=? AND document_id=?", threadID, docID))
@@ -829,7 +833,9 @@ func (s *Store) setThreadResolved(docID, threadID, actor string, baseVersion int
 	}
 	now := time.Now()
 	var res sql.Result
+	action := "reopened"
 	if resolved {
+		action = "resolved"
 		res, err = tx.Exec(`UPDATE comment_thread SET resolved=1, resolved_by=?, resolved_at=?, version=version+1 WHERE id=? AND version=?`,
 			actor, now, threadID, baseVersion)
 	} else {
@@ -842,10 +848,21 @@ func (s *Store) setThreadResolved(docID, threadID, actor string, baseVersion int
 	if err := requireOneRow(res); err != nil {
 		return s.conflictThread(tx, docID, threadID, err)
 	}
-	if err := tx.Commit(); err != nil {
+	return s.commitThreadEvent(tx, locked, threadID, action)
+}
+
+func (s *Store) commitThreadEvent(tx *storeTx, head commandHead, threadID, action string) (*annotation.Thread, error) {
+	thread, err := s.threadWithMessages(tx, head.documentID, threadID)
+	if err != nil {
 		return nil, err
 	}
-	return s.threadWithMessages(s.db, docID, threadID)
+	if err := queueAnnotationLifecycle(tx, head.documentID, head.revision, "comment", action, threadID, annotation.Event{Thread: thread}); err != nil {
+		return nil, err
+	}
+	if err := s.commitAnnotationWrite(tx); err != nil {
+		return nil, err
+	}
+	return thread, nil
 }
 
 // GetThread reads a thread with its messages.
@@ -1006,7 +1023,10 @@ func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, bas
 			return nil, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := queueAnnotationLifecycle(tx, docID, locked.revision, "suggestion", "proposed", id, annotation.Event{Suggestion: proposed}); err != nil {
+		return nil, err
+	}
+	if err := s.commitAnnotationWrite(tx); err != nil {
 		return nil, err
 	}
 	return proposed, nil
@@ -1125,14 +1145,17 @@ func (s *Store) AcceptSuggestion(docID, id, actor string, baseVersion int64, can
 	if err := requireOneRow(res); err != nil {
 		return fail(err)
 	}
+	updated, err := s.getSuggestionTx(tx, docID, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := queueAnnotationLifecycle(tx, docID, written.Revision, "suggestion", "accepted", id, annotation.Event{Suggestion: updated}); err != nil {
+		return nil, nil, err
+	}
 	if err := s.transformOpenAnnotations(tx, locked, base, result, cmd); err != nil {
 		return nil, nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, nil, err
-	}
-	updated, err := s.GetSuggestion(docID, id)
-	if err != nil {
+	if err := s.commitAnnotationWrite(tx); err != nil {
 		return nil, nil, err
 	}
 	return updated, written, nil
@@ -1154,7 +1177,8 @@ func (s *Store) decideSuggestion(docID, id, actor string, baseVersion int64, can
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := lockCommandHead(tx, docID); err != nil {
+	locked, err := lockCommandHead(tx, docID)
+	if err != nil {
 		return nil, err
 	}
 	sg, err := s.getSuggestionTx(tx, docID, id)
@@ -1172,10 +1196,17 @@ func (s *Store) decideSuggestion(docID, id, actor string, baseVersion int64, can
 	if err := requireOneRow(res); err != nil {
 		return s.conflictSuggestion(tx, docID, id, err)
 	}
-	if err := tx.Commit(); err != nil {
+	updated, err := s.getSuggestionTx(tx, docID, id)
+	if err != nil {
 		return nil, err
 	}
-	return s.GetSuggestion(docID, id)
+	if err := queueAnnotationLifecycle(tx, docID, locked.revision, "suggestion", status, id, annotation.Event{Suggestion: updated}); err != nil {
+		return nil, err
+	}
+	if err := s.commitAnnotationWrite(tx); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 func (s *Store) conflictSuggestion(tx *storeTx, docID, id string, cause error) (*annotation.Suggestion, error) {
@@ -1198,8 +1229,9 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 	transitions := []collaboration.Transition{{Before: before, After: after, Command: cmd}}
 
 	type anchoredRow struct {
-		id     string
-		anchor annotation.Anchor
+		id       string
+		anchor   annotation.Anchor
+		resolved bool
 	}
 	collect := func(query string) ([]anchoredRow, error) {
 		rows, err := tx.Query(query, head.documentID)
@@ -1210,19 +1242,20 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 		var out []anchoredRow
 		for rows.Next() {
 			var id, anchorStr string
-			if err := rows.Scan(&id, &anchorStr); err != nil {
+			var resolved int
+			if err := rows.Scan(&id, &anchorStr, &resolved); err != nil {
 				return nil, err
 			}
 			a := unmarshalAnchor(sql.NullString{String: anchorStr, Valid: true})
 			if a == nil {
 				continue
 			}
-			out = append(out, anchoredRow{id: id, anchor: *a})
+			out = append(out, anchoredRow{id: id, anchor: *a, resolved: resolved != 0})
 		}
 		return out, rows.Err()
 	}
 
-	threads, err := collect(`SELECT id, anchor FROM comment_thread WHERE document_id=? AND orphaned=0 AND anchor IS NOT NULL`)
+	threads, err := collect(`SELECT id, anchor, resolved FROM comment_thread WHERE document_id=? AND orphaned=0 AND anchor IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -1236,10 +1269,15 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 			if _, err := tx.Exec(`UPDATE comment_thread SET anchor=?, orphaned=? WHERE id=?`, marshalAnchor(t.Anchor), b2i(t.Orphaned), r.id); err != nil {
 				return err
 			}
+			if !r.resolved {
+				if err := queueAnnotationEvent(tx, head.documentID, head.revision+1, "comment", "anchored", r.id, "{}"); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
-	suggestions, err := collect(`SELECT id, anchor FROM suggestion WHERE document_id=? AND status='open' AND orphaned=0 AND anchor IS NOT NULL`)
+	suggestions, err := collect(`SELECT id, anchor, 0 FROM suggestion WHERE document_id=? AND status='open' AND orphaned=0 AND anchor IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -1251,6 +1289,9 @@ func (s *Store) transformOpenAnnotations(tx *storeTx, head commandHead, before, 
 		}
 		if changed {
 			if _, err := tx.Exec(`UPDATE suggestion SET anchor=?, orphaned=? WHERE id=?`, marshalAnchor(sg.Anchor), b2i(sg.Orphaned), r.id); err != nil {
+				return err
+			}
+			if err := queueAnnotationEvent(tx, head.documentID, head.revision+1, "suggestion", "anchored", r.id, "{}"); err != nil {
 				return err
 			}
 		}

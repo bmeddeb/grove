@@ -30,8 +30,7 @@ func setupAnnotationSync(t *testing.T) (*httptest.Server, *store.Store, string, 
 	svc := New(st)
 	svc.Tokens = tokens
 	svc.SyncPollInterval = 15 * time.Millisecond
-	ts := httptest.NewServer(svc.Handler())
-	t.Cleanup(ts.Close)
+	ts := newSyncTestServer(t, svc.Handler())
 	tenant, err := st.CreateTenant("ann")
 	if err != nil {
 		t.Fatal(err)

@@ -127,7 +127,7 @@ func (s *Store) SubmitAgentCommandWithPolicy(docID, principal string, baseRev in
 		VALUES (?,?,?,?,?,?,?,?)`, docID, principal, key, requestHash, runID, revision, errorCode, errorMessage); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitAnnotationWrite(tx); err != nil {
 		return nil, err
 	}
 	if applyErr != nil {
@@ -321,7 +321,7 @@ func (s *Store) DecideAgentProposal(id, reviewer string, approve bool) (*SubmitR
 	if count != 1 {
 		return nil, ErrProposalNotPending
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitAnnotationWrite(tx); err != nil {
 		return nil, err
 	}
 	return result, nil

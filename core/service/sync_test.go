@@ -51,19 +51,7 @@ func setupSyncStores(t *testing.T, open func() (*store.Store, error)) syncFixtur
 		if i == 0 {
 			svc.SyncOrigins = []string{"https://app.grove.test"}
 		}
-		var handlers sync.WaitGroup
-		handler := svc.Handler()
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			handlers.Add(1)
-			defer handlers.Done()
-			handler.ServeHTTP(w, r)
-		}))
-		t.Cleanup(func() {
-			ts.Close()
-			// Socket cleanups close the connections first. Wait for their
-			// handlers to remove presence before closing the shared stores.
-			handlers.Wait()
-		})
+		ts := newSyncTestServer(t, svc.Handler())
 		f.urls[i] = "ws" + strings.TrimPrefix(ts.URL, "http")
 	}
 	st := f.stores[0]
@@ -97,6 +85,23 @@ func setupSyncStores(t *testing.T, open func() (*store.Store, error)) syncFixtur
 		f.urls[i] += "/v1/documents/" + doc.ID + "/sync"
 	}
 	return f
+}
+
+func newSyncTestServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	var handlers sync.WaitGroup
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		ts.Close()
+		// Socket cleanups close the connections first. Wait for their
+		// handlers to remove presence before closing the shared stores.
+		handlers.Wait()
+	})
+	return ts
 }
 
 func syncToken(t *testing.T, svc *auth.TokenService, principal string) string {

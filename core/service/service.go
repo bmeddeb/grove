@@ -179,9 +179,6 @@ func (s *Service) Submit(docID, principal string, baseRevision int64, idempotenc
 		if err != nil {
 			return nil, err
 		}
-		if !res.Replayed {
-			s.broadcastAnchored(docID)
-		}
 		return res.SubmitResult, nil
 	}
 	if _, err := s.authorize(docID, principal, true); err != nil {
@@ -190,9 +187,6 @@ func (s *Service) Submit(docID, principal string, baseRevision int64, idempotenc
 	res, err := s.Store.SubmitCommand(docID, principal, baseRevision, idempotencyKey, cmd)
 	if err != nil {
 		return nil, wrap(err)
-	}
-	if !res.Replayed {
-		s.broadcastAnchored(docID)
 	}
 	return res, nil
 }

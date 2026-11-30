@@ -47,17 +47,20 @@ func (s *Store) migrateSQLite() error {
 	if _, err := tx.Exec(sqliteAnnotationSchema); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(sqliteAnnotationEventSchema); err != nil {
+		return err
+	}
 	if err := upgradeAnnotationStorage(tx); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(sqliteAnnotationEventSchema); err != nil {
+	if _, err := tx.Exec(sqliteAnnotationEventEntityIndex); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// upgradeAnnotationStorage adds columns from migrations 0006 and 0007 to
-// existing SQLite tables, which CREATE TABLE IF NOT EXISTS leaves untouched.
+// upgradeAnnotationStorage adds annotation columns to existing SQLite tables,
+// which CREATE TABLE IF NOT EXISTS leaves untouched.
 func upgradeAnnotationStorage(tx *storeTx) error {
 	type column struct {
 		name, definition string
@@ -69,6 +72,7 @@ func upgradeAnnotationStorage(tx *storeTx) error {
 		{"comment_thread", []column{{"response_json", "TEXT"}, {"message_sequence", "INTEGER NOT NULL DEFAULT 0"}}},
 		{"comment_message", []column{{"response_json", "TEXT"}, {"created_sequence", "INTEGER NOT NULL DEFAULT 0"}}},
 		{"suggestion", []column{{"response_json", "TEXT"}}},
+		{"annotation_event", []column{{"entity_id", "TEXT"}, {"content_revision", "INTEGER NOT NULL DEFAULT 0"}}},
 	} {
 		rows, err := tx.Query("PRAGMA table_info(" + table.name + ")")
 		if err != nil {
