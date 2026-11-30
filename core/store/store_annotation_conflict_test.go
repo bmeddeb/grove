@@ -22,6 +22,10 @@ func TestAnnotationConflictReplayPostgres(t *testing.T) {
 
 func testAnnotationConflictReplay(t *testing.T, open func() (*Store, error)) {
 	s, _, actor, docID := annotationFixture(t, open, "abcdef")
+	human, err := s.CreatePrincipal("human", "second editor")
+	if err != nil {
+		t.Fatal(err)
+	}
 	noop := func() error { return nil }
 	insertX := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "X"}
 	insertZ := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 0, To: 0}, Text: "Z"}
@@ -29,6 +33,9 @@ func testAnnotationConflictReplay(t *testing.T, open func() (*Store, error)) {
 	// A keyed agent proposal against a future revision conflicts and is recorded.
 	if _, err := s.ProposeSuggestionWithPolicy(docID, actor, insertX, 2, "k", true, noop); !isCode(err, annotation.CodeConflict) {
 		t.Fatalf("first propose: %v, want conflict", err)
+	}
+	if _, err := s.ProposeSuggestion(docID, human, insertZ, 1, "k", true); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("human proposal under agent conflict key: %v, want mismatch", err)
 	}
 	// The head advances past the authored revision; the exact retry still
 	// replays the original conflict instead of creating a suggestion.
@@ -77,6 +84,9 @@ func testAnnotationConflictReplay(t *testing.T, open func() (*Store, error)) {
 	if _, err := s.CreateThreadWithPolicy(docID, actor, &anchor, "ahead", "ac", true, 9, noop); !isCode(err, annotation.CodeConflict) {
 		t.Fatalf("anchored create: %v, want conflict", err)
 	}
+	if _, err := s.CreateThread(docID, human, nil, "human note", "ac", true, 0); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("human comment under agent conflict key: %v, want mismatch", err)
+	}
 	if _, err := s.SubmitCommand(docID, actor, 3, "ins3", insertX); err != nil {
 		t.Fatal(err)
 	}
@@ -94,5 +104,36 @@ func testAnnotationConflictReplay(t *testing.T, open func() (*Store, error)) {
 	replayed, err := s.CreateThreadWithPolicy(docID, actor, nil, "note", "ok", true, 0, noop)
 	if err != nil || replayed.ID != thread.ID {
 		t.Fatalf("successful replay: %v %v", replayed, err)
+	}
+
+	// Before the two replay paths shared a namespace, a human success could
+	// coexist with an agent conflict. Both exact retries still resolve.
+	humanSuggestion, err := s.ProposeSuggestion(docID, human, insertZ, 1, "human-proposal", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE suggestion SET idempotency_key=? WHERE id=?", "k", humanSuggestion.ID); err != nil {
+		t.Fatal(err)
+	}
+	replayedSuggestion, err := s.ProposeSuggestion(docID, human, insertZ, 1, "k", true)
+	if err != nil || replayedSuggestion.ID != humanSuggestion.ID {
+		t.Fatalf("human success with colliding historical key: %v %v", replayedSuggestion, err)
+	}
+	if _, err := s.ProposeSuggestionWithPolicy(docID, actor, insertX, 2, "k", true, noop); !isCode(err, annotation.CodeConflict) {
+		t.Fatalf("agent conflict with colliding historical key: %v, want conflict", err)
+	}
+
+	// A fresh key with NUL must reach validation even on PostgreSQL, where
+	// a lookup with that key would fail if sent as a text parameter.
+	nulKey := "invalid\x00key"
+	validate := func() error { return ValidateIdempotencyKey(nulKey) }
+	if _, err := s.CreateThreadWithPolicy(docID, actor, nil, "note", nulKey, true, 0, validate); !isCode(err, document.CodeInvalidCommand) {
+		t.Fatalf("fresh NUL comment key: %v, want invalid_command", err)
+	}
+	if _, err := s.ReplyWithPolicy(docID, thread.ID, actor, "reply", nulKey, true, validate); !isCode(err, document.CodeInvalidCommand) {
+		t.Fatalf("fresh NUL reply key: %v, want invalid_command", err)
+	}
+	if _, err := s.ProposeSuggestionWithPolicy(docID, actor, insertX, 1, nulKey, true, validate); !isCode(err, document.CodeInvalidCommand) {
+		t.Fatalf("fresh NUL proposal key: %v, want invalid_command", err)
 	}
 }

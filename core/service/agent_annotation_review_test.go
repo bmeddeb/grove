@@ -89,6 +89,54 @@ func TestAgentAnnotationReviewKeys(t *testing.T) {
 	}
 }
 
+func TestAgentAnnotationReplaysKeysCommittedBeforeValidation(t *testing.T) {
+	for name, key := range map[string]string{
+		"overlong": strings.Repeat("é", 129),
+		"NUL":      "legacy\x00key",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupAgent(t)
+			st := f.service.Store
+			base := "/v1/documents/" + f.document
+			// The store methods seed outcomes as older agent routes did, before
+			// the service required fresh requests to validate their keys.
+			thread, err := st.CreateThread(f.document, f.agent, nil, "note", key, true, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply, err := st.Reply(f.document, thread.ID, f.agent, "again", key, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			insert := document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p1"}, Text: "X"}
+			suggestion, err := st.ProposeSuggestion(f.document, f.agent, insert, 1, key, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			f.service.Limiter = NewRateLimiter(0, 0)
+			for _, tc := range []struct {
+				path         string
+				body         map[string]any
+				id           string
+				messageCount int
+			}{
+				{base + "/comments", map[string]any{"body": "note", "idempotencyKey": key}, thread.ID, 1},
+				{base + "/comments/" + thread.ID + "/messages", map[string]any{"body": "again", "idempotencyKey": key}, reply.ID, 2},
+				{base + "/suggestions", map[string]any{"baseRevision": 1, "command": insert, "idempotencyKey": key}, suggestion.ID, 0},
+			} {
+				status, out := callJSON(t, f.handler, "POST", tc.path, f.agentToken, tc.body)
+				if status != 201 || out["id"] != tc.id {
+					t.Fatalf("legacy replay at %s: %d %v, want 201 for %s", tc.path, status, out, tc.id)
+				}
+				if tc.messageCount > 0 && len(out["messages"].([]any)) != tc.messageCount {
+					t.Fatalf("legacy replay at %s returned the wrong messages: %v", tc.path, out)
+				}
+			}
+		})
+	}
+}
+
 // GROVE-209: an anchored agent comment must carry the revision the selection
 // was inspected at, so a peer edit between inspection and submission cannot
 // retarget it. Document-level comments may omit the revision; human requests

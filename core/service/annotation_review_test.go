@@ -471,7 +471,6 @@ func TestAnnotationMutationCredentialRules(t *testing.T) {
 		return token
 	}
 	base := "/v1/documents/" + docID
-	body := map[string]any{"body": "note"}
 	var scopedThreadID string
 	for _, tc := range []struct {
 		name    string
@@ -487,6 +486,10 @@ func TestAnnotationMutationCredentialRules(t *testing.T) {
 		{"human bearer", issue(owner), http.StatusCreated, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"body": "note"}
+			if tc.name == "scoped agent" {
+				body["idempotencyKey"] = "credential-test"
+			}
 			status, out := doBearer(t, ts, http.MethodPost, base+"/comments", tc.token, body)
 			if status != tc.status {
 				t.Fatalf("status = %d, want %d (%v)", status, tc.status, out)

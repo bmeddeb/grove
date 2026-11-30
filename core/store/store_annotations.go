@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bmeddeb/grove/core/annotation"
 	"github.com/bmeddeb/grove/core/collaboration"
@@ -117,7 +118,7 @@ func unmarshalAnchor(ns sql.NullString) *annotation.Anchor {
 // never user input. A null response (rows created before migration 0006) leaves
 // the caller to reload the live entity (GROVE-175).
 func replayAnnotation(tx *storeTx, table, docID, key, fingerprint string) (string, sql.NullString, bool, error) {
-	if key == "" {
+	if !annotationKeyCanReplay(tx, key) {
 		return "", sql.NullString{}, false, nil
 	}
 	var id, hash string
@@ -142,7 +143,7 @@ func replayAnnotation(tx *storeTx, table, docID, key, fingerprint string) (strin
 // equals the requested one, so a reused key against a different revision still
 // mismatches (GROVE-178).
 func replaySuggestion(tx *storeTx, docID, key, fingerprint, legacyFingerprint string, baseRevision int64) (string, sql.NullString, bool, error) {
-	if key == "" {
+	if !annotationKeyCanReplay(tx, key) {
 		return "", sql.NullString{}, false, nil
 	}
 	var id, hash string
@@ -161,19 +162,26 @@ func replaySuggestion(tx *storeTx, docID, key, fingerprint, legacyFingerprint st
 	return id, response, true, nil
 }
 
-// replayAnnotationConflict returns the recorded terminal conflict for a keyed
-// agent annotation submission, or nil when the key has no conflict row. A
-// changed fingerprint mismatches exactly like a successful replay. Conflicts
-// are namespaced by operation kind, mirroring the per-table key namespaces of
-// the entity rows (GROVE-210).
-func replayAnnotationConflict(tx *storeTx, docID, kind, key, fingerprint string) error {
-	if key == "" {
-		return nil
+// annotationKeyCanReplay skips omitted keys and keys PostgreSQL could never
+// store in text columns. SQLite may already have stored keys containing NUL.
+func annotationKeyCanReplay(tx *storeTx, key string) bool {
+	return key != "" && (!tx.postgres || (utf8.ValidString(key) && !strings.ContainsRune(key, 0)))
+}
+
+// replayAnnotationConflict resolves the conflict side of the same key
+// namespace as successful annotations. If an older human write stored a success
+// under an already claimed key, exact retries can still match either record.
+func replayAnnotationConflict(tx *storeTx, docID, kind, key, fingerprint string, successErr error) error {
+	if successErr != nil && !errors.Is(successErr, ErrIdempotencyMismatch) {
+		return successErr
+	}
+	if !annotationKeyCanReplay(tx, key) {
+		return successErr
 	}
 	var hash, code, message string
 	err := tx.QueryRow(`SELECT request_hash,error_code,error_message FROM annotation_conflict WHERE document_id=? AND kind=? AND idempotency_key=?`, docID, kind, key).Scan(&hash, &code, &message)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return successErr
 	}
 	if err != nil {
 		return err
@@ -670,25 +678,24 @@ func (s *Store) CreateThreadWithPolicy(docID, actor string, anchor *annotation.A
 	if err != nil {
 		return nil, err
 	}
-	if id, response, replayed, err := replayAnnotation(tx, "comment_thread", docID, key, fp); err != nil {
-		return nil, err
-	} else if replayed {
+	replayID, response, replayed, replayErr := replayAnnotation(tx, "comment_thread", docID, key, fp)
+	if replayed {
 		if response.Valid {
 			t, err := decodeThreadResponse(response.String)
 			if err != nil {
 				return nil, err
 			}
-			if err := applyCurrentTombstones(tx, id, t.Messages); err != nil {
+			if err := applyCurrentTombstones(tx, replayID, t.Messages); err != nil {
 				return nil, err
 			}
 			return t, nil
 		}
-		return s.threadWithMessages(tx, docID, id)
+		return s.threadWithMessages(tx, docID, replayID)
+	}
+	if err := replayAnnotationConflict(tx, docID, "thread", key, fp, replayErr); err != nil {
+		return nil, err
 	}
 	if check != nil {
-		if err := replayAnnotationConflict(tx, docID, "thread", key, fp); err != nil {
-			return nil, err
-		}
 		if err := check(); err != nil {
 			return nil, err
 		}
@@ -1093,9 +1100,8 @@ func (s *Store) ProposeSuggestionWithPolicy(docID, actor string, cmd document.Co
 		return nil, err
 	}
 	legacyFP := annotationFingerprint("suggestion", actor, string(payload))
-	if id, response, replayed, err := replaySuggestion(tx, docID, key, fp, legacyFP, baseRevision); err != nil {
-		return nil, err
-	} else if replayed {
+	replayID, response, replayed, replayErr := replaySuggestion(tx, docID, key, fp, legacyFP, baseRevision)
+	if replayed {
 		if response.Valid {
 			var sg annotation.Suggestion
 			if err := json.Unmarshal([]byte(response.String), &sg); err != nil {
@@ -1103,12 +1109,12 @@ func (s *Store) ProposeSuggestionWithPolicy(docID, actor string, cmd document.Co
 			}
 			return &sg, nil
 		}
-		return s.getSuggestionTx(tx, docID, id)
+		return s.getSuggestionTx(tx, docID, replayID)
+	}
+	if err := replayAnnotationConflict(tx, docID, "suggestion", key, fp, replayErr); err != nil {
+		return nil, err
 	}
 	if check != nil {
-		if err := replayAnnotationConflict(tx, docID, "suggestion", key, fp); err != nil {
-			return nil, err
-		}
 		if err := check(); err != nil {
 			return nil, err
 		}

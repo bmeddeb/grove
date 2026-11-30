@@ -48,11 +48,12 @@ suggestions. The wire contract is [COMMENTS_SUGGESTIONS.md](COMMENTS_SUGGESTIONS
 Agent annotation writes follow the agent submission contract. Create, reply,
 and propose carry an `idempotencyKey` and replay the stored outcome on an
 exact retry; a reused key with a different request returns
-`idempotency_mismatch`. Agent and service callers must present a valid key —
-1 to 128 Unicode characters including a non-whitespace character, valid UTF-8,
-no NUL — exactly like `apply_command`; a missing or invalid key fails with
-`invalid_command` before any row is written or rate token is charged. Human
-clients keep optional keys. An anchored `create_comment` must also carry the
+`idempotency_mismatch`. Fresh agent and service requests require the same key
+format as `apply_command`. Keys contain 1 to 128 Unicode characters, including
+a non-whitespace character, use valid UTF-8, and exclude NUL. An invalid key
+returns `invalid_command` before any write or rate charge. Exact retries of
+previously recorded requests can still replay with their original keys.
+Human clients keep optional keys. An anchored `create_comment` must also carry the
 positive `baseRevision` the selection was inspected at, so a peer edit between
 inspection and submission rebases the anchor onto the same text instead of
 silently retargeting it; omitting it fails with `invalid_command`. Document-level
@@ -66,12 +67,12 @@ an accept whose held command no longer rebases stays open and returns the
 current head revision.
 
 A terminal execution conflict on a keyed agent create or propose (a base ahead
-of the head, or an anchor that no longer applies) is persisted and replayed
-under the original key, even after the head advances, so an exact retry returns
-the same `conflict` without a rate token rather than opening a duplicate; a
-changed payload under that key still returns `idempotency_mismatch`, and a fresh
-attempt uses a new key. A transient `rate_limited` is not terminal and stays
-retryable under the same key.
+of the head, or an anchor that no longer applies) reserves the key in the
+annotation's existing per-document namespace, which human and agent callers
+share. An exact retry returns the original `conflict` without a rate token
+even after the head advances. A different request under that key returns
+`idempotency_mismatch`. A fresh attempt uses a new key. A transient
+`rate_limited` stays retryable under the same key.
 
 Headless propose→accept produces the same revision, hash, and snapshot as the
 editor path: acceptance runs the held command through the ordinary command
