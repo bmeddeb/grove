@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "examples/demo/src/index.html"
+        ],
+        "createdAt": "2026-11-30T19:55:37.719Z",
+        "reason": "Codex design review: The Grove demo uses a paper-toned editor and workbook against a darker canvas and rail, with moss for collaboration and amber for agent review. This surface hierarchy is visible in the merged demo screenshots."
+      }
+    ]
+  }
+}
