@@ -50,7 +50,7 @@ export const groveCSS = `
 @media (max-width: 38rem) { .grove-revision-columns { grid-template-columns: minmax(0, 1fr); } }
 .grove-collaboration { color: #1a1d21; font: 0.9375rem/1.45 system-ui, sans-serif; margin-block-end: 0.75rem; }
 .grove-collaboration-status { color: #4f5863; font-size: 0.875rem; margin: 0 0 0.35rem; }
-.grove-conflict-review { border: 1px solid #d4d7dc; border-inline-start: 3px solid #a95418; border-radius: 4px; padding: 0.85rem; }
+.grove-conflict-review { border: 1px solid #d4d7dc; border-radius: 4px; padding: 0.85rem; }
 .grove-conflict-review h2 { margin: 0; font-size: 1.15rem; }
 .grove-conflict-address { margin: 0.2rem 0 0.65rem; color: #4f5863; overflow-wrap: anywhere; }
 .grove-conflict-comparison { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
