@@ -1066,6 +1066,10 @@ export class GroveGrid {
     this.actionError?.remove();
     this.actionError = undefined;
     const doc = this.table.ownerDocument;
+    // macOS Control-click starts with a primary mousedown before contextmenu.
+    // Leave both secondary gestures to contextmenu so the clicked node stays put.
+    const isSecondaryMouseDown = (event: MouseEvent) => event.button === 2 ||
+      (event.button === 0 && event.ctrlKey && doc.defaultView?.navigator.platform.startsWith("Mac"));
     const sheet = this.getSheet();
     this.ensureVisible();
     const { rows, cols } = this.viewport();
@@ -1099,7 +1103,7 @@ export class GroveGrid {
       th.textContent = colName(c);
       th.dataset.col = String(c);
       th.addEventListener("mousedown", (e) => {
-        if (e.button === 2) return; // secondary click: contextmenu preserves the draft (GROVE-134)
+        if (isSecondaryMouseDown(e)) return;
         this.setActive(this.active.row, c);
         this.root?.focus();
         e.preventDefault();
@@ -1121,7 +1125,7 @@ export class GroveGrid {
       rh.textContent = String(r + 1);
       rh.dataset.row = String(r);
       rh.addEventListener("mousedown", (e) => {
-        if (e.button === 2) return; // secondary click: contextmenu preserves the draft (GROVE-134)
+        if (isSecondaryMouseDown(e)) return;
         this.setActive(r, this.active.col);
         this.root?.focus();
         e.preventDefault();
@@ -1194,9 +1198,7 @@ export class GroveGrid {
         }
 
         td.addEventListener("mousedown", (e) => {
-          // A secondary click must not discard an open draft: leave activation to
-          // the contextmenu handler, which preserves the edit (GROVE-134).
-          if (e.button === 2) return;
+          if (isSecondaryMouseDown(e)) return;
           this.setActive(r, c, e.shiftKey);
           this.root?.focus();
           e.preventDefault();

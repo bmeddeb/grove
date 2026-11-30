@@ -772,6 +772,66 @@ test("GROVE-134: right-click sequence on cell and headers preserves the draft", 
   grid.destroy();
 });
 
+test("GROVE-143: macOS Control-click preserves inline drafts and opens the clicked menu", (t) => {
+  const navigator = window.navigator;
+  const platformDescriptor = Object.getOwnPropertyDescriptor(navigator, "platform");
+  t.after(() => {
+    if (platformDescriptor) Object.defineProperty(navigator, "platform", platformDescriptor);
+    else Reflect.deleteProperty(navigator, "platform");
+  });
+  const setPlatform = (platform: string) => Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
+  setPlatform("MacIntel");
+  const origin = { row: 0, col: 0 };
+  const controlClick = { button: 0, ctrlKey: true, bubbles: true, cancelable: true };
+
+  for (const { selector, action, type, target } of [
+    { selector: 'td[data-row="1"][data-col="1"]', action: "Insert column left", type: "workbook.insertCols", target: { col: 1 } },
+    { selector: 'th.grove-grid-rowhead[data-row="1"]', action: "Insert row above", type: "workbook.insertRows", target: { row: 1 } },
+    { selector: 'th.grove-grid-colhead[data-col="1"]', action: "Insert column left", type: "workbook.insertCols", target: { col: 1 } },
+  ]) {
+    const { grid, cmds, el } = domGrid();
+    t.after(() => { grid.destroy(); el.remove(); });
+    grid.beginEdit("unsaved text");
+    const assertDraft = () => {
+      assert.deepEqual(grid.active, origin);
+      assert.ok(grid.editing);
+      assert.equal(grid.editing.text, "unsaved text");
+      assert.deepEqual({ row: grid.editing.row, col: grid.editing.col }, origin);
+    };
+    const openMenu = () => {
+      const clicked = el.querySelector<HTMLElement>(selector)!;
+      clicked.dispatchEvent(new MouseEvent("mousedown", controlClick));
+      assertDraft();
+      clicked.dispatchEvent(new MouseEvent("contextmenu", controlClick));
+      const menu = el.querySelector<HTMLElement>('[role="menu"]');
+      assert.ok(menu);
+      assertDraft();
+      return menu;
+    };
+
+    openMenu();
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(el.querySelector('[role="menu"]'), null);
+    assertDraft();
+    assert.deepEqual(cmds, []);
+
+    const item = Array.from(openMenu().querySelectorAll("button")).find((button) => button.textContent === action);
+    assert.ok(item);
+    item.click();
+    assert.deepEqual(cmds, [{ type, target: { sheetId: "s1", count: 1, ...target } }]);
+  }
+
+  for (const { platform, ctrlKey } of [{ platform: "MacIntel", ctrlKey: false }, { platform: "Linux x86_64", ctrlKey: true }]) {
+    setPlatform(platform);
+    const { grid, el } = domGrid();
+    t.after(() => { grid.destroy(); el.remove(); });
+    const clicked = el.querySelector('td[data-row="0"][data-col="1"]')!;
+    clicked.dispatchEvent(new MouseEvent("mousedown", { ...controlClick, ctrlKey }));
+    assert.deepEqual(grid.active, { row: 0, col: 1 });
+    assert.equal(el.querySelector('[role="menu"]'), null);
+  }
+});
+
 test("GROVE-142: secondary menus leave the formula-bar draft on its opening cell", (t) => {
   const { grid, cmds, el } = domGrid([
     { row: 0, col: 0, value: "opening value" },
