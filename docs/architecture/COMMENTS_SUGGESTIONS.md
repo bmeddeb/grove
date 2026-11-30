@@ -184,6 +184,17 @@ replicas start, same rollout rule as 0004. Anchor transforms run inside
 the existing accept transaction: lock unit, apply content command,
 transform open anchors, write version/operation, commit.
 
+Migration `0006_annotation_responses.sql` adds a nullable `response_json`
+column to all three entities so a keyed create or reply replays the response
+it first returned (GROVE-175). SQLite adds the column idempotently in
+`store.Open`'s transaction; PostgreSQL must apply 0006 before upgraded
+replicas start, same rollout rule as 0004/0005 — a replica started without it
+cannot store or replay keyed responses. Rows created before 0006 replay the
+live entity. Suggestion keys created before GROVE-174 bound a fingerprint
+without the authoring revision; an exact retry recognizes that legacy
+fingerprint only when the stored authoring revision matches the requested one
+(GROVE-178), so a reused key against a different revision still mismatches.
+
 ## Packages and conformance
 
 - `core/annotation` — entity model, lifecycle rules, validation. Pure Go.

@@ -745,6 +745,55 @@ func testRestoreKeepsPrefixAnchors(t *testing.T, open func() (*Store, error)) {
 	check(prefix.ID, 2, 4, false)
 }
 
+func TestProposeSuggestionReplaysLegacyFingerprint(t *testing.T) {
+	testProposeSuggestionReplaysLegacyFingerprint(t, sqliteOpen(t))
+}
+
+func TestProposeSuggestionReplaysLegacyFingerprintPostgres(t *testing.T) {
+	testProposeSuggestionReplaysLegacyFingerprint(t, postgresOpen(t))
+}
+
+// A suggestion keyed before GROVE-174 bound its hash without the authoring
+// revision. An exact retry after upgrade replays it (legacy fingerprint plus a
+// matching stored revision); a retry against a different revision still
+// mismatches (GROVE-178).
+func testProposeSuggestionReplaysLegacyFingerprint(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "abcd")
+	cmd := document.Command{Type: document.CmdReplaceText, Target: document.Target{NodeID: "p", From: 1, To: 3}, Text: "Y"}
+	sg, err := s.ProposeSuggestion(docID, actor, cmd, 1, "sk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a pre-174/pre-0006 row: legacy fingerprint, no stored response.
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyFP := annotationFingerprint("suggestion", actor, string(payload))
+	if _, err := s.db.Exec("UPDATE suggestion SET request_hash=?, response_json=NULL WHERE id=?", legacyFP, sg.ID); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := s.ProposeSuggestion(docID, actor, cmd, 1, "sk", true)
+	if err != nil || replay.ID != sg.ID {
+		t.Fatalf("legacy retry must replay the original suggestion: %+v, %v", replay, err)
+	}
+	var count int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM suggestion WHERE document_id=?", docID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("suggestion count = %d, %v; want 1", count, err)
+	}
+	// Advance head so a different authoring revision is valid, then reuse the key.
+	if _, err := s.SubmitCommand(docID, actor, 1, "grow", document.Command{Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 4, To: 4}, Text: "ef"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProposeSuggestion(docID, actor, cmd, 2, "sk", true); !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("legacy key reused against a different revision must mismatch: %v", err)
+	}
+	replay, err = s.ProposeSuggestion(docID, actor, cmd, 1, "sk", true)
+	if err != nil || replay.ID != sg.ID {
+		t.Fatalf("legacy retry at the original revision must still replay: %+v, %v", replay, err)
+	}
+}
+
 func TestCreateThreadReplaysOriginalResponse(t *testing.T) {
 	testCreateThreadReplaysOriginalResponse(t, sqliteOpen(t))
 }

@@ -121,6 +121,32 @@ func replayAnnotation(tx *storeTx, table, docID, key, fingerprint string) (strin
 	return id, response, true, nil
 }
 
+// replaySuggestion is replayAnnotation specialized for suggestions. Rows created
+// before GROVE-174 bound their key to a fingerprint without the authoring
+// revision; an exact retry after upgrade must still replay rather than mismatch.
+// Recognize that legacy fingerprint only when the stored authoring revision
+// equals the requested one, so a reused key against a different revision still
+// mismatches (GROVE-178).
+func replaySuggestion(tx *storeTx, docID, key, fingerprint, legacyFingerprint string, baseRevision int64) (string, sql.NullString, bool, error) {
+	if key == "" {
+		return "", sql.NullString{}, false, nil
+	}
+	var id, hash string
+	var response sql.NullString
+	var storedRevision int64
+	err := tx.QueryRow("SELECT id, request_hash, response_json, base_revision FROM suggestion WHERE document_id=? AND idempotency_key=?", docID, key).Scan(&id, &hash, &response, &storedRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", sql.NullString{}, false, nil
+	}
+	if err != nil {
+		return "", sql.NullString{}, false, err
+	}
+	if hash != fingerprint && (hash != legacyFingerprint || storedRevision != baseRevision) {
+		return "", sql.NullString{}, false, ErrIdempotencyMismatch
+	}
+	return id, response, true, nil
+}
+
 // storeAnnotationResponse records the exact response a keyed create first
 // returned, atomically with the create, so an identical retry replays that
 // outcome rather than the live entity (GROVE-175). The table name is a fixed
@@ -613,7 +639,8 @@ func (s *Store) ProposeSuggestion(docID, actor string, cmd document.Command, bas
 	if err != nil {
 		return nil, err
 	}
-	if id, response, replayed, err := replayAnnotation(tx, "suggestion", docID, key, fp); err != nil {
+	legacyFP := annotationFingerprint("suggestion", actor, string(payload))
+	if id, response, replayed, err := replaySuggestion(tx, docID, key, fp, legacyFP, baseRevision); err != nil {
 		return nil, err
 	} else if replayed {
 		if response.Valid {
