@@ -461,6 +461,20 @@
       "anchor": { "nodeId": "p1", "from": 30, "to": 31 },
       "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 31, "to": 31 }, "text": "\u0316" } ],
       "expect": { "anchor": { "nodeId": "p1", "from": 30, "to": 31 }, "orphaned": false }
+    },
+    {
+      "name": "Tibetan letter decomposes into two starters straddling the open-tail boundary",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "\u0f43" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 0, "to": 1 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 1, "to": 1 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 0, "to": 2 }, "orphaned": false }
+    },
+    {
+      "name": "Tibetan letter mid-text keeps its decomposed span on a trailing insert",
+      "base": { "schema": "grove.document", "schemaVersion": 1, "content": { "type": "doc", "content": [ { "type": "paragraph", "attrs": { "id": "p1" }, "content": [ { "type": "text", "text": "a\u0f43b" } ] } ] } },
+      "anchor": { "nodeId": "p1", "from": 1, "to": 2 },
+      "commands": [ { "type": "document.insertText", "target": { "nodeId": "p1", "from": 3, "to": 3 }, "text": "x" } ],
+      "expect": { "anchor": { "nodeId": "p1", "from": 1, "to": 3 }, "orphaned": false }
     }
   ],
   "suggestionCases": [

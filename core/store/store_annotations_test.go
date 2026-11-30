@@ -143,6 +143,67 @@ func testAnnotationThreadLifecycle(t *testing.T, open func() (*Store, error)) {
 	}
 }
 
+func TestAnnotationTibetanHistoricalSnapshotCommits(t *testing.T) {
+	testAnnotationTibetanHistoricalSnapshotCommits(t, sqliteOpen(t))
+}
+
+func TestAnnotationTibetanHistoricalSnapshotCommitsPostgres(t *testing.T) {
+	testAnnotationTibetanHistoricalSnapshotCommits(t, postgresOpen(t))
+}
+
+// testAnnotationTibetanHistoricalSnapshotCommits accepts a valid edit on a
+// historical schema-v1 snapshot that stores the precomposed Tibetan letter
+// U+0F43 as one code point. NFC decomposes it into two starters (U+0F42 U+0FB7),
+// so the rune's accepted span straddles the open-tail boundary in the eager
+// anchor transform. The edit must commit and the anchor must cover [0,2);
+// before GROVE-182 the straddling span indexed the join negatively, panicking
+// and rolling the accept back.
+func testAnnotationTibetanHistoricalSnapshotCommits(t *testing.T, open func() (*Store, error)) {
+	s, _, actor, docID := annotationFixture(t, open, "placeholder")
+	// Inject the raw precomposed snapshot as revision 1, bypassing the
+	// normalization CreateDocument applies, so the accept path decodes a genuine
+	// historical snapshot (DecodeSnapshot does not normalize).
+	env := document.NewEnvelope()
+	p := document.NewParagraph("p")
+	p.Content = []*document.Node{document.NewText("\u0f43")}
+	env.Content.Content = []*document.Node{p}
+	raw, err := document.CanonicalJSON(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE document_version SET content_snapshot=? WHERE document_id=? AND revision=1", string(raw), docID); err != nil {
+		t.Fatal(err)
+	}
+	head, rev, err := s.HeadSnapshot(docID)
+	if err != nil || rev != 1 {
+		t.Fatalf("head = %d, %v", rev, err)
+	}
+	if got := head.FindBlock("p").TextRunes(); len(got) != 1 || got[0] != '\u0f43' {
+		t.Fatalf("historical head text = %q, want a single U+0F43", string(got))
+	}
+	a := annotation.Anchor{NodeID: "p", From: 0, To: 1}
+	thread, err := s.CreateThread(docID, actor, &a, "note", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SubmitCommand(docID, actor, 1, "tibetan-insert", document.Command{
+		Type: document.CmdInsertText, Target: document.Target{NodeID: "p", From: 1, To: 1}, Text: "x",
+	}); err != nil {
+		t.Fatalf("accept content on historical Tibetan snapshot: %v", err)
+	}
+	got, err := s.GetThread(docID, thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := annotation.Anchor{NodeID: "p", From: 0, To: 2}
+	if got.Anchor == nil || *got.Anchor != want || got.Orphaned {
+		t.Fatalf("anchor = %+v orphaned=%v, want %+v orphaned=false", got.Anchor, got.Orphaned, want)
+	}
+	if _, rev, err := s.HeadSnapshot(docID); err != nil || rev != 2 {
+		t.Fatalf("head after accept = %d, %v", rev, err)
+	}
+}
+
 func TestAnnotationEagerAnchorTransform(t *testing.T) {
 	testAnnotationEagerAnchorTransform(t, sqliteOpen(t))
 }

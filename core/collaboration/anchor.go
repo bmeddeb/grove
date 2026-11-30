@@ -699,20 +699,24 @@ func normalizeGroup(group []runSegment) ([]rune, [][2]int) {
 			}
 			continue
 		}
-		oldTailLen := len(acc) - tailStart
+		oldAccLen := len(acc)
 		// Re-normalize only the open tail joined with the new run; clone just the
 		// tail, not the finalized prefix.
 		tailRaw := append(slices.Clone(acc[tailStart:]), rn...)
 		newTail, jt := nfcSpan(tailRaw)
-		// Remap the spans landing in the open tail: the old tail's accepted
-		// positions (shifted to tail-relative) and then the new run's positions.
+		newAccLen := tailStart + len(newTail)
+		// Remap the spans landing in the open tail. A single input rune can
+		// decompose into several NFC segments (Tibetan U+0F43 -> U+0F42 U+0FB7,
+		// both starters), so its span may straddle tailStart: map each edge on
+		// demand rather than shifting the whole span by -tailStart, which would
+		// index jt negatively for the prefix side (GROVE-182). Edges below
+		// tailStart sit in the finalized prefix and map identically.
 		for k := tailInput; k < len(spans); k++ {
-			shifted := [2]int{spans[k][0] - tailStart, spans[k][1] - tailStart}
-			spans[k] = shiftSpan(remapSpan(shifted, jt, 0, len(newTail)), tailStart)
+			spans[k] = remapSpanJoin(spans[k], tailStart, jt, newAccLen)
 		}
 		for _, sp := range rs {
-			shifted := [2]int{sp[0] + oldTailLen, sp[1] + oldTailLen}
-			spans = append(spans, shiftSpan(remapSpan(shifted, jt, 0, len(newTail)), tailStart))
+			shifted := [2]int{sp[0] + oldAccLen, sp[1] + oldAccLen}
+			spans = append(spans, remapSpanJoin(shifted, tailStart, jt, newAccLen))
 		}
 		acc = append(acc[:tailStart], newTail...)
 		tailStart += lastSegmentStart(newTail)
@@ -736,9 +740,44 @@ func lastSegmentStart(rs []rune) int {
 	return 0
 }
 
-// shiftSpan translates an accepted [start,end) span by delta.
-func shiftSpan(span [2]int, delta int) [2]int {
-	return [2]int{span[0] + delta, span[1] + delta}
+// remapSpanJoin maps an accepted [start,end) span through an open-tail join.
+// Positions below tailStart lie in the finalized prefix and are unchanged;
+// positions at or above it are tail-relative indices into the join's per-position
+// spans jt, lifted back by tailStart. A span may straddle tailStart when one
+// input rune decomposes into multiple NFC segments, so each edge is mapped
+// independently (GROVE-182). newAccLen is the accepted length after the join.
+func remapSpanJoin(span [2]int, tailStart int, jt [][2]int, newAccLen int) [2]int {
+	s, e := span[0], span[1]
+	if s == e {
+		ns := joinLeft(s, tailStart, jt, newAccLen)
+		return [2]int{ns, ns}
+	}
+	return [2]int{joinLeft(s, tailStart, jt, newAccLen), joinRight(e-1, tailStart, jt, newAccLen)}
+}
+
+// joinLeft maps a range-start boundary at accepted position p through the join.
+func joinLeft(p, tailStart int, jt [][2]int, newAccLen int) int {
+	if p < tailStart {
+		return p
+	}
+	q := p - tailStart
+	if q >= len(jt) {
+		return newAccLen
+	}
+	return tailStart + jt[q][0]
+}
+
+// joinRight maps a range-end boundary given the accepted position p of its last
+// covered code point (span end - 1) through the join.
+func joinRight(p, tailStart int, jt [][2]int, newAccLen int) int {
+	if p < tailStart {
+		return p + 1
+	}
+	q := p - tailStart
+	if q >= len(jt) {
+		return newAccLen
+	}
+	return tailStart + jt[q][1]
 }
 
 // remapSpan composes one input code point's [start,end) span (relative to a

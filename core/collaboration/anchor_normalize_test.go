@@ -69,6 +69,17 @@ func TestNormalizeGroupIncrementalMatchesFold(t *testing.T) {
 		{"\u00c7", "\u0301", "z"},
 		{"a", "\u034f", "\u0301", "b"},
 		{strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)},
+		// Tibetan letters canonically decompose into two starters (e.g. U+0F43
+		// -> U+0F42 U+0FB7), so one input rune's accepted span straddles the
+		// open-tail boundary (GROVE-182).
+		{"\u0f43"},
+		{"\u0f43", "x"},
+		{"a", "\u0f43", "b"},
+		{"\u0f43", "\u0f43"},
+		{"\u0f42", "\u0fb7", "x"},
+		{"\u0f69", "y"},
+		{"\u0f93", "z", "\u0f43"},
+		{"q", "\u0f43", "\u0301", "w"},
 	}
 	// Randomized groups over a mixed alphabet.
 	alphabet := []rune{
@@ -76,6 +87,7 @@ func TestNormalizeGroupIncrementalMatchesFold(t *testing.T) {
 		'\u0301', '\u0300', '\u0315', '\u0316', '\u0327', '\u034f',
 		'\u00e9', '\u00e8', '\u1e69', '\u00c7',
 		'\u1100', '\u1161', '\u11a8', '\ud7b0',
+		'\u0f43', '\u0f42', '\u0fb7', '\u0f69', '\u0f93',
 	}
 	rng := rand.New(rand.NewSource(177))
 	for iter := 0; iter < 4000; iter++ {
