@@ -156,3 +156,64 @@ func TestImportJSONLimitIncludesTrailingInput(t *testing.T) {
 		t.Fatalf("read near the body limit: %v", err)
 	}
 }
+
+func TestMarkdownExportEndpoint(t *testing.T) {
+	f := setupAgent(t)
+	status, out := callJSON(t, f.handler, "POST", "/v1/import", f.ownerToken, map[string]any{
+		"tenantId": f.tenant, "data": "<h2>Imported heading</h2><p>Visible text</p>",
+	})
+	if status != http.StatusCreated || out["ID"] == nil {
+		t.Fatalf("import for markdown: %d %v", status, out)
+	}
+	id := out["ID"].(string)
+	exportPath := "/v1/documents/" + id + "/export"
+
+	status, out = callJSON(t, f.handler, "GET", exportPath+"?format=markdown", f.ownerToken, nil)
+	if status != http.StatusOK || out["format"] != "markdown" || out["content"] != "## Imported heading\n\nVisible text" {
+		t.Fatalf("markdown export: %d %v", status, out)
+	}
+
+	// Existing formats are unchanged by the additive markdown format.
+	status, out = callJSON(t, f.handler, "GET", exportPath, f.ownerToken, nil)
+	if status != http.StatusOK || out["format"] != "html" {
+		t.Fatalf("default export after markdown: %d %v", status, out)
+	}
+	status, out = callJSON(t, f.handler, "GET", exportPath+"?format=text", f.ownerToken, nil)
+	if status != http.StatusOK || out["content"] != "Imported heading\nVisible text" {
+		t.Fatalf("text export after markdown: %d %v", status, out)
+	}
+	status, out = callJSON(t, f.handler, "GET", exportPath+"?format=docx", f.ownerToken, nil)
+	if status != http.StatusOK || out["format"] != "docx" || out["dataBase64"] == nil {
+		t.Fatalf("docx export after markdown: %d %v", status, out)
+	}
+	status, out = callJSON(t, f.handler, "GET", exportPath+"?format=unknown", f.ownerToken, nil)
+	expectErrorCode(t, status, out, 400, "invalid_format")
+}
+
+func TestMarkdownExportOpenAPI(t *testing.T) {
+	f := setupAgent(t)
+	status, out := callJSON(t, f.handler, "GET", "/v1/openapi.json", "", nil)
+	if status != 200 {
+		t.Fatalf("OpenAPI: %d", status)
+	}
+	get := out["paths"].(map[string]any)["/v1/documents/{id}/export"].(map[string]any)["get"].(map[string]any)
+	var formatEnum []any
+	for _, p := range get["parameters"].([]any) {
+		param := p.(map[string]any)
+		if param["name"] == "format" {
+			formatEnum = param["schema"].(map[string]any)["enum"].([]any)
+		}
+	}
+	for _, want := range []string{"html", "text", "markdown", "docx"} {
+		if !containsString(formatEnum, want) {
+			t.Fatalf("export format enum missing %q: %v", want, formatEnum)
+		}
+	}
+	textExport := out["components"].(map[string]any)["schemas"].(map[string]any)["TextExport"].(map[string]any)
+	textEnum := textExport["properties"].(map[string]any)["format"].(map[string]any)["enum"].([]any)
+	for _, want := range []string{"html", "text", "markdown"} {
+		if !containsString(textEnum, want) {
+			t.Fatalf("TextExport format enum missing %q: %v", want, textEnum)
+		}
+	}
+}

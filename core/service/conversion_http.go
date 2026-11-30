@@ -44,6 +44,8 @@ func (s *Service) exportDocument(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"format": "html", "content": importexport.ExportHTML(env)})
 	case "text":
 		writeJSON(w, map[string]string{"format": "text", "content": importexport.ExportText(env)})
+	case "markdown":
+		writeJSON(w, map[string]string{"format": "markdown", "content": importexport.ExportMarkdown(env)})
 	case "docx":
 		data, err := importexport.ExportDOCX(env)
 		if err != nil {
@@ -52,7 +54,7 @@ func (s *Service) exportDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]string{"format": "docx", "dataBase64": base64.StdEncoding.EncodeToString(data)})
 	default:
-		writeErr(w, invalidFormat("export format must be html, text, or docx"))
+		writeErr(w, invalidFormat("export format must be html, text, markdown, or docx"))
 	}
 }
 

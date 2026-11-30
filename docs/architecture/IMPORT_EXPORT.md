@@ -1,6 +1,6 @@
 # Grove import/export fidelity notes
 
-Scope: HTML, plain text, and a native OOXML (DOCX) subset.
+Scope: HTML, plain text, Markdown, and a native OOXML (DOCX) subset.
 
 ## Approach and library selection (GROVE-38)
 
@@ -17,16 +17,16 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
 
 ## Supported feature matrix
 
-| Feature            | HTML import | HTML export | Text export | DOCX import | DOCX export |
-|--------------------|:-----------:|:-----------:|:-----------:|:-----------:|:-----------:|
-| Paragraph          | ✔ | ✔ | ✔ | ✔ | ✔ |
-| Heading 1–6        | ✔ | ✔ | ✔ (plain) | ✔ | ✔ |
-| Bold / italic / code | ✔ | ✔ | ✘ (plain) | ✔ | ✔ |
-| Link (safe schemes)| ✔ | ✔ | ✘ | ✘ | ✘ |
-| Bullet / ordered list | ✔ | ✔ | ✔ (prefixed) | ✔ | ✔ |
-| Rectangular tables | ✔ | ✔ | Cell content | ✘ | Cell content |
-| Images             | ✘ | Alt text | Alt text | ✘ | Alt text |
-| Page layout / headers/footers | Grove page wrapper | Flowing page preview | Header/footer text | Final section | Running header/footer |
+| Feature            | HTML import | HTML export | Text export | Markdown export | DOCX import | DOCX export |
+|--------------------|:-----------:|:-----------:|:-----------:|:---------------:|:-----------:|:-----------:|
+| Paragraph          | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
+| Heading 1–6        | ✔ | ✔ | ✔ (plain) | ✔ (`#`) | ✔ | ✔ |
+| Bold / italic / code | ✔ | ✔ | ✘ (plain) | ✔ | ✔ | ✔ |
+| Link (safe schemes)| ✔ | ✔ | ✘ | ✔ | ✘ | ✘ |
+| Bullet / ordered list | ✔ | ✔ | ✔ (prefixed) | ✔ (nested) | ✔ | ✔ |
+| Rectangular tables | ✔ | ✔ | Cell content | ✔ (pipe) | ✘ | Cell content |
+| Images             | ✘ | Alt text | Alt text | Alt text | ✘ | Alt text |
+| Page layout / headers/footers | Grove page wrapper | Flowing page preview | Header/footer text | Header/footer text | Final section | Running header/footer |
 
 ## Round-trip guarantees
 
@@ -35,6 +35,12 @@ Scope: HTML, plain text, and a native OOXML (DOCX) subset.
   (links excluded).
 - Plain text is lossy by design (marks/structure flattened); it is an export-only
   convenience, not a round-trip format.
+- Markdown (GROVE-229) is likewise an export-only convenience. It emits
+  GitHub-flavored Markdown: `#` headings, `**bold**`/`*italic*`/`` `code` `` marks,
+  `[label](href)` links bound by the same URL allowlist as HTML, nested `-`/`1.`
+  lists (honoring ordered-list starts), pipe tables with the first row as header,
+  and image alt text. Inline Markdown specials and table pipes are escaped; Grove
+  newlines become hard breaks (two trailing spaces). There is no Markdown import.
 
 ## Known boundaries / deferred (prioritized)
 
@@ -64,9 +70,9 @@ import HTML. A successful import creates revision 1 with source `import`. The
 response is the created document with its `ID` and `HeadRevision`.
 
 Use `GET /v1/documents/{id}/export` with document read permission. Set
-`format=html`, `format=text`, or `format=docx`. HTML and text return
-`{ format, content }`, while DOCX returns `{ format, dataBase64 }`. Omit the
-query parameter to export HTML.
+`format=html`, `format=text`, `format=markdown`, or `format=docx`. HTML, text, and
+Markdown return `{ format, content }`, while DOCX returns `{ format, dataBase64 }`.
+Omit the query parameter to export HTML.
 
 Explicit unknown formats return `400 invalid_format`. Invalid payload fields
 and malformed documents return typed `400` errors. Imports are limited to

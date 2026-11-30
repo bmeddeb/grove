@@ -457,7 +457,7 @@ const openapiSpec = `{
       "security": [{ "BearerAuth": [] }],
       "parameters": [
         { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
-        { "name": "format", "in": "query", "schema": { "type": "string", "enum": ["html", "text", "docx"], "default": "html" } }
+        { "name": "format", "in": "query", "schema": { "type": "string", "enum": ["html", "text", "markdown", "docx"], "default": "html" } }
       ],
       "responses": {
         "200": { "description": "Document content in the requested format", "content": { "application/json": { "schema": { "oneOf": [
@@ -581,7 +581,7 @@ const openapiSpec = `{
       },
       "TextExport": {
         "type": "object", "additionalProperties": false, "required": ["format", "content"],
-        "properties": { "format": { "type": "string", "enum": ["html", "text"] }, "content": { "type": "string" } }
+        "properties": { "format": { "type": "string", "enum": ["html", "text", "markdown"] }, "content": { "type": "string" } }
       },
       "DOCXExport": {
         "type": "object", "additionalProperties": false, "required": ["format", "dataBase64"],
