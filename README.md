@@ -109,7 +109,7 @@ For deployment and replica setup, see [Collaboration operations](docs/architectu
 
 ## Demo and screenshots
 
-The reference demo will show the document editor, suggestion review, and workbook grid against the Go service. Screenshots and a walkthrough will be added from the shipped demo. [Demo app](https://kite.meddeb.me/kite/browse/GROVE-219/) · [README screenshots](https://kite.meddeb.me/kite/browse/GROVE-221/)
+The reference demo runs the document editor, suggestion review, and workbook grid against the Go service. It includes two local editor identities and a headless agent that submits a suggestion for review. [Run the demo](examples/demo/README.md) · [README screenshots](https://kite.meddeb.me/kite/browse/GROVE-221/)
 
 ## Repository map
 

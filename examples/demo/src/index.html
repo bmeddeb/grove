@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Grove demo</title>
+    <meta name="description" content="Try Grove’s document editor, workbook grid, and headless agent.">
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/app.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <a class="brand" id="brand" href="/" aria-label="Grove documents">
+        <span class="brand-mark" aria-hidden="true"></span>
+        Grove
+      </a>
+      <nav class="views" aria-label="Workspace">
+        <a id="documents-tab" href="/?view=document" aria-current="page">Documents</a>
+        <a id="workbook-tab" href="/?view=workbook">Workbook</a>
+      </nav>
+      <div class="session-controls">
+        <span class="connection" id="connection" role="status" data-state="connecting">Connecting</span>
+        <label class="identity">
+          <span class="visually-hidden">Local identity</span>
+          <select id="person" disabled></select>
+        </label>
+        <a class="button peer-link" id="second-session" href="/?as=jon" target="_blank" rel="noopener">Open second session</a>
+      </div>
+    </header>
+    <main class="workspace">
+      <p id="startup-error" class="startup-error" role="alert" hidden></p>
+      <section id="documents" aria-labelledby="document-title">
+        <h1 id="document-title">Field notes</h1>
+        <div class="document-layout">
+          <section class="document-column" aria-label="Document editor">
+            <div class="document-controls">
+              <div id="toolbar" class="grove-toolbar" aria-label="Document formatting"></div>
+              <div id="history"></div>
+            </div>
+            <div id="editor" class="paper"></div>
+            <p id="unsupported-edit" class="feedback" role="status" hidden></p>
+          </section>
+          <aside id="review" class="review-column" aria-label="Document review">
+            <section class="surface agent-review" id="agent-review">
+              <div class="review-heading">
+                <h2>Review</h2>
+                <button class="button primary" id="propose-edit" type="button" disabled>Propose edit</button>
+              </div>
+              <p id="agent-feedback" role="status">Ask Grove Agent to suggest a weekly feedback loop.</p>
+            </section>
+          </aside>
+        </div>
+      </section>
+      <section id="workbook" aria-labelledby="workbook-title" hidden>
+        <h1 id="workbook-title">Launch budget</h1>
+        <p id="workbook-status" class="workbook-status" role="status">Connecting</p>
+        <div id="grid" class="grid-frame" aria-label="Budget grid"></div>
+        <section id="workbook-conflict" class="surface workbook-conflict" aria-label="Workbook edit conflict" hidden>
+          <p id="workbook-conflict-text" role="status"></p>
+          <button class="button" id="discard-workbook-edit" type="button">Keep shared value</button>
+        </section>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,198 @@
+:root {
+  color-scheme: light;
+  --ink: #14251c;
+  --muted: #516056;
+  --line: #d6ddd5;
+  --canvas: #f2f5f0;
+  --surface: #fff;
+  --green: #245d3b;
+  --green-soft: #dcebdc;
+  font: 16px/1.45 "Instrument Sans", "Avenir Next", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--canvas);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 0; }
+[hidden] { display: none !important; }
+button, select, textarea, input { font: inherit; }
+button, select { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+a { color: inherit; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.masthead {
+  min-height: 66px;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 12px clamp(20px, 3vw, 48px);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.78rem;
+  font-weight: 720;
+  letter-spacing: -.06em;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.brand-mark { position: relative; width: 27px; height: 27px; flex: none; }
+.brand-mark::before, .brand-mark::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  width: 11px;
+  height: 23px;
+  border-radius: 80% 15% 70% 35%;
+  background: #2e7349;
+  transform: rotate(33deg);
+  left: 5px;
+}
+.brand-mark::after { left: 15px; height: 24px; background: #174e34; transform: rotate(-11deg); }
+
+.views { display: flex; gap: 8px; padding-left: 20px; border-left: 1px solid var(--line); }
+.views a { padding: 7px 12px; text-decoration: none; border-radius: 7px; font-weight: 550; }
+.views a:hover, .views a[aria-current="page"] { background: var(--green-soft); }
+.session-controls { margin-left: auto; display: flex; align-items: center; gap: 16px; }
+.button, .identity select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  border: 1px solid #bdc9bd;
+  border-radius: 6px;
+  padding: 6px 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .875rem;
+  font-weight: 560;
+  text-decoration: none;
+}
+.button:hover:not(:disabled), .identity select:hover { background: #f0f5ee; }
+.button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+.button.primary:hover:not(:disabled) { background: #194a2d; }
+.button:disabled { opacity: .6; cursor: default; }
+.identity select { display: block; min-width: 110px; }
+.connection { display: flex; align-items: center; gap: 8px; font-size: .875rem; white-space: nowrap; }
+.connection::before { content: ""; border-radius: 50%; width: 9px; height: 9px; background: #ab7b31; }
+.connection[data-state="connected"]::before { background: #278344; }
+.connection[data-state="offline"]::before, .connection[data-state="closed"]::before { background: #aa442e; }
+
+.workspace { width: min(100%, 1500px); margin: 0 auto; padding: 20px clamp(16px, 2.5vw, 36px) 32px; }
+h1 { margin: 0 0 20px; font-size: clamp(2rem, 4vw, 2.65rem); line-height: 1.13; font-weight: 650; letter-spacing: -.047em; }
+.document-layout { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(19rem, 1fr); gap: 20px; align-items: start; }
+.document-column, .review-column { min-width: 0; }
+.review-column { display: grid; gap: 12px; }
+.surface, #review .grove-comments, #review .grove-suggestions {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fbfcfa;
+  padding: 15px 16px;
+  margin: 0;
+}
+.review-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.review-heading h2, #review .grove-comments h2, #review .grove-suggestions h2 {
+  margin: 0;
+  font: 650 1.28rem/1.15 "Instrument Sans", "Avenir Next", system-ui, sans-serif;
+  letter-spacing: -.03em;
+}
+.agent-review > p { margin: .6rem 0 0; color: var(--muted); font-size: .88rem; }
+#agent-review .grove-suggestions { border: 0; padding: 9px 0 0; background: none; }
+#agent-review .grove-suggestions > h2 { display: none; }
+#agent-review summary { cursor: pointer; margin-top: 8px; color: var(--muted); font-size: .84rem; }
+#agent-review .grove-suggestion-controls { margin-top: 4px; }
+#review :is(.grove-comment-compose, .grove-suggestion-compose) { margin-top: 9px; }
+#review :is(.grove-comment-thread, .grove-suggestion-card) { background: var(--surface); border-color: var(--line); border-radius: 6px; }
+#review :is(.grove-comment-meta, .grove-suggestion-meta) { overflow-wrap: anywhere; }
+#review .grove-suggestion-summary { margin: .5rem 0 0; overflow-wrap: anywhere; }
+#review .grove-suggestion-command { display: none; }
+#review .grove-suggestion-card button:first-child:not(:disabled) { color: white; background: var(--green); border-color: var(--green); }
+#review textarea:focus-visible { outline-offset: 1px; }
+
+.document-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fcfdfb;
+}
+#toolbar.grove-toolbar, #history .grove-revision-history { margin: 0; }
+#toolbar { flex: 1; min-width: 0; }
+#toolbar button, #history button { min-height: 30px; font: 550 .83rem/1.2 system-ui, sans-serif; border-color: var(--line); }
+#toolbar button[data-grove-item="bold"] { font-weight: 760; }
+#toolbar button[data-grove-item="italic"] { font-style: italic; font-family: Georgia, serif; }
+#history:has([aria-expanded="true"]) { width: 100%; }
+#history .grove-revision-history > section { background: #fff; border-color: var(--line); }
+
+.paper {
+  min-height: min(740px, calc(100vh - 180px));
+  padding: 16px clamp(23px, 5vw, 74px) 64px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+}
+#editor .grove-collaboration { margin-bottom: 18px; }
+#editor .grove-collaboration-status { color: var(--muted); font-size: .84rem; }
+#editor .grove-editor {
+  color: var(--ink);
+  font: clamp(1.08rem, 1.7vw, 1.45rem)/1.52 "Iowan Old Style", Georgia, serif;
+  min-width: 0;
+  min-height: 330px;
+  overflow-wrap: anywhere;
+}
+#editor .grove-editor h1 { margin: .45em 0 .55em; font: 690 clamp(2.45rem, 4.7vw, 4.3rem)/1.04 "Iowan Old Style", Georgia, serif; letter-spacing: -.055em; }
+#editor .grove-editor h2 { margin: 1.25em 0 .45em; font-size: clamp(1.6rem, 3vw, 2.5rem); line-height: 1.12; letter-spacing: -.035em; }
+#editor .grove-editor p { margin-bottom: 1em; }
+.feedback, .startup-error, .workbook-conflict { color: #844224; }
+
+#workbook h1 { font-family: "Iowan Old Style", Georgia, serif; margin-bottom: 4px; }
+.workbook-status { margin: 0 0 16px; color: var(--muted); }
+.grid-frame { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+#grid .grove-grid { color: var(--ink); }
+#grid .grove-grid-table { min-width: 100%; }
+#grid .grove-grid-table td { height: 33px; padding: 0 8px; border-color: #d3ddd3; font-size: .9rem; }
+#grid .grove-grid-table tbody tr:is(:first-child, :nth-child(5)) td { font-weight: 650; }
+#grid .grove-grid-table th { border-color: #d3ddd3; background: #eef3ed; color: #405244; }
+#grid .grove-grid-table .selected { background: #e4f1e1; }
+#grid .grove-grid-table .active { outline-color: var(--green); }
+#grid .grove-grid-formulabar, #grid .grove-grid-tabs { padding: 9px 12px; background: #f8fbf7; }
+#grid .grove-grid-tab.active { background: var(--green-soft); color: var(--ink); }
+.workbook-conflict { margin-top: 12px; }
+
+@media (max-width: 890px) {
+  .masthead { flex-wrap: wrap; gap: 10px 18px; }
+  .session-controls { gap: 10px; }
+  .document-layout { grid-template-columns: minmax(0, 1fr); }
+  .paper { min-height: 460px; }
+}
+
+@media (max-width: 570px) {
+  .masthead { padding: 10px 14px; }
+  .brand { font-size: 1.42rem; }
+  .views { padding-left: 12px; font-size: .89rem; }
+  .views a { padding: 5px 8px; }
+  .session-controls { width: 100%; justify-content: space-between; }
+  .session-controls .button, .identity select { min-height: 31px; padding: 4px 7px; font-size: .75rem; }
+  .connection { font-size: .75rem; gap: 5px; }
+  .workspace { padding: 16px 12px 24px; }
+  .paper { padding: 13px 18px 36px; }
+}
