@@ -240,8 +240,8 @@ session loses that ordering, it preserves the draft for review.
 ## Run across service replicas
 
 Use `store.Open` for local SQLite. It upgrades the unit catalog on open.
-Apply migrations 0001 through 0004 in order to a new PostgreSQL primary.
-For an existing primary, apply pending migrations through 0004 before
+Apply all migrations in numeric order to a new PostgreSQL primary.
+For an existing primary, apply pending migrations before
 starting upgraded replicas with `store.OpenPostgres(dsn)`. Coordinate the
 replica restart with migration 0004 because the previous server queries
 the former parent table.
@@ -254,7 +254,7 @@ PostgreSQL locks the unit row before checking the head and records the accepted 
 
 ### Verify replicas on PostgreSQL
 
-Apply all four migrations to a disposable database and set
+Apply all migrations to a disposable database and set
 `GROVE_TEST_POSTGRES_DSN` to its connection string. The fixtures start two Go
 HTTP service instances with independent store connections to that database.
 The default replica tests use SQLite.

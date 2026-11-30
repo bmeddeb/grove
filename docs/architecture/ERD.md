@@ -38,6 +38,7 @@ erDiagram
     DOCUMENT_OPERATION o|--o| AGENT_ACTION : records_as
     UNIT ||--o{ COMMENT_THREAD : anchors
     COMMENT_THREAD ||--o{ COMMENT_MESSAGE : contains
+    COMMENT_MESSAGE ||--o{ COMMENT_MESSAGE_HISTORY : records
     UNIT ||--o{ SUGGESTION : holds
 
     TENANT {
@@ -165,6 +166,7 @@ erDiagram
       bigint version "CAS counter"
       string idempotency_key
       string request_hash
+      bigint message_sequence "orders message changes"
     }
     COMMENT_MESSAGE {
       uuid id PK
@@ -179,6 +181,14 @@ erDiagram
       bigint version "CAS counter"
       string idempotency_key
       string request_hash
+      bigint created_sequence
+    }
+    COMMENT_MESSAGE_HISTORY {
+      uuid message_id PK, FK
+      bigint superseded_at PK
+      string body
+      datetime edited_at
+      bigint version
     }
     SUGGESTION {
       uuid id PK
@@ -244,16 +254,18 @@ canonical JSON. The TypeScript cores conform to the shared fixtures.
 ## Storage migration
 
 `store.Open` upgrades an existing SQLite database in a transaction. Apply
-pending PostgreSQL migrations through 0005 before starting upgraded service
+all pending PostgreSQL migrations before starting upgraded service
 replicas. Migration 0004 renames the former parent table in place and sets the
 kind to `workbook` for `grove.workbook` rows with the older `spreadsheet`
 kind. The migration preserves unit IDs, permissions, revisions, and their
 recorded hashes. Foreign keys in the existing dependent tables reference
 `unit` through their `document_id` columns. Migration 0005 adds the durable
 `comment_thread`, `comment_message`, and `suggestion` entities with composite
-`(document_id, tenant_id)` foreign keys to `unit`; it is additive and preserves
-all existing rows.
-[Unit migration](../../migrations/0004_units.sql) · [Comments migration](../../migrations/0005_comments_suggestions.sql) · [Replica setup](COLLABORATION.md#run-across-service-replicas)
+`(document_id, tenant_id)` foreign keys to `unit`. Migration 0006 adds stored
+annotation responses. Migration 0007 adds the per-thread message sequence,
+each message's creation sequence, and `COMMENT_MESSAGE_HISTORY`, keyed by
+message ID and the sequence at which the version was superseded.
+[Unit migration](../../migrations/0004_units.sql) · [Comments migration](../../migrations/0005_comments_suggestions.sql) · [Reply replay migration](../../migrations/0007_annotation_reply_history.sql) · [Replica setup](COLLABORATION.md#run-across-service-replicas)
 
 ## First relational constraints
 
